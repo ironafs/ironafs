@@ -20,7 +20,7 @@ use std::{
 
 use ironafs_fuse::driver::{Device, Direct, DirectCore, HandleKind, Held, Settled};
 use ironafs_test_support::{Flag, SeededClock, lock};
-use ironafs_time::Clock as _;
+use ironafs_time::{BootDeadline, Clock, ClockKind};
 use ironafs_vfs::{
     Attestation, CallerCap, Completion, ContextId, Cookie, CredentialGeneration, DirectoryEntry,
     EntryName, Envelope, HandleCap, HandleId, IgnoredExtensions, Ingress, Listing, Mint, Name,
@@ -455,10 +455,6 @@ impl Drop for CapturedChild {
 }
 
 impl CapturedChild {
-    pub(super) fn spawn(command: &mut Command) -> Self {
-        Self::spawn_in(&env::temp_dir(), command, true, true)
-    }
-
     pub(super) fn spawn_stderr_in(dir: &Path, command: &mut Command) -> Self {
         Self::spawn_in(dir, command, false, true)
     }
@@ -502,6 +498,35 @@ impl CapturedChild {
             stderr,
         }
     }
+}
+
+/// Proves timely detach from the fixture's own observation: observes the
+/// mount state first, then reads the boot clock afterwards and requires the
+/// mount to be absent with a clean boot sample strictly before `end`.
+pub(super) fn verify_detached_before_end(
+    observe_mounted: impl FnOnce() -> io::Result<bool>,
+    clock: &dyn Clock,
+    end: BootDeadline,
+) -> Result<(), String> {
+    let mounted =
+        observe_mounted().map_err(|error| format!("mount table observation failed: {error}"))?;
+    let sample = clock
+        .sample()
+        .map_err(|error| format!("post-observation boot clock sample failed: {error}"))?;
+    if mounted {
+        return Err("mount still present after parent exit".into());
+    }
+    if sample.doubt.boot != 0 {
+        return Err("boot clock became doubtful after mount observation".into());
+    }
+    if end.has_passed(sample.boot) {
+        return Err(format!(
+            "detach was not observed before the run end (boot={}ns, end={}ns)",
+            sample.boot.as_nanos(),
+            end.instant().as_nanos(),
+        ));
+    }
+    Ok(())
 }
 
 /// Validates stderr from a cut-off timed parent: accepts only startup warnings,
@@ -565,13 +590,22 @@ fn wait_for_witness(path: &Path, polls: usize, step: Duration) -> io::Result<()>
     ))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum HeldGrandchildError {
+    MiddleFailed { stderr: String },
+    MissingAlive,
+    WaitedForGrandchild,
+    MissingRelease,
+    RemoveDir(String),
+}
+
 fn run_held_grandchild_check(
     dir: &Path,
     grandchild_case: &str,
     capture_stdout: bool,
     capture_stderr: bool,
     witness_polls: usize,
-) -> Result<Output, String> {
+) -> Result<Output, HeldGrandchildError> {
     let mut command = test_command("mount::tests::hold_case");
     command
         .env(CASE, "held-grandchild")
@@ -589,31 +623,35 @@ fn run_held_grandchild_check(
     let grandchild_exited = dir.join("exited").exists();
     let _ = fs::write(dir.join("stop"), b"");
     if !output.status.success() {
-        return Err(format!("middle process failed: {output:?}"));
+        return Err(HeldGrandchildError::MiddleFailed {
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
     }
     if !grandchild_alive {
-        return Err("held grandchild never wrote alive witness".into());
+        return Err(HeldGrandchildError::MissingAlive);
     }
     if grandchild_exited {
-        return Err(
-            "fixture waited for held grandchild stdio to close before returning parent output"
-                .into(),
-        );
+        return Err(HeldGrandchildError::WaitedForGrandchild);
     }
     wait_for_witness(
         &dir.join("exited"),
         witness_polls,
         Duration::from_millis(10),
     )
-    .map_err(|error| format!("held grandchild did not write release witness: {error}"))?;
-    fs::remove_dir_all(dir).map_err(|error| format!("remove scratch dir failed: {error}"))?;
+    .map_err(|_| HeldGrandchildError::MissingRelease)?;
+    fs::remove_dir_all(dir).map_err(|error| HeldGrandchildError::RemoveDir(error.to_string()))?;
     Ok(output)
 }
 
 fn run(case: &str) -> Output {
     let mut command = test_command("mount::tests::process_case");
     command.env(CASE, case);
-    bounded_output(CapturedChild::spawn(&mut command))
+    bounded_output(CapturedChild::spawn_in(
+        &env::temp_dir(),
+        &mut command,
+        true,
+        true,
+    ))
 }
 
 #[test]
@@ -694,23 +732,104 @@ fn captured_stderr_only_does_not_block_on_held_grandchild_stdio() {
 fn held_grandchild_test_fails_without_alive_or_release_witness() {
     let dir = create_scratch_dir(&env::temp_dir(), "missing-alive");
     let missing_alive = run_held_grandchild_check(&dir, "missing-alive", true, true, 20);
+    let alive_written = dir.join("alive").exists();
     let kept = dir.exists();
     let _ = fs::remove_dir_all(&dir);
     assert!(
-        missing_alive.is_err(),
-        "test must fail when grandchild never writes alive witness: {missing_alive:?}"
+        matches!(
+            &missing_alive,
+            Err(HeldGrandchildError::MiddleFailed { stderr })
+                if stderr.contains("held grandchild did not write alive witness before middle process exit")
+        ),
+        "missing-alive must fail specifically on startup witness: {missing_alive:?}"
+    );
+    assert!(
+        !alive_written,
+        "missing-alive grandchild must not have written alive witness"
     );
     assert!(kept, "directory must not be removed without witnesses");
 
     let dir = create_scratch_dir(&env::temp_dir(), "missing-release");
     let missing_release = run_held_grandchild_check(&dir, "missing-release", true, true, 20);
+    let startup_worked = dir.join("alive").exists();
+    let release_written = dir.join("exited").exists();
     let kept = dir.exists();
     let _ = fs::remove_dir_all(&dir);
     assert!(
-        missing_release.is_err(),
-        "test must fail when grandchild never writes release witness: {missing_release:?}"
+        startup_worked,
+        "missing-release must reach startup before failing on release witness"
+    );
+    assert!(
+        !release_written,
+        "missing-release grandchild must not have written release witness"
+    );
+    assert_eq!(
+        missing_release,
+        Err(HeldGrandchildError::MissingRelease),
+        "missing-release must fail specifically on the missing release witness"
     );
     assert!(kept, "directory must not be removed before release witness");
+}
+
+#[test]
+fn verify_detached_before_end_reads_boot_clock_after_mount_observation() {
+    let clock = SeededClock::from_seed(11);
+    let end = BootDeadline::after(clock.boot().unwrap(), Duration::from_secs(10)).unwrap();
+
+    // Absent mount with clean boot reading after observation passes.
+    verify_detached_before_end(|| Ok(false), &clock, end).unwrap();
+
+    // Still-mounted target fails even before the run end.
+    let err = verify_detached_before_end(|| Ok(true), &clock, end).unwrap_err();
+    assert!(err.contains("mount still present"), "{err}");
+
+    // Boot time crossing end DURING mount observation fails (clock is read AFTER observation).
+    let clock_crossing = SeededClock::from_seed(12);
+    let end_crossing =
+        BootDeadline::after(clock_crossing.boot().unwrap(), Duration::from_secs(10)).unwrap();
+    let err = verify_detached_before_end(
+        || {
+            clock_crossing.advance(Duration::from_secs(10)).unwrap();
+            Ok(false)
+        },
+        &clock_crossing,
+        end_crossing,
+    )
+    .unwrap_err();
+    assert!(err.contains("not observed before the run end"), "{err}");
+
+    // Doubtful boot clock after observation fails.
+    let clock_doubt = SeededClock::from_seed(13);
+    let end_doubt =
+        BootDeadline::after(clock_doubt.boot().unwrap(), Duration::from_secs(10)).unwrap();
+    let _ = clock_doubt.sample().unwrap();
+    let err = verify_detached_before_end(
+        || {
+            clock_doubt
+                .regress(ClockKind::Boot, Duration::from_nanos(1))
+                .unwrap();
+            Ok(false)
+        },
+        &clock_doubt,
+        end_doubt,
+    )
+    .unwrap_err();
+    assert!(err.contains("boot clock became doubtful"), "{err}");
+
+    // Failing boot clock after observation fails.
+    let clock_fail = SeededClock::from_seed(14);
+    let end_fail =
+        BootDeadline::after(clock_fail.boot().unwrap(), Duration::from_secs(10)).unwrap();
+    let err = verify_detached_before_end(
+        || {
+            clock_fail.set_failing(ClockKind::Boot, true);
+            Ok(false)
+        },
+        &clock_fail,
+        end_fail,
+    )
+    .unwrap_err();
+    assert!(err.contains("boot clock sample failed"), "{err}");
 }
 
 #[test]

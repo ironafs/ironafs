@@ -344,22 +344,59 @@ fn parent_verdict_requires_both_timely_observations_and_success() {
     }
 }
 
-pub(in crate::mount) struct FailingSink(pub(in crate::mount) io::ErrorKind);
+pub(in crate::mount) struct FailingSink {
+    kind: io::ErrorKind,
+    only_matching: Option<&'static [u8]>,
+    pub(in crate::mount) failed: usize,
+    pub(in crate::mount) written: Vec<u8>,
+}
+
+impl FailingSink {
+    pub(in crate::mount) const fn always(kind: io::ErrorKind) -> Self {
+        Self {
+            kind,
+            only_matching: None,
+            failed: 0,
+            written: Vec::new(),
+        }
+    }
+
+    pub(in crate::mount) const fn matching(kind: io::ErrorKind, needle: &'static [u8]) -> Self {
+        Self {
+            kind,
+            only_matching: Some(needle),
+            failed: 0,
+            written: Vec::new(),
+        }
+    }
+}
 
 impl Write for FailingSink {
-    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-        Err(io::Error::new(self.0, "sink write failed"))
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let should_fail = match self.only_matching {
+            None => true,
+            Some(needle) => buf.windows(needle.len()).any(|w| w == needle),
+        };
+        if should_fail {
+            self.failed += 1;
+            return Err(io::Error::new(self.kind, "sink write failed"));
+        }
+        self.written.extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Err(io::Error::new(self.0, "sink flush failed"))
+        if self.only_matching.is_none() {
+            return Err(io::Error::new(self.kind, "sink flush failed"));
+        }
+        Ok(())
     }
 }
 
 #[test]
 fn final_diagnostics_ignore_sink_failure_and_preserve_exit_status() {
     for kind in [io::ErrorKind::BrokenPipe, io::ErrorKind::StorageFull] {
-        let mut sink = FailingSink(kind);
+        let mut sink = FailingSink::always(kind);
         write_final_diagnostic(&mut sink, format_args!("final line"));
         assert_eq!(
             report_timed_verdict(RunVerdict::Failed, &mut sink),

@@ -41,6 +41,10 @@ pub(super) fn serve(
         signals.join("mark"),
         limit.mark().instant().as_nanos().to_string(),
     )?;
+    fs::write(
+        signals.join("end"),
+        limit.end().instant().as_nanos().to_string(),
+    )?;
     fs::write(signals.join("child-pid"), std::process::id().to_string())?;
     if action == "startup" {
         hold(signals)?;

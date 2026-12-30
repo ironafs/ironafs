@@ -33,7 +33,7 @@ fn python(fixture: &Fixture, script: &str, words: &[&str]) -> CapturedChild {
         fixture.signals.as_os_str(),
     ];
     args.extend(words.iter().map(OsStr::new));
-    launch(UID, GID, "/usr/bin/python3", &args)
+    launch(fixture, UID, GID, "/usr/bin/python3", &args)
 }
 
 /// Checks the returned directory, its contents, and ordinary link semantics.

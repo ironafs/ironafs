@@ -354,6 +354,7 @@ pub(super) fn shutdown(fixture: &Fixture, parent: CapturedChild, action: &str) {
 }
 
 pub(super) fn launch(
+    fixture: &Fixture,
     uid: u32,
     gid: u32,
     program: impl AsRef<OsStr>,
@@ -365,11 +366,11 @@ pub(super) fn launch(
         .args(arguments)
         .env("LC_ALL", "C")
         .stdin(Stdio::null());
-    CapturedChild::spawn(&mut command)
+    CapturedChild::spawn_in(fixture.root(), &mut command, true, true)
 }
 
-pub(super) fn client(program: &str, arguments: &[&OsStr]) -> Output {
-    request_output(launch(UID, GID, program, arguments))
+pub(super) fn client(fixture: &Fixture, program: &str, arguments: &[&OsStr]) -> Output {
+    request_output(launch(fixture, UID, GID, program, arguments))
 }
 
 #[track_caller]
@@ -382,9 +383,15 @@ pub(super) fn assert_success(output: &Output) {
 
 /// Match the kernel's reply rather than the utility's diagnostic or exit code.
 #[track_caller]
-fn refused_client(trace: &Path, program: &str, arguments: &[&OsStr], expected: &[(u32, i32)]) {
+fn refused_client(
+    fixture: &Fixture,
+    trace: &Path,
+    program: &str,
+    arguments: &[&OsStr],
+    expected: &[(u32, i32)],
+) {
     let start = usize::try_from(fs::metadata(trace).unwrap().len()).unwrap();
-    let output = client(program, arguments);
+    let output = client(fixture, program, arguments);
     assert_client_failed(&output);
     let trace = fs::read_to_string(trace).unwrap();
     let requests = trace.get(start..).unwrap().lines();
@@ -669,6 +676,7 @@ finally:
 "#;
     let before = complete_lines(&trace(fixture, action, "fuse")).len();
     assert_success(&client(
+        fixture,
         "/usr/bin/python3",
         &[
             OsStr::new("-c"),
@@ -711,6 +719,7 @@ finally:
 "#;
     let before = complete_lines(&trace(fixture, action, "fuse")).len();
     assert_success(&client(
+        fixture,
         "/usr/bin/python3",
         &[
             OsStr::new("-c"),
@@ -949,6 +958,7 @@ fn small_reads_fetch_each_content_octet_once() {
     let action = "model-small-reads";
     let parent = boot(&fixture, action);
     let out = client(
+        &fixture,
         "/usr/bin/python3",
         &[
             OsStr::new("-c"),
@@ -981,6 +991,7 @@ fn middle_read_crosses_four_mib() {
     let parent = boot(&fixture, "model-middle");
     let input = format!("if={}", fixture.mount.join("large").display());
     let out = client(
+        &fixture,
         "/usr/bin/dd",
         &[
             OsStr::new(&input),
@@ -1012,6 +1023,7 @@ fn oversized_file_fails_without_bytes() {
     let parent = boot(&fixture, "model-oversized");
     let trace = fixture.signals.join("model-oversized-fuse.log");
     refused_client(
+        &fixture,
         &trace,
         "/usr/bin/cat",
         &[fixture.mount.join("oversized").as_os_str()],
@@ -1028,16 +1040,30 @@ fn mutations_are_refused_without_model_calls() {
     let file = fixture.mount.join("one");
     let missing = fixture.mount.join("missing");
     let trace = fixture.signals.join("model-mutations-fuse.log");
-    refused_client(&trace, "/usr/bin/cat", &[missing.as_os_str()], &[(1, -2)]);
     refused_client(
+        &fixture,
+        &trace,
+        "/usr/bin/cat",
+        &[missing.as_os_str()],
+        &[(1, -2)],
+    );
+    refused_client(
+        &fixture,
         &trace,
         "/usr/bin/touch",
         &[missing.as_os_str()],
         &[(4, -30), (8, -30), (14, -30), (35, -30)],
     );
-    refused_client(&trace, "/usr/bin/rm", &[file.as_os_str()], &[(10, -30)]);
+    refused_client(
+        &fixture,
+        &trace,
+        "/usr/bin/rm",
+        &[file.as_os_str()],
+        &[(10, -30)],
+    );
     let output_path = format!("of={}", file.display());
     refused_client(
+        &fixture,
         &trace,
         "/usr/bin/dd",
         &[
@@ -1050,12 +1076,13 @@ fn mutations_are_refused_without_model_calls() {
         &[(14, -30), (16, -30)],
     );
     refused_client(
+        &fixture,
         &trace,
         "/usr/bin/mv",
         &[file.as_os_str(), missing.as_os_str()],
         &[(12, -30), (45, -22)],
     );
-    let out = client("/usr/bin/cat", &[file.as_os_str()]);
+    let out = client(&fixture, "/usr/bin/cat", &[file.as_os_str()]);
     assert_success(&out);
     assert_eq!(out.stdout, [1]);
     shutdown(&fixture, parent, "model-mutations");
@@ -1076,11 +1103,11 @@ fn later_read_sees_changed_model_bytes() {
     let fixture = Fixture::new();
     let parent = boot(&fixture, "model-change");
     let file = fixture.mount.join("one");
-    let out = client("/usr/bin/cat", &[file.as_os_str()]);
+    let out = client(&fixture, "/usr/bin/cat", &[file.as_os_str()]);
     assert_success(&out);
     assert_eq!(out.stdout, [1]);
     fixture.mark("change");
-    let out = client("/usr/bin/cat", &[file.as_os_str()]);
+    let out = client(&fixture, "/usr/bin/cat", &[file.as_os_str()]);
     assert_success(&out);
     assert_eq!(out.stdout, b"changed");
     shutdown(&fixture, parent, "model-change");
@@ -1092,7 +1119,7 @@ fn follows_a_relative_link() {
     let fixture = Fixture::new();
     let parent = boot(&fixture, "model-links");
     let link = fixture.mount.join("relative");
-    let out = client("/usr/bin/cat", &[link.as_os_str()]);
+    let out = client(&fixture, "/usr/bin/cat", &[link.as_os_str()]);
     assert_success(&out);
     assert_eq!(out.stdout, [1]);
     shutdown(&fixture, parent, "model-links");
@@ -1104,11 +1131,17 @@ fn dangling_link_is_listed_but_cannot_be_opened() {
     let fixture = Fixture::new();
     let parent = boot(&fixture, "model-links");
     let link = fixture.mount.join("dangling");
-    let out = client("/usr/bin/ls", &[OsStr::new("-ld"), link.as_os_str()]);
+    let out = client(
+        &fixture,
+        "/usr/bin/ls",
+        &[OsStr::new("-ld"), link.as_os_str()],
+    );
     assert_success(&out);
     assert!(out.stdout.starts_with(b"l"));
     assert!(out.stdout.ends_with(b" -> absent\n"));
-    assert_success(&request_output(io_process("dangling", UID, GID, None)));
+    assert_success(&request_output(io_process(
+        &fixture, "dangling", UID, GID, None,
+    )));
     shutdown(&fixture, parent, "model-links");
 }
 
@@ -1117,7 +1150,9 @@ fn dangling_link_is_listed_but_cannot_be_opened() {
 fn looping_link_gets_the_kernel_error() {
     let fixture = Fixture::new();
     let parent = boot(&fixture, "model-links");
-    assert_success(&request_output(io_process("loop", UID, GID, None)));
+    assert_success(&request_output(io_process(
+        &fixture, "loop", UID, GID, None,
+    )));
     shutdown(&fixture, parent, "model-links");
 }
 
@@ -1131,7 +1166,11 @@ fn readlink_returns_exact_model_octets() {
         ("link-shaped-mount", b"#vol.only1."),
     ] {
         let link = fixture.mount.join(name);
-        let out = client("/usr/bin/readlink", &[OsStr::new("-n"), link.as_os_str()]);
+        let out = client(
+            &fixture,
+            "/usr/bin/readlink",
+            &[OsStr::new("-n"), link.as_os_str()],
+        );
         assert_success(&out);
         assert_eq!(out.stdout, target);
     }
@@ -1149,12 +1188,14 @@ fn mount_point_is_refused_without_showing_a_link() {
         assert!(listed.iter().any(|entry| entry == name));
         let path = fixture.mount.join(name);
         refused_client(
+            &fixture,
             &trace,
             "/usr/bin/ls",
             &[OsStr::new("-ld"), path.as_os_str()],
             &[(1, -95)],
         );
         refused_client(
+            &fixture,
             &trace,
             "/usr/bin/readlink",
             &[path.as_os_str()],
@@ -1189,12 +1230,13 @@ fn set_uid_root_gains_nothing() {
         }
         let exe = fixture.mount.join("set-id");
         let out = client(
+            &fixture,
             "/usr/bin/stat",
             &[OsStr::new("-c"), OsStr::new("%a"), exe.as_os_str()],
         );
         assert_success(&out);
         assert_eq!(str::from_utf8(&out.stdout).unwrap().trim(), "755");
-        let out = request_output(launch(UID, GID, &exe, &[OsStr::new("--dump")]));
+        let out = request_output(launch(&fixture, UID, GID, &exe, &[OsStr::new("--dump")]));
         assert_success(&out);
         assert_dump_ids(&out.stdout);
         shutdown(&fixture, parent, action);
@@ -1215,7 +1257,13 @@ fn assert_dump_ids(stdout: &[u8]) {
     }
 }
 
-fn io_process(mode: &str, uid: u32, gid: u32, stream: Option<UnixStream>) -> CapturedChild {
+fn io_process(
+    fixture: &Fixture,
+    mode: &str,
+    uid: u32,
+    gid: u32,
+    stream: Option<UnixStream>,
+) -> CapturedChild {
     let mut command = user_command(uid, gid);
     command
         .arg(env::current_exe().unwrap())
@@ -1224,7 +1272,7 @@ fn io_process(mode: &str, uid: u32, gid: u32, stream: Option<UnixStream>) -> Cap
     if let Some(stream) = stream {
         command.stdin(Stdio::from(OwnedFd::from(stream)));
     }
-    CapturedChild::spawn(&mut command)
+    CapturedChild::spawn_in(fixture.root(), &mut command, true, true)
 }
 
 #[test]
@@ -1286,8 +1334,8 @@ fn passed_descriptor_reads() {
     let fixture = Fixture::new();
     let parent = boot(&fixture, "model-descriptor");
     let (send, receive) = UnixStream::pair().unwrap();
-    let opener = io_process("fd-open", UID, GID, Some(send));
-    let reader = io_process("fd-read", UID + 1, GID + 1, Some(receive));
+    let opener = io_process(&fixture, "fd-open", UID, GID, Some(send));
+    let reader = io_process(&fixture, "fd-read", UID + 1, GID + 1, Some(receive));
     assert_success(&request_output(opener));
     assert_success(&request_output(reader));
     shutdown(&fixture, parent, "model-descriptor");
@@ -1300,7 +1348,7 @@ fn busy_mount_detaches_lazily() {
     let parent = boot(&fixture, "model-busy-detach");
     let (send, receive) = UnixStream::pair().unwrap();
     receive.set_read_timeout(Some(REQUEST_WAIT)).unwrap();
-    let opener = io_process("fd-open", UID, GID, Some(send));
+    let opener = io_process(&fixture, "fd-open", UID, GID, Some(send));
     let held = ironafs_os::receive_fd(&receive).unwrap();
     assert_success(&request_output(opener));
 
@@ -1338,8 +1386,8 @@ fn busy_mount_detaches_lazily() {
 fn silent_reads_and_interrupt_end_within_queue_bound() {
     let fixture = Fixture::new();
     let parent = boot(&fixture, "model-silent");
-    let mut first = io_process("first", UID, GID, None);
-    let mut second = io_process("second", UID, GID, None);
+    let mut first = io_process(&fixture, "first", UID, GID, None);
+    let mut second = io_process(&fixture, "second", UID, GID, None);
     fixture.wait_for_signal("first-open", REQUEST_WAIT);
     fixture.wait_for_signal("second-open", REQUEST_WAIT);
     fixture.mark("silence");
@@ -1402,7 +1450,7 @@ fn within_queue_bound(
 fn outside_unmount_ends_slow_read() {
     let fixture = Fixture::new();
     let parent = boot(&fixture, "model-unmount");
-    let reader = io_process("unmount", UID, GID, None);
+    let reader = io_process(&fixture, "unmount", UID, GID, None);
     fixture.wait_for_signal("unmount-open", REQUEST_WAIT);
     fixture.mark("silence");
     fixture.mark("unmount-go");
@@ -1415,8 +1463,8 @@ fn outside_unmount_ends_slow_read() {
 }
 
 #[track_caller]
-fn check_kind_listing_version(release: &str, program: &str, version: &str) {
-    let output = client(program, &[OsStr::new("--version")]);
+fn check_kind_listing_version(fixture: &Fixture, release: &str, program: &str, version: &str) {
+    let output = client(fixture, program, &[OsStr::new("--version")]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.lines().next() == Some(version),
@@ -1428,7 +1476,7 @@ fn check_kind_listing_version(release: &str, program: &str, version: &str) {
 
 /// Checks utility versions and returns the plain ls bound and whether ls -l runs.
 #[track_caller]
-fn check_kind_listing_commands(ls: &str, find: &str) -> (usize, bool) {
+fn check_kind_listing_commands(fixture: &Fixture, ls: &str, find: &str) -> (usize, bool) {
     let os_release = fs::read_to_string("/etc/os-release").unwrap();
     let release = os_release
         .lines()
@@ -1457,8 +1505,8 @@ fn check_kind_listing_commands(ls: &str, find: &str) -> (usize, bool) {
     if !long_listing {
         eprintln!("Ubuntu {release}: the ls -l row applies only to Ubuntu 24.04");
     }
-    check_kind_listing_version(release, ls, ls_version);
-    check_kind_listing_version(release, find, find_version);
+    check_kind_listing_version(fixture, release, ls, ls_version);
+    check_kind_listing_version(fixture, release, find, find_version);
     (ls_bound, long_listing)
 }
 
@@ -1467,9 +1515,9 @@ fn check_kind_listing_commands(ls: &str, find: &str) -> (usize, bool) {
 fn f80_nested_kernel_commands_get_kinds_within_call_bounds() {
     let ls = "/bin/ls";
     let find = "/usr/bin/find";
-    let (ls_bound, long_listing) = check_kind_listing_commands(ls, find);
     let action = "model-kinds";
     let fixture = Fixture::new();
+    let (ls_bound, long_listing) = check_kind_listing_commands(&fixture, ls, find);
     let parent = boot(&fixture, action);
     let directory = fixture.mount.join("kinds");
     let expected: Vec<_> = (0..128).map(|index| format!("kind{index:03}")).collect();

@@ -72,12 +72,14 @@ fn timed_parent(fixture: &Fixture, action: &str) -> CapturedChild {
 fn timed_reader(fixture: &Fixture, action: &str) -> CapturedChild {
     match action {
         "release" | "silent" | "drain" => launch(
+            fixture,
             UID,
             GID,
             "/usr/bin/cat",
             &[fixture.mount.join("one").as_os_str()],
         ),
         "refusal" => launch(
+            fixture,
             UID,
             GID,
             "/usr/bin/stat",
@@ -109,7 +111,19 @@ fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut 
     }
 }
 
-/// Checks the cut-off parent's exit status and diagnostics, then verifies
+/// Proves timely detach by the fixture's own observation: observes the mount
+/// absent first, then reads the boot clock afterwards and requires it to still
+/// be clean and before the run's absolute end.
+#[track_caller]
+pub(super) fn assert_detached_before_end(fixture: &Fixture) {
+    let end = BootDeadline::at(fixture.run_end().expect("missing fixture run end"));
+    let clock = SystemClock::polling();
+    verify_detached_before_end(|| is_mounted(&fixture.mount), &clock, end)
+        .unwrap_or_else(|reason| panic!("{reason}"));
+}
+
+/// Proves timely detach by the fixture's own observation, checks the cut-off
+/// parent's exit status and diagnostics as a second check, then verifies
 /// within the fixture's own bound that the serving child `pid` is gone.
 ///
 /// When the parent did not name the serving child as unreaped (the normal case)
@@ -122,7 +136,8 @@ fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut 
 /// (`NotFound`) or an exited zombie reparented to PID 1 (`State:\tZ` and
 /// `PPid:\t1`).
 #[track_caller]
-pub(super) fn assert_cut_off(output: &Output, pid: u32) {
+pub(super) fn assert_cut_off(fixture: &Fixture, output: &Output, pid: u32) {
+    assert_detached_before_end(fixture);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let diagnostic = String::from_utf8_lossy(&output.stderr);
     validate_cut_off_diagnostic(&diagnostic).unwrap_or_else(|reason| panic!("{reason}"));
@@ -155,7 +170,7 @@ pub(super) fn assert_cut_off(output: &Output, pid: u32) {
 }
 
 fn remove_witnesses(fixture: &Fixture) {
-    for name in ["child-pid", "mounted", "held", "mark"] {
+    for name in ["child-pid", "mounted", "held", "mark", "end"] {
         match fs::remove_file(fixture.signals.join(name)) {
             Ok(()) => {}
             Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
@@ -278,7 +293,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                 assert!(output.status.success(), "{output:?}");
             } else {
                 assert_active_near_mark(&fixture, action, None);
-                assert_cut_off(&output_for(parent, TIMED_WAIT), pid);
+                assert_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid);
             }
         } else {
             if action != "silent-start" {
@@ -291,6 +306,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                 );
                 kill_serving_process(&fixture);
                 let output = output_for(parent, WITNESS_WAIT);
+                assert_detached_before_end(&fixture);
                 assert_eq!(output.status.code(), Some(1), "{output:?}");
                 let diagnostic = String::from_utf8_lossy(&output.stderr);
                 assert!(
@@ -309,7 +325,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                     action,
                     (action != "release").then_some(&mut reader),
                 );
-                assert_cut_off(&output_for(parent, TIMED_WAIT), pid);
+                assert_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid);
             }
             assert!(!is_mounted(&fixture.mount).unwrap(), "{action}");
             let output = request_output(reader);
@@ -379,7 +395,7 @@ fn outside_unmount_observes_the_last_request_and_run_verdict() {
     println!("outside unmount: last request {last} ({opcode:?}), held reply {held}, {unmount:?}");
     if held {
         assert_eq!(opcode, Some(Opcode::Destroy));
-        assert_cut_off(&output, pid);
+        assert_cut_off(&fixture, &output, pid);
     } else {
         assert!(unmount.status.success(), "{unmount:?}");
         assert!(output.status.success(), "{output:?}");

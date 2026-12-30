@@ -6,8 +6,8 @@
 use super::{
     acceptance::{assert_success, client, launch, names},
     cutoff::{
-        INCONCLUSIVE_PARENT_LOSS, PROGRAM, TIMED_WAIT, assert_cut_off, assert_parent_loss,
-        process_ended, prove_parent_loss, witnessed_pid,
+        INCONCLUSIVE_PARENT_LOSS, PROGRAM, TIMED_WAIT, assert_cut_off, assert_detached_before_end,
+        assert_parent_loss, process_ended, prove_parent_loss, witnessed_pid,
     },
     peers::{Peers, SOCKET_BYTES},
     *,
@@ -165,6 +165,7 @@ fn mount_lab_lists_stats_reads_without_answering_an_idle_call() {
 
     let one = fixture.mount.join("one");
     let stat = client(
+        &fixture,
         "/usr/bin/stat",
         &[OsStr::new("-c"), OsStr::new("%s %a"), one.as_os_str()],
     );
@@ -175,7 +176,7 @@ fn mount_lab_lists_stats_reads_without_answering_an_idle_call() {
     );
 
     peers.queue_idle();
-    let data = client("/usr/bin/cat", &[one.as_os_str()]);
+    let data = client(&fixture, "/usr/bin/cat", &[one.as_os_str()]);
     assert_success(&data);
     assert_eq!(data.stdout, SOCKET_BYTES);
 
@@ -205,6 +206,7 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
         let pending = (action != "idle").then(|| {
             let before = peers.silence_file();
             let request = launch(
+                &fixture,
                 UID,
                 GID,
                 "/usr/bin/cat",
@@ -215,6 +217,7 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
         if action == "killed" {
             kill_serving_process(&fixture);
             let output = output_for(parent, WITNESS_WAIT);
+            assert_detached_before_end(&fixture);
             assert_eq!(output.status.code(), Some(2), "{output:?}");
             let diagnostic = String::from_utf8_lossy(&output.stderr);
             assert!(
@@ -227,14 +230,14 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
             assert!(process_ended(pid));
         } else {
             peers.fence_before_mark(mark);
-            assert_cut_off(&output_for(parent, TIMED_WAIT), pid);
+            assert_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid);
         }
         assert!(!is_mounted(&fixture.mount).unwrap(), "{action}");
         if let Some(request) = pending {
             assert_client_failed(&request_output(request));
         }
         peers.assert_quiet(Some(mark));
-        for witness in ["child-pid", "mark"] {
+        for witness in ["child-pid", "mark", "end"] {
             fs::remove_file(fixture.signals.join(witness)).unwrap();
         }
     }
@@ -251,6 +254,7 @@ fn socket_parent_loss_inside_namespace() {
     let pid = witnessed_pid(&fixture, "child-pid");
     let before = peers.silence_file();
     let request = launch(
+        &fixture,
         UID,
         GID,
         "/usr/bin/cat",
@@ -325,7 +329,7 @@ fn mount_lab_crosses_to_the_second_model_over_loopback() {
         ["one", "sub", "back", "empty", "many"],
         "loopback did not list the second root"
     );
-    let output = client("/usr/bin/cat", &[crossed.join("one").as_os_str()]);
+    let output = client(&fixture, "/usr/bin/cat", &[crossed.join("one").as_os_str()]);
     assert_success(&output);
     assert_eq!(
         output.stdout, b"second-volume\n",
@@ -345,7 +349,7 @@ fn sending_mark_ends_a_pending_crossing_and_detaches() {
     let mut peers = Peers::start_crossing();
     let parent = start_short(&fixture, &peers, Some(SECOND_VOLUME));
     let crossed = fixture.mount.join("left/enter/one");
-    let output = client("/usr/bin/cat", &[crossed.as_os_str()]);
+    let output = client(&fixture, "/usr/bin/cat", &[crossed.as_os_str()]);
     assert_success(&output);
     assert_eq!(
         output.stdout, b"second-volume\n",
@@ -355,10 +359,10 @@ fn sending_mark_ends_a_pending_crossing_and_detaches() {
     let pid = witnessed_pid(&fixture, "child-pid");
     let mark = fixture.sending_mark().unwrap();
     let before = peers.silence_second_entry();
-    let request = launch(UID, GID, "/usr/bin/cat", &[crossed.as_os_str()]);
+    let request = launch(&fixture, UID, GID, "/usr/bin/cat", &[crossed.as_os_str()]);
     let request = peers.wait_for_second_entry(&fixture, before, pid, request);
     peers.fence_before_mark(mark);
-    assert_cut_off(&output_for(parent, TIMED_WAIT), pid);
+    assert_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid);
     assert!(!is_mounted(&fixture.mount).unwrap());
     assert_client_failed(&request_output(request));
     peers.assert_quiet(Some(mark));

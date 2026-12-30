@@ -22,6 +22,7 @@ use crate::mount::linux::{
 use super::{
     BINDING, CapturedChild, Command, Core, Device, Duration, GID, Stdio, UID, bounded_output,
     bounded_output_while, env, io, serve, test_command, thread, validate_cut_off_diagnostic,
+    verify_detached_before_end,
 };
 
 mod acceptance;
@@ -78,12 +79,20 @@ impl Fixture {
         fs::write(self.signals.join(name), b"").unwrap();
     }
 
-    fn sending_mark(&self) -> Option<BootInstant> {
-        fs::read_to_string(self.signals.join("mark"))
+    fn signal_instant(&self, name: &str) -> Option<BootInstant> {
+        fs::read_to_string(self.signals.join(name))
             .ok()?
             .parse()
             .ok()
             .map(BootInstant::from_nanos)
+    }
+
+    fn sending_mark(&self) -> Option<BootInstant> {
+        self.signal_instant("mark")
+    }
+
+    fn run_end(&self) -> Option<BootInstant> {
+        self.signal_instant("end")
     }
 
     fn mark_left(&self) -> Option<Duration> {

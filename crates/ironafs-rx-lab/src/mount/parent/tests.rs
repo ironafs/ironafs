@@ -8,12 +8,16 @@ use std::{
     cell::RefCell,
     collections::VecDeque,
     path::{Path, PathBuf},
+    process::ExitCode,
     rc::Rc,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
-use ironafs_test_support::SeededClock;
+use ironafs_test_support::{SeededClock, lock};
 use ironafs_time::{
     AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, Waited, WallTime, Watch,
 };
@@ -42,6 +46,14 @@ enum Event {
 }
 
 type Log = Rc<RefCell<Vec<Event>>>;
+type SharedLog = Arc<Mutex<Vec<Event>>>;
+
+fn record_event(log: &Log, shared: Option<&SharedLog>, event: Event) {
+    log.borrow_mut().push(event.clone());
+    if let Some(shared) = shared {
+        lock(shared).push(event);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TableRow {
@@ -141,9 +153,11 @@ struct StubProcess<'a> {
     name: String,
     role: StubRole,
     log: Log,
+    shared_log: Option<SharedLog>,
     clock: Option<&'a SeededClock>,
     spawned_at: Duration,
     exit_after: Option<(Duration, ChildEnd)>,
+    exit_when: Option<(Arc<AtomicBool>, ChildEnd)>,
     elapsed: Rc<RefCell<Duration>>,
     fail_try_wait_at_call: Option<usize>,
     fail_try_wait_second_call: Option<usize>,
@@ -156,22 +170,7 @@ struct StubProcess<'a> {
 
 impl StubProcess<'static> {
     fn unreapable_child(log: Log, elapsed: Rc<RefCell<Duration>>) -> Self {
-        Self {
-            name: "serving child (pid 1001)".into(),
-            role: StubRole::Child,
-            log,
-            clock: None,
-            spawned_at: Duration::ZERO,
-            exit_after: None,
-            elapsed,
-            fail_try_wait_at_call: None,
-            fail_try_wait_second_call: None,
-            fail_kill: false,
-            advance_on_try_wait: None,
-            try_wait_calls: 0,
-            reaped: false,
-            max_try_waits: 50_000,
-        }
+        StubProcess::new_child(log, None, elapsed)
     }
 
     fn child_exits_after(
@@ -183,6 +182,29 @@ impl StubProcess<'static> {
         let mut child = Self::unreapable_child(log, elapsed);
         child.exit_after = Some((after, end));
         child
+    }
+}
+
+impl<'a> StubProcess<'a> {
+    fn new_child(log: Log, clock: Option<&'a SeededClock>, elapsed: Rc<RefCell<Duration>>) -> Self {
+        Self {
+            name: "serving child (pid 1001)".into(),
+            role: StubRole::Child,
+            log,
+            shared_log: None,
+            clock,
+            spawned_at: Duration::ZERO,
+            exit_after: None,
+            exit_when: None,
+            elapsed,
+            fail_try_wait_at_call: None,
+            fail_try_wait_second_call: None,
+            fail_kill: false,
+            advance_on_try_wait: None,
+            try_wait_calls: 0,
+            reaped: false,
+            max_try_waits: 50_000,
+        }
     }
 }
 
@@ -200,9 +222,15 @@ impl SupervisedProcess for StubProcess<'_> {
             self.try_wait_calls
         );
         match &self.role {
-            StubRole::Child => self.log.borrow_mut().push(Event::ChildTryWait),
+            StubRole::Child => {
+                record_event(&self.log, self.shared_log.as_ref(), Event::ChildTryWait);
+            }
             StubRole::Command { kind, .. } => {
-                self.log.borrow_mut().push(Event::CommandTryWait(*kind));
+                record_event(
+                    &self.log,
+                    self.shared_log.as_ref(),
+                    Event::CommandTryWait(*kind),
+                );
             }
         }
         if let Some((call, delta)) = self.advance_on_try_wait
@@ -216,37 +244,49 @@ impl SupervisedProcess for StubProcess<'_> {
         if self.fail_try_wait_at_call == Some(self.try_wait_calls)
             || self.fail_try_wait_second_call == Some(self.try_wait_calls)
         {
-            self.log.borrow_mut().push(Event::FaultInjected);
+            record_event(&self.log, self.shared_log.as_ref(), Event::FaultInjected);
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "wait error"));
         }
         if self.reaped {
             return Ok(None);
         }
-        if let Some((after, end)) = self.exit_after {
-            let since = self.elapsed.borrow().saturating_sub(self.spawned_at);
-            if since >= after {
-                self.reaped = true;
-                if let StubRole::Command {
-                    target,
-                    removes_mount: true,
-                    rows,
-                    ..
-                } = &self.role
-                {
-                    let target_str = target.to_string_lossy();
-                    rows.borrow_mut().retain(|row| row.path != target_str);
-                }
-                return Ok(Some(end));
+        let exited = if let Some((flag, end)) = &self.exit_when
+            && flag.load(Ordering::Relaxed)
+        {
+            Some(*end)
+        } else if let Some((after, end)) = self.exit_after
+            && self.elapsed.borrow().saturating_sub(self.spawned_at) >= after
+        {
+            Some(end)
+        } else {
+            None
+        };
+        if let Some(end) = exited {
+            self.reaped = true;
+            if let StubRole::Command {
+                target,
+                removes_mount: true,
+                rows,
+                ..
+            } = &self.role
+            {
+                let target_str = target.to_string_lossy();
+                rows.borrow_mut().retain(|row| row.path != target_str);
             }
+            return Ok(Some(end));
         }
         Ok(None)
     }
 
     fn kill(&mut self) -> io::Result<()> {
         match &self.role {
-            StubRole::Child => self.log.borrow_mut().push(Event::ChildKill),
+            StubRole::Child => record_event(&self.log, self.shared_log.as_ref(), Event::ChildKill),
             StubRole::Command { kind, .. } => {
-                self.log.borrow_mut().push(Event::CommandKill(*kind));
+                record_event(
+                    &self.log,
+                    self.shared_log.as_ref(),
+                    Event::CommandKill(*kind),
+                );
             }
         }
         if self.fail_kill {
@@ -264,6 +304,7 @@ struct CommandSpec {
     kind: DetachKind,
     name: String,
     exit_after: Option<(Duration, ChildEnd, bool)>,
+    exit_when: Option<(Arc<AtomicBool>, ChildEnd, bool)>,
     fail_spawn: bool,
     fail_kill: bool,
     fail_try_wait_at_call: Option<usize>,
@@ -281,6 +322,7 @@ impl CommandSpec {
             kind,
             name: format!("{} (pid 2001)", kind.label()),
             exit_after: Some((after, end, removes_mount)),
+            exit_when: None,
             fail_spawn: false,
             fail_kill: false,
             fail_try_wait_at_call: None,
@@ -294,6 +336,7 @@ impl CommandSpec {
             kind,
             name: format!("{} (pid {pid})", kind.label()),
             exit_after: None,
+            exit_when: None,
             fail_spawn: false,
             fail_kill: false,
             fail_try_wait_at_call: None,
@@ -308,6 +351,7 @@ type SleepHook<'a> = Box<dyn FnMut(usize, Duration, &SeededClock, &mut Vec<Table
 struct StubOps<'a> {
     clock: &'a SeededClock,
     log: Log,
+    shared_log: Option<SharedLog>,
     elapsed: Rc<RefCell<Duration>>,
     rows: Rc<RefCell<Vec<TableRow>>>,
     commands: VecDeque<CommandSpec>,
@@ -324,6 +368,7 @@ impl<'a> StubOps<'a> {
         Self {
             clock,
             log,
+            shared_log: None,
             elapsed,
             rows: Rc::new(RefCell::new(rows)),
             commands: VecDeque::new(),
@@ -359,7 +404,7 @@ impl<'a> ParentOps for StubOps<'a> {
 
     fn mount_table(&mut self) -> io::Result<Vec<u8>> {
         self.table_reads += 1;
-        self.log.borrow_mut().push(Event::MountTableRead);
+        record_event(&self.log, self.shared_log.as_ref(), Event::MountTableRead);
         if let Some((call, delta)) = self.advance_on_table_read
             && call == self.table_reads
         {
@@ -370,9 +415,11 @@ impl<'a> ParentOps for StubOps<'a> {
     }
 
     fn spawn_detach(&mut self, kind: DetachKind, target: &Path) -> io::Result<Self::Command> {
-        self.log
-            .borrow_mut()
-            .push(Event::SpawnDetach(kind, target.to_path_buf()));
+        record_event(
+            &self.log,
+            self.shared_log.as_ref(),
+            Event::SpawnDetach(kind, target.to_path_buf()),
+        );
         let spec = self
             .commands
             .pop_front()
@@ -389,9 +436,11 @@ impl<'a> ParentOps for StubOps<'a> {
         if spec.fail_spawn {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "spawn failed"));
         }
-        let (exit_after, removes_mount) = match spec.exit_after {
-            Some((after, end, removes)) => (Some((after, end)), removes),
-            None => (None, false),
+        let (exit_after, exit_when, removes_mount) = match (spec.exit_after, spec.exit_when) {
+            (Some((after, end, removes)), None) => (Some((after, end)), None, removes),
+            (None, Some((flag, end, removes))) => (None, Some((flag, end)), removes),
+            (None, None) => (None, None, false),
+            (Some(_), Some(_)) => panic!("command spec sets both exit_after and exit_when"),
         };
         Ok(StubProcess {
             name: spec.name,
@@ -402,9 +451,11 @@ impl<'a> ParentOps for StubOps<'a> {
                 rows: Rc::clone(&self.rows),
             },
             log: Rc::clone(&self.log),
+            shared_log: self.shared_log.clone(),
             clock: Some(self.clock),
             spawned_at: *self.elapsed.borrow(),
             exit_after,
+            exit_when,
             elapsed: Rc::clone(&self.elapsed),
             fail_try_wait_at_call: spec.fail_try_wait_at_call,
             fail_try_wait_second_call: None,
@@ -423,7 +474,7 @@ impl<'a> ParentOps for StubOps<'a> {
             "parent slept {} times without bound",
             self.sleeps
         );
-        self.log.borrow_mut().push(Event::Sleep(duration));
+        record_event(&self.log, self.shared_log.as_ref(), Event::Sleep(duration));
         if let Some(hook) = self.on_sleep.as_mut() {
             hook(
                 self.sleeps,
@@ -836,20 +887,18 @@ fn f98b_failed_sample_or_wait_during_detach_checks_once_and_reports_at_once() {
         let clock = new_clock();
         let times = custom_times(&clock, Duration::from_millis(10), Duration::from_secs(30));
         let log = Rc::new(RefCell::new(Vec::new()));
+        let shared = Arc::new(Mutex::new(Vec::new()));
         let elapsed = Rc::new(RefCell::new(Duration::ZERO));
         let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+        child.shared_log = Some(Arc::clone(&shared));
         let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+        ops.shared_log = Some(Arc::clone(&shared));
         let mut spec = CommandSpec::hung(DetachKind::ForcedLazy, 2005);
+        // Sample 1: t=0; Sample 2: mark at t=10 ms; Sample 3: turn 1 of wait_cutoff_detach;
+        // Sample 4: turn 2 of wait_cutoff_detach (fails right after pending polls).
+        let sample_clock = FailSampleClock::new(&clock, 4).with_log(Arc::clone(&shared));
         match mode {
-            FailPoint::Sample => {
-                ops.on_sleep(|count, step, clock, _, log| {
-                    clock.advance(step).unwrap();
-                    if count == 2 {
-                        clock.set_failing(ClockKind::Boot, true);
-                        log.borrow_mut().push(Event::FaultInjected);
-                    }
-                });
-            }
+            FailPoint::Sample => {}
             FailPoint::CommandWait => {
                 spec.fail_try_wait_at_call = Some(2);
             }
@@ -859,12 +908,16 @@ fn f98b_failed_sample_or_wait_during_detach_checks_once_and_reports_at_once() {
         }
         ops.push_command(spec);
 
+        let clock_ref: &dyn Clock = match mode {
+            FailPoint::Sample => &sample_clock,
+            FailPoint::CommandWait | FailPoint::ChildWait => &clock,
+        };
         let report = supervise_timed_parent(
             Path::new(TARGET),
             MOUNT_ID,
             times,
             RunMode::Lab.detach_wait(),
-            &clock,
+            clock_ref,
             &mut child,
             &mut ops,
         );
@@ -874,7 +927,7 @@ fn f98b_failed_sample_or_wait_during_detach_checks_once_and_reports_at_once() {
         assert_eq!(report.detach.status, DetachStatus::Unconfirmed, "{mode:?}");
         assert_eq!(ops.sleeps, 2, "{mode:?}: waited on after failure");
         assert_eq!(report.detach.notes.len(), 1, "{mode:?}: unexpected notes");
-        let events = log.borrow();
+        let events = lock(&shared).clone();
         let fault_at = events
             .iter()
             .position(|e| *e == Event::FaultInjected)
@@ -1239,11 +1292,7 @@ fn f98c_ordinary_detach_finishes_under_awake_budget_when_clock_fails_or_regresse
     assert!(!report.detach.timely);
     assert!(!report.detach.timed_out);
     assert_eq!(report.detach.unreaped, []);
-    let diag = diagnostics(&report.detach);
-    assert!(
-        diag.contains("detach was not proved before the run end"),
-        "{diag}"
-    );
+    assert_single_ordinary_clock_error(&report.detach);
 
     // Subcase 2: hung ordinary umount with failing clock still bounds at wait budget and runs lazy.
     let clock = new_clock();
@@ -1277,6 +1326,26 @@ fn f98c_ordinary_detach_finishes_under_awake_budget_when_clock_fails_or_regresse
             kind: UnreapedKind::Command(DetachKind::Ordinary),
             name: "umount (pid 3002)".into(),
         }]
+    );
+    assert_single_ordinary_clock_error(&detach);
+}
+
+#[track_caller]
+fn assert_single_ordinary_clock_error(detach: &DetachOutcome) {
+    let diag = diagnostics(detach);
+    assert!(
+        diag.contains("clock sample failed during detach:"),
+        "ordinary cleanup must keep the first clock error in notes: {diag}"
+    );
+    assert_eq!(
+        detach
+            .notes
+            .iter()
+            .filter(|note| note.starts_with("clock sample failed during detach:"))
+            .count(),
+        1,
+        "first clock error must be recorded once: {:?}",
+        detach.notes
     );
 }
 
@@ -1932,6 +2001,10 @@ fn f98b_cutoff_completion_or_proof_crossing_bound_inside_poll_or_table_latches_t
     assert!(!report.detach.timely);
     let diag = diagnostics(&report.detach);
     assert!(diag.contains("detach timed out"), "{diag}");
+    assert!(
+        !diag.contains("detach was not proved before the run end"),
+        "awake timeout before boot end must not report missing boot proof: {diag}"
+    );
     assert!(!diag.contains("detach is unconfirmed"), "{diag}");
 
     // Subcase 2: command.try_wait() finishes in time, then clock crosses the
@@ -2070,6 +2143,7 @@ fn f98c_transient_clock_failure_does_not_double_charge_awake_budget() {
     // within its 750 ms awake budget without timing out or spawning lazy fallback.
     assert_eq!(report.verdict, RunVerdict::Failed);
     assert_eq!(report.detach.status, DetachStatus::Confirmed);
+    assert!(!report.detach.proved_before_end);
     assert!(!report.detach.timed_out);
     assert!(!report.detach.timely);
     assert_eq!(report.detach.unreaped, []);
@@ -2128,6 +2202,8 @@ struct FailSampleClock<'a> {
     inner: &'a SeededClock,
     fail_at: usize,
     samples: AtomicUsize,
+    shared_log: Option<SharedLog>,
+    trigger_exit: Option<Arc<AtomicBool>>,
 }
 
 impl<'a> FailSampleClock<'a> {
@@ -2136,7 +2212,19 @@ impl<'a> FailSampleClock<'a> {
             inner,
             fail_at,
             samples: AtomicUsize::new(0),
+            shared_log: None,
+            trigger_exit: None,
         }
+    }
+
+    fn with_log(mut self, log: SharedLog) -> Self {
+        self.shared_log = Some(log);
+        self
+    }
+
+    fn with_trigger_exit(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.trigger_exit = Some(flag);
+        self
     }
 
     fn sample_calls(&self) -> usize {
@@ -2160,6 +2248,12 @@ impl Clock for FailSampleClock<'_> {
     fn sample(&self) -> Result<Stamp, ClockError> {
         let call = self.samples.fetch_add(1, Ordering::Relaxed) + 1;
         if call == self.fail_at {
+            if let Some(shared) = &self.shared_log {
+                lock(shared).push(Event::FaultInjected);
+            }
+            if let Some(flag) = &self.trigger_exit {
+                flag.store(true, Ordering::Relaxed);
+            }
             self.inner.set_failing(ClockKind::Boot, true);
             let result = self.inner.sample();
             self.inner.set_failing(ClockKind::Boot, false);
@@ -2177,13 +2271,16 @@ impl Clock for FailSampleClock<'_> {
 fn f98b_failed_sample_after_forced_completion_runs_final_look_without_resampling() {
     let base = new_clock();
     let times = custom_times(&base, Duration::from_millis(10), Duration::from_secs(30));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let shared = Arc::new(Mutex::new(Vec::new()));
     // Sample 1: child loop at t=0; Sample 2: child loop at mark (t=10 ms);
     // Sample 3: post-completion sample in wait_cutoff_detach.
-    let clock = FailSampleClock::new(&base, 3);
-    let log = Rc::new(RefCell::new(Vec::new()));
+    let clock = FailSampleClock::new(&base, 3).with_log(Arc::clone(&shared));
     let elapsed = Rc::new(RefCell::new(Duration::ZERO));
     let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+    child.shared_log = Some(Arc::clone(&shared));
     let mut ops = StubOps::new(&base, Rc::clone(&log), Rc::clone(&elapsed));
+    ops.shared_log = Some(Arc::clone(&shared));
     ops.push_command(CommandSpec::exits(
         DetachKind::ForcedLazy,
         Duration::ZERO,
@@ -2216,15 +2313,20 @@ fn f98b_failed_sample_after_forced_completion_runs_final_look_without_resampling
         3,
         "must not take another clock sample after the post-completion sample fails"
     );
-    let events = log.borrow();
+    let events = lock(&shared).clone();
     let reap_pos = events
         .iter()
         .rposition(|event| matches!(event, Event::CommandTryWait(DetachKind::ForcedLazy)))
         .expect("expected forced command try_wait");
     assert_eq!(
         &events[reap_pos + 1..],
-        &[Event::ChildTryWait, Event::MountTableRead],
-        "after post-completion sample failure, only final_look child check and table confirmation may run: {events:?}"
+        &[
+            Event::ChildTryWait,
+            Event::FaultInjected,
+            Event::ChildTryWait,
+            Event::MountTableRead,
+        ],
+        "under the unified order, the turn polls child before the failed sample, then final_look checks child once and confirms the mount: {events:?}"
     );
     let diag = diagnostics(&report.detach);
     assert!(
@@ -2790,6 +2892,7 @@ fn f98b_f98c_report_retains_trigger_cause_kill_error_and_final_wait_error() {
 fn write_diagnostics_ignores_failing_sink() {
     let outcome = DetachOutcome {
         status: DetachStatus::Confirmed,
+        proved_before_end: false,
         timely: false,
         timed_out: true,
         unreaped: vec![Unreaped {
@@ -2798,6 +2901,318 @@ fn write_diagnostics_ignores_failing_sink() {
         }],
         notes: vec!["clock sample failed during detach".into()],
     };
-    let mut sink = crate::mount::limit::tests::FailingSink(io::ErrorKind::BrokenPipe);
+    let mut sink = crate::mount::limit::tests::FailingSink::always(io::ErrorKind::BrokenPipe);
     outcome.write_diagnostics(Path::new(TARGET), &mut sink);
+}
+
+#[test]
+fn f98b_failed_sample_after_pending_poll_reaps_exited_command_and_confirms_mount() {
+    let base = new_clock();
+    let times = custom_times(&base, Duration::from_millis(10), Duration::from_secs(30));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let shared = Arc::new(Mutex::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let exit_now = Arc::new(AtomicBool::new(false));
+    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+    child.shared_log = Some(Arc::clone(&shared));
+    let mut ops = StubOps::new(&base, Rc::clone(&log), Rc::clone(&elapsed));
+    ops.shared_log = Some(Arc::clone(&shared));
+    let mut spec = CommandSpec::hung(DetachKind::ForcedLazy, 2008);
+    spec.exit_when = Some((Arc::clone(&exit_now), ChildEnd::Success, true));
+    ops.push_command(spec);
+    // Sample 1: t=0; Sample 2: mark at t=10 ms; Sample 3: turn 1 of wait_cutoff_detach;
+    // Sample 4: turn 2 fails after pending poll, and the command exits before final_look.
+    let clock = FailSampleClock::new(&base, 4)
+        .with_log(Arc::clone(&shared))
+        .with_trigger_exit(exit_now);
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::CutOff);
+    assert_eq!(exit_status(&report), 1);
+    assert_eq!(report.detach.status, DetachStatus::Confirmed);
+    assert!(!report.detach.timely);
+    assert_eq!(
+        report.detach.unreaped,
+        [Unreaped {
+            kind: UnreapedKind::Child,
+            name: "serving child (pid 1001)".into(),
+        }],
+        "command that exited before final_look must be reaped, not left unreaped"
+    );
+    let events = lock(&shared).clone();
+    let fault_at = events
+        .iter()
+        .position(|e| *e == Event::FaultInjected)
+        .unwrap();
+    assert_eq!(
+        &events[fault_at + 1..],
+        [
+            Event::CommandTryWait(DetachKind::ForcedLazy),
+            Event::ChildTryWait,
+            Event::MountTableRead,
+        ],
+        "final_look after failed sample must check command, child, and confirm mount: {events:?}"
+    );
+    let diag = diagnostics(&report.detach);
+    assert!(
+        diag.contains("clock sample failed during detach:"),
+        "{diag}"
+    );
+    assert!(
+        diag.contains("detach was not proved before the run end"),
+        "{diag}"
+    );
+    assert!(!diag.contains("detach is unconfirmed"), "{diag}");
+    assert!(!diag.contains("umount --force --lazy"), "{diag}");
+}
+
+#[test]
+fn f98b_child_poll_consuming_remaining_bound_shrinks_or_skips_sleep() {
+    for (end_after, detach_wait, spawn_ms, child_poll_ms, want_sleeps) in [
+        // Awake bound: 5 ms left after spawn; child poll consumes all 5 ms -> no sleep.
+        (
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+            95,
+            5,
+            vec![],
+        ),
+        // Awake bound: 5 ms left after spawn; child poll consumes 3 ms -> sleep 2 ms.
+        (
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+            95,
+            3,
+            vec![2],
+        ),
+        // Lab end cap: 5 ms left after spawn; child poll consumes all 5 ms -> no sleep.
+        (
+            Duration::from_millis(20),
+            RunMode::Lab.detach_wait(),
+            5,
+            5,
+            vec![],
+        ),
+        // Lab end cap: 5 ms left after spawn; child poll consumes 3 ms -> sleep 2 ms.
+        (
+            Duration::from_millis(20),
+            RunMode::Lab.detach_wait(),
+            5,
+            3,
+            vec![2],
+        ),
+    ] {
+        let clock = new_clock();
+        let times = custom_times(&clock, Duration::from_millis(10), end_after);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+        let mut child = StubProcess::new_child(Rc::clone(&log), Some(&clock), Rc::clone(&elapsed));
+        // Calls 1 and 2 happen in supervise_timed_parent; call 3 is turn 1 of wait_cutoff_detach.
+        child.advance_on_try_wait = Some((3, Duration::from_millis(child_poll_ms)));
+        let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+        let mut forced = CommandSpec::hung(DetachKind::ForcedLazy, 3405);
+        forced.spawn_cost = Duration::from_millis(spawn_ms);
+        ops.push_command(forced);
+
+        let report = supervise_timed_parent(
+            Path::new(TARGET),
+            MOUNT_ID,
+            times,
+            detach_wait,
+            &clock,
+            &mut child,
+            &mut ops,
+        );
+
+        assert_eq!(report.verdict, RunVerdict::CutOff);
+        assert!(report.detach.timed_out);
+        let want: Vec<Duration> = want_sleeps.into_iter().map(Duration::from_millis).collect();
+        assert_eq!(
+            sleeps_since_spawn(&log, DetachKind::ForcedLazy, false),
+            want,
+            "child poll consuming {child_poll_ms} ms must shrink or skip sleep"
+        );
+    }
+}
+
+#[test]
+fn f98c_late_awake_recovery_keeps_previously_charged_time() {
+    let clock = new_clock();
+    let end = BootDeadline::after(clock.boot().unwrap(), Duration::from_secs(30)).unwrap();
+    clock.set_failing(ClockKind::Awake, true);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ordinary = CommandSpec::hung(DetachKind::Ordinary, 3601);
+    // Sleep 500 charges 5 s with no awake reading, then awake recovers.
+    // Turn 501 establishes the late origin and sleeps 10 ms (sleep 501).
+    // Turn 502's poll consumes 5 s -> total >= 10 s -> must stop with no further sleep.
+    ordinary.advance_on_try_wait = Some((502, Duration::from_secs(5)));
+    ops.push_command(ordinary);
+    ops.push_command(CommandSpec::exits(DetachKind::Lazy, Duration::ZERO, true));
+    ops.on_sleep(|count, step, clock, _, _| {
+        clock.advance(step).unwrap();
+        if count == 500 {
+            clock.set_failing(ClockKind::Awake, false);
+        }
+    });
+
+    let detach = run_ordinary_detach(
+        Path::new(TARGET),
+        MOUNT_ID,
+        end,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut ops,
+    );
+
+    assert_eq!(detach.status, DetachStatus::Confirmed);
+    assert!(detach.timed_out);
+    assert!(!detach.timely);
+    assert_eq!(
+        sleeps_since_spawn(&log, DetachKind::Ordinary, true).len(),
+        501,
+        "after 5 s charged without awake clock, recovery, and a 5 s poll, no further sleep may run"
+    );
+}
+
+#[test]
+fn f98b_f98c_awake_timeout_and_boot_end_proof_reported_independently() {
+    for (hang_ordinary, cross_end, want_timed_out, want_proved_before_end) in [
+        // Ordinary awake timeout before boot end -> timeout only, not missing boot proof.
+        (true, false, true, true),
+        // Past boot end without awake timeout -> missing boot proof only, not timeout.
+        (false, true, false, false),
+        // Both awake timeout and past boot end -> both reported truthfully.
+        (true, true, true, false),
+    ] {
+        let clock = new_clock();
+        let times = lab_times(&clock);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+        let mut child = StubProcess::child_exits_after(
+            Rc::clone(&log),
+            Rc::clone(&elapsed),
+            Duration::ZERO,
+            ChildEnd::Success,
+        );
+        let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+        let detach_wait = if hang_ordinary {
+            ops.push_command(CommandSpec::hung(DetachKind::Ordinary, 3701));
+            ops.push_command(CommandSpec::exits(
+                DetachKind::Lazy,
+                Duration::from_millis(10),
+                true,
+            ));
+            Duration::from_millis(20)
+        } else {
+            ops.push_command(CommandSpec::exits(
+                DetachKind::Ordinary,
+                Duration::from_millis(20),
+                true,
+            ));
+            RunMode::Lab.detach_wait()
+        };
+        if cross_end {
+            ops.on_sleep(|count, step, clock, _, _| {
+                if count == 1 {
+                    clock.suspend(Duration::from_secs(125)).unwrap();
+                }
+                clock.advance(step).unwrap();
+            });
+        }
+
+        let report = supervise_timed_parent(
+            Path::new(TARGET),
+            MOUNT_ID,
+            times,
+            detach_wait,
+            &clock,
+            &mut child,
+            &mut ops,
+        );
+
+        assert_eq!(report.verdict, RunVerdict::Failed);
+        assert_eq!(report.detach.status, DetachStatus::Confirmed);
+        assert_eq!(report.detach.timed_out, want_timed_out);
+        assert_eq!(report.detach.proved_before_end, want_proved_before_end);
+        assert!(!report.detach.timely);
+        let diag = diagnostics(&report.detach);
+        assert_eq!(diag.contains("detach timed out"), want_timed_out, "{diag}");
+        assert_eq!(
+            diag.contains("detach was not proved before the run end"),
+            !want_proved_before_end,
+            "{diag}"
+        );
+    }
+}
+
+#[test]
+fn selective_sink_failure_on_missing_proof_line_preserves_exit_status_one() {
+    // Aborted child is reaped, ordinary cleanup confirms mount absence,
+    // and the final boot sample is past the run end so only the missing-proof
+    // line is emitted by DetachOutcome.
+    let clock = new_clock();
+    let times = lab_times(&clock);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::child_exits_after(
+        Rc::clone(&log),
+        Rc::clone(&elapsed),
+        Duration::ZERO,
+        ChildEnd::Aborted,
+    );
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    ops.push_command(CommandSpec::exits(
+        DetachKind::Ordinary,
+        Duration::from_millis(10),
+        true,
+    ));
+    ops.on_sleep(|count, step, clock, _, _| {
+        if count == 1 {
+            clock.suspend(Duration::from_secs(125)).unwrap();
+        }
+        clock.advance(step).unwrap();
+    });
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::CutOff);
+    assert_eq!(report.detach.status, DetachStatus::Confirmed);
+    assert!(!report.detach.timely);
+
+    let mut sink = crate::mount::limit::tests::FailingSink::matching(
+        io::ErrorKind::BrokenPipe,
+        b"detach was not proved before the run end",
+    );
+    report
+        .detach
+        .write_diagnostics(Path::new(TARGET), &mut sink);
+    let verdict = crate::mount::limit::report_timed_verdict(report.verdict, &mut sink);
+    let status = crate::mount::limit::finish_mount_result(Ok(verdict), &mut sink);
+
+    assert_eq!(sink.failed, 1, "missing-proof line must hit the fault");
+    assert_eq!(
+        String::from_utf8(sink.written).unwrap(),
+        "mount failed: cut off\n",
+        "later diagnostic line must still succeed after the failed missing-proof write"
+    );
+    assert_eq!(status, ExitCode::FAILURE, "exit status must stay 1");
 }
