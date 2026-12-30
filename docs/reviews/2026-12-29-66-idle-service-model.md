@@ -223,6 +223,16 @@ are uncalibrated. The early security FAILs concern the model's evidence.
     gave PASS 0/0/1*, SECURITY PASS*, carrying its whole read forward; its
     minor repeats the test count, which this record already gives as 92.
 
+- **Join with #653.** `main` moved to
+  `ee961c8ccb93f03948446e0ebee4719c646c1436` (#653, ADR 0020, text only).
+  The join at `fd551b7396235f2d752ac0cb66e6e49be4792b94`, tree
+  `f4d64ec70258354eb23b45e1bc6d13b2bb2b02ca`, had no conflict and leaves the added
+  and removed lines of this change the same. The notes it adds to the
+  callbacks, first-mount, Rx and ADR 0015 pages concern the personal mount
+  and change no rule the model follows. The whole reads and the
+  consistency pass carry forward on that basis, checked by the
+  maintainer's session.
+
 ## Departures for the owner to accept
 
 - **Gemini's authorship.** Gemini wording remains in the Time sentence
