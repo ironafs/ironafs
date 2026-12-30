@@ -503,7 +503,7 @@ value (5.7, point 1).
    node only in the unpublished first mount, under the single-binding
    exception in Q11 and Q12. The scripted core of `ironafs-test-support`
    may open by node under the rules below. It settles neither question.
-   [ADR 0020](../adr/0020-personal-read-only-mount.md) proposes extending
+   [ADR 0020](../adr/0020-personal-read-only-mount.md) provides for extending
    the first mount exception to its one personal binding.
 
    The binding must hold a reference to the node at admission and still
@@ -1766,7 +1766,7 @@ What was not observed is in the
 
 ## 13. Open questions
 
-[ADR 0020](../adr/0020-personal-read-only-mount.md) proposes applying
+[ADR 0020](../adr/0020-personal-read-only-mount.md) provides for applying
 first mount §5.13 to one personal binding. This uses the single-thread
 submission and lookup rules, with neither a crossing chain nor the lab
 trial’s retained proof. Q11 and Q12 still gate the production driver

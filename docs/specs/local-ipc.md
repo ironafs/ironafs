@@ -37,7 +37,7 @@ is:
 
 ## 1. What this implements
 
-[ADR 0020](../adr/0020-personal-read-only-mount.md) proposes an in-process personal binding with neither of
+[ADR 0020](../adr/0020-personal-read-only-mount.md) provides for an in-process personal binding with neither of
 the local endpoints specified here.
 
 ADR 0004, overview, constraint 4 (a constraint of the whole ADR):

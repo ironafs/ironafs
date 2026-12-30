@@ -28,7 +28,7 @@ error mapping and the grant rule.
 
 ## 1. What this implements
 
-[ADR 0020](../adr/0020-personal-read-only-mount.md) adds proposed personal-build limits on model endpoints,
+[ADR 0020](../adr/0020-personal-read-only-mount.md) adds personal-build limits on model endpoints,
 volumes and keeping kind-call failure records.
 
 ADR 0004, overview, constraint 4 (a constraint of the whole ADR):

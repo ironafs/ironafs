@@ -4,7 +4,7 @@
 # 0004, part 3: Operations, security and lifecycle
 
 Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (O23), 2026-11-21, and by ADR 0015 (O23), 2026-12-25.
-Proposed amendment 2026-12-29 (#634), under [ADR 0020](0020-personal-read-only-mount.md).
+Amended 2026-12-29 (#634), under [ADR 0020](0020-personal-read-only-mount.md).
 
 This part decides how IronAFS is observed, managed, secured, upgraded,
 tested and phased. The core is in part 1, the OS layers and the
@@ -355,7 +355,7 @@ Each sink is the operating system's own interface, which rule 21 allows.
 
 **Firm.**
 
-Under #634, [ADR 0020](0020-personal-read-only-mount.md) proposes foreground
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) provides for foreground
 diagnostics in place of start and stop audit for the personal build.
 
 1. Audit is a separate stream with its own ids. Only the daemon emits it,
@@ -580,7 +580,7 @@ locally under O12 to O14.
 
 **Firm.**
 
-Under #634, [ADR 0020](0020-personal-read-only-mount.md) proposes only a user
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) provides for only a user
 projection for the personal build.
 
 1. Every diagnostic surface has two projections. A user sees only the
@@ -664,7 +664,7 @@ rest if: a management system is shown to drop or reorder the envelope, or
 sites need a state this list lacks.
 
 For the personal build, [ADR 0020](0020-personal-read-only-mount.md)
-proposes exceptions to Firm points 1, 3, 5, 6 and 7. Its absence checks
+provides for exceptions to Firm points 1, 3, 5, 6 and 7. Its absence checks
 cover policy, state and the regular daemon’s boot record.
 
 1. OS policy carries a small, stable envelope that every client version
@@ -851,8 +851,8 @@ other decision can be checked against it.
 
 **Firm.**
 
-Proposed scope note (#634). [ADR 0020](0020-personal-read-only-mount.md) records
-the proposed personal mount residuals.
+Scope note (#634). [ADR 0020](0020-personal-read-only-mount.md) records
+the personal mount residuals.
 
 The model names who the client defends against, with what, and what
 remains. The defences are decided in the parts cited. Changing who is in

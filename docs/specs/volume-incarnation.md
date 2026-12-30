@@ -29,7 +29,7 @@ chunk is reused across a restart.
 
 ## 1. What this implements
 
-[ADR 0020](../adr/0020-personal-read-only-mount.md) proposes one in-memory cell generation in the personal
+[ADR 0020](../adr/0020-personal-read-only-mount.md) provides for one in-memory cell generation in the personal
 mount. The handle’s incarnation checks still apply within that run.
 
 ADR 0004, C6, point 3, the second gate (**Firm**):

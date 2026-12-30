@@ -10,7 +10,7 @@ serve cached bytes under the wrong identity. Freezing a version is class R.
 
 ## 1. What this implements
 
-[ADR 0020](../adr/0020-personal-read-only-mount.md) proposes a personal build with no state directory and names
+[ADR 0020](../adr/0020-personal-read-only-mount.md) provides for a personal build with no state directory and names
 the Linux regular-daemon paths it must check. This specification governs
 persistent state when the regular daemon creates it.
 

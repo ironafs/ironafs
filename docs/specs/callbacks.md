@@ -28,7 +28,7 @@ and callback-cache machinery wait for [rx.md](rx.md), Q28.
 
 ## 1. What this implements
 
-[ADR 0020](../adr/0020-personal-read-only-mount.md) proposes a personal
+[ADR 0020](../adr/0020-personal-read-only-mount.md) provides for a personal
 mount with a model transport. It uses ADR 0015’s ordinary prerequisites.
 The kept-proof allowance under “The single-threaded mount” is for the
 ADR 0019 lab trial.

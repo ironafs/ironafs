@@ -225,7 +225,7 @@ amends it (5.2.3).
 
 ### 5.1 Layers and sources
 
-[ADR 0020](../adr/0020-personal-read-only-mount.md) proposes a personal build that reuses the syntax and accepts
+[ADR 0020](../adr/0020-personal-read-only-mount.md) provides for a personal build that reuses the syntax and accepts
 only the keys and values it names, from one file under the user’s rights.
 The source search, trust rules and DNS default below govern the regular
 daemon. The personal build requires the policy directory itself to be absent.

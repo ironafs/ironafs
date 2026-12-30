@@ -4,7 +4,7 @@
 # 0004, part 1: Core
 
 Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21, by ADR 0015 (C40, points 1 and 7), 2026-12-25, and by ADR 0016 (C20, point 1; C22, point 7), 2026-12-26. ADR 0016, point 3, as amended 2026-12-27 (#606), partly supersedes C11, point 1, for the lab mount's crossing under ADR 0015 only. As amended 2026-12-29 (#625), it also covers the lab mount's table of failed kind calls (C20, point 1).
-Proposed amendment 2026-12-29 (#634), under [ADR 0020](0020-personal-read-only-mount.md).
+Amended 2026-12-29 (#634), under [ADR 0020](0020-personal-read-only-mount.md).
 
 ## Context
 
@@ -903,7 +903,7 @@ trusted blindly.
 
 **Firm.**
 
-Under #634, [ADR 0020](0020-personal-read-only-mount.md) proposes a
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) provides for a
 disposable-fixture exception to points 2 and 5.
 
 1. **Ordinary reads and writes** are refused from the next call.
@@ -2377,7 +2377,7 @@ drifting.
 
 **Firm.**
 
-Under #634, [ADR 0020](0020-personal-read-only-mount.md) proposes omitting the
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) provides for omitting the
 endpoints for one in-process binding.
 
 1. **The control endpoint** is open to any local user. The caller is the

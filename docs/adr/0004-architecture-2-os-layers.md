@@ -4,7 +4,7 @@
 # 0004, part 2: OS layers and Windows
 
 Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. L1, point 2, is read as ADR 0016, point 2, says (2026-12-26); it is not superseded.
-Proposed amendment 2026-12-29 (#634), under [ADR 0020](0020-personal-read-only-mount.md).
+Amended 2026-12-29 (#634), under [ADR 0020](0020-personal-read-only-mount.md).
 
 This part decides how IronAFS appears on each operating system: the Linux,
 macOS and Windows layers, what all of them share when they present names,
@@ -319,7 +319,7 @@ escalation through `/afs` is a failure even if everything else works.
 
 **Firm.**
 
-Under #634, [ADR 0020](0020-personal-read-only-mount.md) proposes a
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) provides for a
 disposable-fixture exception to the private mapping clauses of point 2.
 
 1. The FUSE writeback cache is never enabled.

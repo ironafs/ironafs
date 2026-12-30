@@ -28,7 +28,7 @@ Amended 2026-12-29 (#240): C37, point 1, and O45, point 3.
 Amended 2026-12-29 (#555): L7, point 3, and L37, point 1.
 Partly superseded by [ADR 0019](0019-kept-listings-lab-trial.md),
 2026-12-29 (#41), for the lab trial alone, as its "What it supersedes" states.
-Proposed amendment and partial supersession 2026-12-29 (#634),
+Amended and partly superseded 2026-12-29 (#634),
 by [ADR 0020](0020-personal-read-only-mount.md), for the personal Linux mount only.
 
 ## Context
@@ -752,7 +752,7 @@ exceptions to this architecture in its supersession sweep.
   - Actors: the maintainer, contributors and their agents, and bots all
     use the amended points in the same binding and simulator checks.
 
-- **Proposed amendment, 2026-12-29 (#634).** [ADR 0020](0020-personal-read-only-mount.md) records the scoped Firm
+- **Amended 2026-12-29 (#634).** [ADR 0020](0020-personal-read-only-mount.md) records the scoped Firm
   exceptions, including O19 points 1, 3, 5, 6 and 7, the gates and the
   sweep. Working lines
   C1, C11.1, C12, C26.5, C32.4, C34.2, C39.1–2 and .5, L2.5, L5.1,

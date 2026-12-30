@@ -260,7 +260,7 @@ The idle-service permission above still governs.
 
 No other build uses these five paragraphs.
 
-The personal build proposed by [ADR 0020](0020-personal-read-only-mount.md)
+The personal build of [ADR 0020](0020-personal-read-only-mount.md)
 uses the gate table and its ordinary evidence-gathering exceptions.
 
 | | Property that must be shown | Supplied by | Closed until then |

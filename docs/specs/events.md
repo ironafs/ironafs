@@ -18,7 +18,7 @@ on) are in section 12.
 
 ## 1. What this implements
 
-[ADR 0020](../adr/0020-personal-read-only-mount.md) proposes foreground start and stop outcomes for the
+[ADR 0020](../adr/0020-personal-read-only-mount.md) provides for foreground start and stop outcomes for the
 personal mount under its O9 exceptions. Those outcomes are diagnostics.
 
 ADR 0004, O1, points 1 to 3 (**Working**):

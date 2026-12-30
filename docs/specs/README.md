@@ -820,7 +820,7 @@ issue in an open question, and no reviewer or model attribution.
 
 ## The index
 
-[ADR 0020](../adr/0020-personal-read-only-mount.md) proposes the personal mount’s scoped use of the first
+[ADR 0020](../adr/0020-personal-read-only-mount.md) provides for the personal mount’s scoped use of the first
 mount, configuration and VFS specifications.
 
 The table at the top lists every specification, in alphabetical order by

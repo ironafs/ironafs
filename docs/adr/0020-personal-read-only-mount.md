@@ -3,9 +3,9 @@
 
 # 0020: A personal, read-only Linux mount
 
-Status: proposed (2026-12-29). Class S (#634). The owner accepts by merging
-and rules separately on each Firm line below. ADRs 0018 and 0019 are
-accepted.
+Status: accepted (2026-12-29), in effect with the owner's approval of this
+record's merge, which rules on each Firm line below. Class S (#634). ADRs
+0018 and 0019 are accepted.
 
 One user mounts one volume in one cell, anonymously and in the foreground.
 The mount uses IPv4 on unmanaged Linux, initially only in disposable tests
@@ -390,9 +390,8 @@ mount flags, launcher, fixture and client revision for every target.
   The personal sequence in §5.4a is pending acceptance and lands later.
 - Moved launch mechanics to the required specification and security
   review gate. Kept a single parent and worker with no further children.
-- Before merge, record two independent strongest-tier reviews by families
-  that wrote neither the ADR nor the changed lines, and a security review.
-  Run `reuse lint` and `cargo xtask check`.
+- Two families that wrote neither the ADR nor its changed lines reviewed it
+  at the strongest tier, each with a security review (the record above).
 
 ### Sweep, 2026-12-29
 
@@ -414,5 +413,5 @@ test fixtures and shared-daemon or other platform rules keep their scope.
 | O9, O10, O23 | Operations ADR and events note scope foreground diagnostics and residuals. | Rule on the audit cost | Keep the guide and report exit outcomes | Treat missing fixture completion as failure |
 | C26.5, C32.4, C34.2, ADRs 0015–0016 and 0019 | Core ADR, callback, Rx, DNS, keepalive and location notes scope model traffic and per-run identity. ADR 0015 supplies admission gates. ADRs 0016 and 0019 confine the lab records, crossing and kept proof. | Keep later openings gated | Keep the transport and both peer roles confined | Run exact-revision packet and refusal tests |
 
-The ADR index and ADR 0004 overview record the proposal. The specification
+The ADR index and ADR 0004 overview record the decision. The specification
 index points readers to this scope.

@@ -15,7 +15,7 @@ design after round 1.
 - **Join with main.** Joined with `0f8c46e13f2e5625153de1d355d557954519eec9` and aligned with #555, #632 and #41 at `bc9eb32d8cc16edebe0d9f267feca528772f7f54`.
 - **Whole-change read of the join.** New sessions, base `0f8c46e1`, head `bc9eb32d`, tree `f94837eb35df61323088395928364f47f5627880`. Gemini 4 Neon: FAIL 0/2/1, SECURITY FAIL. GLM 5.3 (max): PASS 0/0/0, SECURITY PASS.
 - **Check of the repair.** `098609a0c48b9d7f625338184fb152ee3957fc7f`, tree `ebd942a78c6720315e6e9f0f1b6424d52312f401`, both on `bc9eb32d..098609a0`. Gemini 4 Neon: PASS 0/0/0, SECURITY PASS. GLM 5.3 (max): PASS 0/0/0, SECURITY PASS, in the session of its whole-change read.
-- **Basis for carrying the whole read forward.** The repair is three findings in three files, each checked by both families. After it only this record changed.
+- **Basis for carrying the whole read forward.** The repair is three findings in three files, each checked by both families. After it this record changed, and the acceptance marks: "proposed" became "accepted" or "amended" where the ADR and the pages it amends name this decision, and one review note in the ADR says what this record holds.
 
 ## Rounds
 

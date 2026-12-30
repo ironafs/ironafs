@@ -4,7 +4,7 @@
 # 0004, part 4: Negotiation and formats
 
 Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0007 (N31, point 2), 2026-11-30, and by ADR 0015 (N1, point 3; N7, points 1, 3 and 5), 2026-12-25.
-Proposed amendment 2026-12-29 (#634), under [ADR 0020](0020-personal-read-only-mount.md).
+Amended 2026-12-29 (#634), under [ADR 0020](0020-personal-read-only-mount.md).
 
 This part decides three things:
 
@@ -455,7 +455,7 @@ several call sites is eventually missed at one.
 
 **Firm.**
 
-Under #634, [ADR 0020](0020-personal-read-only-mount.md) proposes a personal
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) provides for a personal
 build with no state directory to version.
 
 1. The floor keys and the `rxgk` and `learned` keys (N3), the `fips` key
@@ -554,7 +554,7 @@ chooses one.
 
 **Firm.**
 
-Under #634, [ADR 0020](0020-personal-read-only-mount.md) proposes the Linux
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) provides for the Linux
 state and boot-record paths and permits another personal start after verified
 teardown under point 6.
 
@@ -1005,7 +1005,7 @@ something now is paying for an option nobody has taken.
 
 **Firm.**
 
-Under #634, [ADR 0020](0020-personal-read-only-mount.md) proposes an in-memory
+Under #634, [ADR 0020](0020-personal-read-only-mount.md) provides for an in-memory
 generation for one run of the personal build.
 
 1. Each cell has a provisioned protocol identifier. It is `afs3` by

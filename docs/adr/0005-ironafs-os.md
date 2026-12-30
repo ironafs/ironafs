@@ -39,7 +39,7 @@ Partly superseded by
 only point 6.5's validator list as extended by ADRs 0008, 0010 and 0017).
 Amended 2026-12-29 (#632): points 1.3, 2, 5.2 and 5.5 (row and sheet 31,
 `linux-poll-mount`, and its glibc link).
-Proposed amendment 2026-12-29 (#634): sheets 14–15,
+Amended 2026-12-29 (#634): sheets 14–15,
 under [ADR 0020](0020-personal-read-only-mount.md).
 
 ## Context
@@ -1059,7 +1059,7 @@ header here. The cell does not replace any platform proof.
     available, the check fails and the withholding decision is
     revisited. `SO_TYPE` (3) and `SOCK_STREAM` (1), of row 13, are
     declared by both libraries.
-    The personal build proposed in [ADR 0020](0020-personal-read-only-mount.md)
+    The personal build of [ADR 0020](0020-personal-read-only-mount.md)
     inherits the device outside this site's socket hand-off. Revisit that
     choice if the personal launcher cannot qualify inheritance.
 
@@ -1082,7 +1082,7 @@ header here. The cell does not replace any platform proof.
     serves one request; each refusal; a failure without privilege.
     Fuzz classification is `none`. `mount` reads wrapper-owned inputs and the wrapper checks status and errno.
 
-    **Proposed personal profile (#634).** Add a typed shared/lab or
+    **Personal profile (#634).** Add a typed shared/lab or
     personal choice to the wrapper. The shared and lab options above
     still apply to those callers. The privileged parent of
     [ADR 0020](0020-personal-read-only-mount.md), decision 4, uses the
@@ -3416,7 +3416,7 @@ no macOS or Windows component's status: that is the owner's (below).
     header mirror and will check the implemented calls by site ID and count.
     The fuzz gate takes the new appendix at implementation (ADR 0018).
 
-- **Proposed amendment, 2026-12-29 (#634).** At `0f8c46e1`, sheet 15
+- **Amended 2026-12-29 (#634).** At `0f8c46e1`, sheet 15
   unconditionally adds `allow_other` and sheet 14 describes socket
   hand-off. [ADR 0020](0020-personal-read-only-mount.md) calls for a typed
   mount choice and an inherited device with a worker-side privilege drop. See its
