@@ -22,8 +22,9 @@
 //! observe() {
 //!   crate=$1
 //!   filter=$2
+//!   shift 2
 //!   json="$CARGO_TARGET_DIR/$crate.json"
-//!   cargo rustc -p "$crate" --lib --profile test --message-format=json -- \
+//!   cargo rustc -p "$crate" "$@" --profile test --message-format=json -- \
 //!     -C "link-arg=-Wl,-alias,${symbol},___sanitizer_malloc_hook,-exported_symbol,___sanitizer_malloc_hook" \
 //!     > "$json"
 //!   binary=$(python3 -c 'import json,sys
@@ -32,12 +33,12 @@
 //!   "$binary" "$filter" --test-threads=1
 //! }
 //!
-//! observe ironafs-rx-lab mount::adapter::tests::safety
-//! observe ironafs-rx-lab mount::helper::tests::arm_burst_does_not_wait_for_helper
-//! observe ironafs-rx-lab mount::stop::tests::stop_watch_charge_covers_the_shared_allocation
-//! observe ironafs-rx creating_and_draining_ack_at_queue_limit_allocates_nothing
-//! observe ironafs-fuse direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot
-//! observe ironafs-client lab_refusal_after_an_indeterminate_send_preserves_possible_handoff
+//! observe ironafs-rx-lab mount::adapter::tests::safety --lib
+//! observe ironafs-rx-lab mount::helper::tests::arm_burst_does_not_wait_for_helper --lib
+//! observe ironafs-rx-lab mount::stop::tests::stop_watch_charge_covers_the_shared_allocation --lib
+//! observe ironafs-rx machine::receive::creating_and_draining_ack_at_queue_limit_allocates_nothing --test it
+//! observe ironafs-fuse direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot --lib
+//! observe ironafs-client lab_refusal_after_an_indeterminate_send_preserves_possible_handoff --lib
 //! ```
 
 use std::{

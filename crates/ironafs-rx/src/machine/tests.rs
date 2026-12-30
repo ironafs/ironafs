@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Transmit cursor boundaries that would take billions of public steps.
-//! Allocation evidence uses the observed run in `ironafs_test_support::allocations`.
 
 use alloc::vec::Vec;
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -366,71 +365,6 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
         machine.due().1,
         Some(AwakeInstant::from_nanos(10_000_000_000))
     );
-}
-
-#[test]
-fn creating_and_draining_ack_at_queue_limit_allocates_nothing() {
-    use ironafs_test_support::allocations::AllocationProbe;
-
-    AllocationProbe::verify();
-    let account = Account::new(ironafs_budget::PROCESS_BYTES);
-    let (machine, args) = open_and_args();
-    let mut machine = machine.with_safety(&account).unwrap();
-    machine
-        .start(Some(NOW), args, &mut |_| panic!("unexpected notice"))
-        .unwrap();
-    let _request = hand_off(&mut machine);
-    let conn = machine.live.get(&4).unwrap();
-    let open = conn.open;
-    let header = SendHeader {
-        epoch: conn.epoch,
-        connection: conn.id,
-        call: conn.number,
-        serial: 22,
-        service: open.service,
-    };
-    let mut ping = [0; PLAIN_ACK_SIZE];
-    packet::encode_ack(header, OutgoingAck::PingResponse { serial: 2 }, &mut ping).unwrap();
-    ping[21] = 2;
-    ping[44] = 6;
-    let limit = READ_BATCH + IDENTITIES;
-    machine.acks.extend((1..limit).map(|_| QueuedAck {
-        open,
-        call: CallId(2),
-        bytes: [0; PLAIN_ACK_SIZE],
-        completion: false,
-    }));
-    let _ordinary = account
-        .reserve(account.ceiling() - account.reserved())
-        .unwrap();
-    let before = AllocationProbe::count();
-    machine
-        .step(
-            Some(NOW),
-            Input::Read {
-                local: open.local,
-                peer: open.peer,
-                bytes: &ping,
-            },
-            &mut |_| panic!("unexpected notice"),
-        )
-        .unwrap();
-    assert_eq!(machine.acks.len(), limit);
-    let mut bytes = [0; PACKET_MAX];
-    for _ in 0..limit {
-        let send = machine
-            .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
-            .unwrap();
-        assert_eq!(send.kind, SendKind::Ack);
-        assert!(machine.sent(
-            send.id,
-            SendResult::Ack(AckResult::Accepted),
-            &mut |_| panic!("unexpected notice"),
-        ));
-    }
-    AllocationProbe::unchanged(before);
-    assert_eq!(bytes[44], 7);
-    assert!(machine.acks.is_empty());
 }
 
 #[test]
