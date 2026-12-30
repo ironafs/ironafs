@@ -1273,6 +1273,17 @@ impl Census<'_> {
         None
     }
 
+    /// Resolves `name` at `origin` without `origin`'s own explicit bindings:
+    /// from an enclosing block scope when inside a block, or from the external
+    /// prelude otherwise.
+    fn resolve_fallback(&self, origin: ScopeId, name: &str, depth: usize) -> Binding {
+        let path = [name.to_owned()];
+        match self.scopes.get(origin).and_then(|scope| scope.block_parent) {
+            Some(parent) => self.resolve(parent, &path, true, depth + 1),
+            None => self.external(origin, &path, depth),
+        }
+    }
+
     fn resolve_bindings(
         &self,
         origin: ScopeId,
@@ -1284,19 +1295,20 @@ impl Census<'_> {
         let result = match bindings {
             [Binding::Import(imported)] if imported == std::slice::from_ref(&name.to_owned()) => {
                 // A bare import cannot supply its own source binding.
-                let parent = self.scopes.get(origin).and_then(|scope| scope.block_parent);
-                let source = match parent {
-                    Some(parent) => self.resolve(parent, imported, true, depth + 1),
-                    None => self.external(origin, imported, depth),
-                };
-                match source {
+                match self.resolve_fallback(origin, name, depth) {
                     Binding::Other => Binding::Unresolved,
                     found => found,
                 }
             }
             [Binding::Import(imported)] => self.resolve(origin, imported, true, depth + 1),
             [Binding::ConditionalImport(imported)] => {
-                if self.is_std_conditional_import(origin, imported) {
+                if self
+                    .resolve_from_globs(origin, origin, name, true, depth + 1)
+                    .is_some()
+                    || !matches!(self.resolve_fallback(origin, name, depth), Binding::Other)
+                {
+                    Binding::Unresolved
+                } else if self.is_std_conditional_import(origin, imported) {
                     Binding::Other
                 } else {
                     match self.resolve(origin, imported, true, depth + 1) {

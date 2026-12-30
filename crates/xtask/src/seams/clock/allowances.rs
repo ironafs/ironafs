@@ -291,7 +291,7 @@ fn inspect_meta(tokens: &[Token], via_cfg_attr: bool, out: &mut Vec<Lift>) {
     match head {
         Some("cfg_attr") => {
             let args = grammar::split(tokens, open + 1, close);
-            if args.len() < 2 {
+            if args.len() < 2 || is_punct(tokens, open + 1, ',') {
                 if mentions_lifting_word(inner) {
                     out.push(Lift::UnknownForm {
                         detail: "unreadable cfg_attr naming a lifting lint",

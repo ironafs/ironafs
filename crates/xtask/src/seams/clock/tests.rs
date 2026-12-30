@@ -23,7 +23,7 @@ fn clock_self_test_catches_every_planted_case() {
     result.unwrap();
     let report = String::from_utf8(output).unwrap();
     assert!(
-        report.contains("clock rules controls passed and 49 planted cases failed as planted"),
+        report.contains("clock rules controls passed and 51 planted cases failed as planted"),
         "{report}"
     );
 }
@@ -219,6 +219,25 @@ fn rule_c_allowance_edge_cases() {
             error
                 .to_string()
                 .contains("crates/ironafs-rx-lab/build.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: `fn main` (item) is not on the exact list"),
+            "{error}"
+        );
+    }
+    // Empty `cfg_attr` predicate before a lifting allowance.
+    {
+        let mut fixture = clean_clock_workspace();
+        fixture.file(
+            "ironafs-rx-lab",
+            "src/lib.rs",
+            Some(
+                "#[cfg_attr(, allow(clippy::disallowed_methods), doc = \"x\")]\n\
+                 pub fn helper() {}\n",
+            ),
+        );
+        let error = run_fixture("seams-clock-empty-cfg-attr-pred", &fixture).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: via cfg_attr, unreadable cfg_attr naming a lifting lint"),
             "{error}"
         );
     }

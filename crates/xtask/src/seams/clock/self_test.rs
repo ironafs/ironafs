@@ -618,6 +618,50 @@ const PLANTS: &[Plant] = &[
         },
         expect: "crates/outside-role/src/lib.rs:7: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
+    Plant {
+        id: "rule-a-cfg-import-shadows-external-crate",
+        name: "Rule A: cfg-gated import shadowing external ironafs_time crate",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some(
+                    "#[cfg(not(target_os = \"linux\"))]\n\
+                     mod compat {\n\
+                         pub(crate) mod ironafs_time {\n\
+                             pub(crate) trait Clock {}\n\
+                         }\n\
+                     }\n\
+                     #[cfg(not(target_os = \"linux\"))]\n\
+                     use crate::compat::ironafs_time;\n\
+                     pub struct LocalClock;\n\
+                     impl ironafs_time::Clock for LocalClock {}\n",
+                ),
+            );
+        },
+        expect: "crates/outside-role/src/lib.rs:10: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
+    },
+    Plant {
+        id: "rule-a-cfg-import-shadows-glob",
+        name: "Rule A: cfg-gated import shadowing glob import of Clock",
+        apply: |f| {
+            f.add_crate("outside-role", &["ironafs-time"]);
+            f.file(
+                "outside-role",
+                "src/lib.rs",
+                Some(
+                    "mod compat { pub trait Clock {} }\n\
+                     use ironafs_time::*;\n\
+                     #[cfg(not(target_os = \"linux\"))]\n\
+                     use crate::compat::Clock;\n\
+                     pub struct LocalClock;\n\
+                     impl Clock for LocalClock {}\n",
+                ),
+            );
+        },
+        expect: "crates/outside-role/src/lib.rs:6: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
+    },
     // Rule B plants.
     Plant {
         id: "rule-b-outside-test",
