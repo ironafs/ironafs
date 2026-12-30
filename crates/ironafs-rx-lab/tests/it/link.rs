@@ -650,32 +650,44 @@ fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn link_wait_read_returns_timed_out_or_interrupted_when_quiet_and_ready_when_queued() {
+fn assert_quiet_wait_read(transport: &mut impl Datagram) {
     use ironafs_client::WaitRead;
 
-    let mut sender = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
-    let mut receiver = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
-    let target = at(&receiver);
-
     assert!(matches!(
-        receiver.wait_read().unwrap(),
+        transport.wait_read().unwrap(),
         WaitRead::TimedOut | WaitRead::Interrupted
     ));
+}
 
-    assert_eq!(sender.send(LOCAL, target, b"wake"), Io::Accepted(()));
+#[cfg(target_os = "linux")]
+fn assert_ready_wait_read(transport: &mut impl Datagram, name: &str) {
+    use ironafs_client::WaitRead;
+
     let mut ready = false;
     for _ in 0..2_000 {
-        match receiver.wait_read().unwrap() {
+        match transport.wait_read().unwrap() {
             WaitRead::Ready => {
                 ready = true;
                 break;
             }
             WaitRead::TimedOut | WaitRead::Interrupted => {}
-            WaitRead::Unsupported => panic!("Linux Link::wait_read returned Unsupported"),
+            WaitRead::Unsupported => panic!("Linux {name}::wait_read returned Unsupported"),
         }
     }
-    assert!(ready, "Linux Link::wait_read did not return Ready");
+    assert!(ready, "Linux {name}::wait_read did not return Ready");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn link_wait_read_returns_timed_out_or_interrupted_when_quiet_and_ready_when_queued() {
+    let mut sender = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let mut receiver = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let target = at(&receiver);
+
+    assert_quiet_wait_read(&mut receiver);
+
+    assert_eq!(sender.send(LOCAL, target, b"wake"), Io::Accepted(()));
+    assert_ready_wait_read(&mut receiver, "Link");
 
     let mut bytes = [0; PACKET_MAX + 1];
     let read = next(&mut receiver, &mut bytes);
@@ -695,7 +707,13 @@ fn mount_link_wait_mount_reports_unsupported_off_linux() {
     let link = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
     let mut mount = MountLink::new(link, device.as_fd(), &stop_reader).unwrap();
     assert!(!mount.network_change_available());
-    assert_eq!(mount.wait_mount(1), Ok(WaitMount::Unsupported));
+    for timeout in [0, 1, 250, 251] {
+        assert_eq!(
+            mount.wait_mount(timeout),
+            Ok(WaitMount::Unsupported),
+            "timeout {timeout}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -741,14 +759,7 @@ fn mount_link_wait_mount_wakes_for_device_udp_and_stop_and_reports_stop_failures
 
     let mut mount = MountLink::new(receiver, device.as_fd(), &stop_reader).unwrap();
     assert!(!mount.network_change_available());
-
-    for bad in [0, -1, 251, i64::MAX] {
-        assert_eq!(
-            mount.wait_mount(bad),
-            Err(ErrorKind::InvalidInput),
-            "timeout {bad}"
-        );
-    }
+    assert_eq!(mount.wait_mount(0), Err(ErrorKind::InvalidInput));
 
     let mut saw_timeout = false;
     for _ in 0..16 {
@@ -845,7 +856,7 @@ fn mount_link_wait_mount_wakes_for_device_udp_and_stop_and_reports_stop_failures
 fn mount_link_forwards_send_checked_can_wait_read_and_wait_read() {
     use std::os::{fd::AsFd as _, unix::net::UnixStream};
 
-    use ironafs_client::{SendRefusal, WaitRead};
+    use ironafs_client::SendRefusal;
     use ironafs_rx_lab::{MountLink, mount::stop};
 
     let sender_link = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
@@ -884,14 +895,13 @@ fn mount_link_forwards_send_checked_can_wait_read_and_wait_read() {
     );
     assert_eq!(cutoff_samples, 1);
 
-    if cfg!(target_os = "linux") {
-        assert!(matches!(
-            receiver.wait_read().unwrap(),
-            WaitRead::TimedOut | WaitRead::Interrupted
-        ));
-    } else {
-        assert_eq!(receiver.wait_read(), Ok(WaitRead::Unsupported));
-    }
+    #[cfg(target_os = "linux")]
+    assert_quiet_wait_read(&mut receiver);
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        receiver.wait_read(),
+        Ok(ironafs_client::WaitRead::Unsupported)
+    );
 
     let mut send_samples = 0_usize;
     let sent = sender.send_checked(
@@ -913,20 +923,8 @@ fn mount_link_forwards_send_checked_can_wait_read_and_wait_read() {
     );
     assert_eq!(send_samples, 2);
 
-    if cfg!(target_os = "linux") {
-        let mut ready = false;
-        for _ in 0..2_000 {
-            match receiver.wait_read().unwrap() {
-                WaitRead::Ready => {
-                    ready = true;
-                    break;
-                }
-                WaitRead::TimedOut | WaitRead::Interrupted => {}
-                WaitRead::Unsupported => panic!("Linux MountLink::wait_read returned Unsupported"),
-            }
-        }
-        assert!(ready, "Linux MountLink::wait_read did not return Ready");
-    }
+    #[cfg(target_os = "linux")]
+    assert_ready_wait_read(&mut receiver, "MountLink");
 
     let mut receiver_link = receiver.into_link();
     let mut bytes = [0; PACKET_MAX + 1];

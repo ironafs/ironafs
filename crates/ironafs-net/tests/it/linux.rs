@@ -21,7 +21,7 @@ use std::{
 use ironafs_net::{RECEIVE_SIZE, Udp4, Udp4Error};
 use ironafs_rx::{Peer, packet::PACKET_MAX};
 
-use crate::loopback::{at, next, pair};
+use crate::loopback::{at, local, next, pair};
 
 /// Empty reads, a millisecond apart, that end the reading. It is longer than
 /// a full send buffer needs to drain at the slowed rate.
@@ -101,15 +101,33 @@ fn a_send_without_a_route_is_an_error_and_the_next_one_leaves() {
     }
 }
 
+fn quiet_mount_descriptors() -> (
+    Udp4,
+    (
+        std::os::unix::net::UnixStream,
+        std::os::unix::net::UnixStream,
+    ),
+    (
+        std::os::unix::net::UnixStream,
+        std::os::unix::net::UnixStream,
+    ),
+) {
+    use std::os::unix::net::UnixStream;
+
+    (
+        local(),
+        UnixStream::pair().unwrap(),
+        UnixStream::pair().unwrap(),
+    )
+}
+
 #[test]
 fn wait_mount_quiet_times_out_with_no_network_change_and_rejects_bad_timeouts() {
-    use std::os::{fd::AsFd as _, unix::net::UnixStream};
+    use std::os::fd::AsFd as _;
 
     use ironafs_os::{PollMount, PollMountError};
 
-    let socket = Udp4::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
-    let (device, _device_peer) = UnixStream::pair().unwrap();
-    let (stop, _stop_peer) = UnixStream::pair().unwrap();
+    let (socket, (device, _device_peer), (stop, _stop_peer)) = quiet_mount_descriptors();
 
     for bad in [0, -1, 251, i64::MAX] {
         assert!(
@@ -224,13 +242,11 @@ fn wait_mount_wakes_for_each_role_and_all_three_without_consuming() {
 
 #[test]
 fn wait_mount_reports_stop_hangup_when_peer_closes() {
-    use std::os::{fd::AsFd as _, unix::net::UnixStream};
+    use std::os::fd::AsFd as _;
 
     use ironafs_os::{PollMount, PollMountFlags};
 
-    let socket = Udp4::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
-    let (device, _device_peer) = UnixStream::pair().unwrap();
-    let (stop, stop_peer) = UnixStream::pair().unwrap();
+    let (socket, (device, _device_peer), (stop, stop_peer)) = quiet_mount_descriptors();
     drop(stop_peer);
 
     let result = socket

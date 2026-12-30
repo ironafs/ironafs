@@ -151,34 +151,32 @@ fn wait_mount_forwards_three_roles_in_order_without_network_change() {
         assert_eq!(seen, Some((10, 20, 30, None, 125)));
         assert_eq!(result, expected);
     }
-}
 
-#[cfg(target_os = "linux")]
-#[test]
-fn wait_mount_with_preserves_controlled_poll_mount_outcomes() {
-    assert_eq!(
-        wait_mount_with(1_u8, 2_u8, 3_u8, 1, |_, _, _, net, ms| {
-            assert_eq!((net, ms), (None, 1));
-            Ok::<_, PollMountError>(PollMount::TimedOut {
-                network_change: None,
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(
+            wait_mount_with(1_u8, 2_u8, 3_u8, 1, |_, _, _, _, _| {
+                Ok::<_, PollMountError>(PollMount::TimedOut {
+                    network_change: None,
+                })
             })
-        })
-        .unwrap(),
-        PollMount::TimedOut {
-            network_change: None
-        }
-    );
-    assert_eq!(
-        wait_mount_with(1_u8, 2_u8, 3_u8, 1, |_, _, _, _, _| {
-            Ok::<_, PollMountError>(PollMount::Interrupted)
-        })
-        .unwrap(),
-        PollMount::Interrupted
-    );
-    assert!(matches!(
-        wait_mount_with(1_u8, 2_u8, 3_u8, 0, |_, _, _, _, timeout_ms| {
-            Err::<PollMount, _>(PollMountError::InvalidTimeout { timeout_ms })
-        }),
-        Err(PollMountError::InvalidTimeout { timeout_ms: 0 })
-    ));
+            .unwrap(),
+            PollMount::TimedOut {
+                network_change: None
+            }
+        );
+        assert_eq!(
+            wait_mount_with(1_u8, 2_u8, 3_u8, 1, |_, _, _, _, _| {
+                Ok::<_, PollMountError>(PollMount::Interrupted)
+            })
+            .unwrap(),
+            PollMount::Interrupted
+        );
+        assert!(matches!(
+            wait_mount_with(1_u8, 2_u8, 3_u8, 0, |_, _, _, _, timeout_ms| {
+                Err::<PollMount, _>(PollMountError::InvalidTimeout { timeout_ms })
+            }),
+            Err(PollMountError::InvalidTimeout { timeout_ms: 0 })
+        ));
+    }
 }

@@ -17,14 +17,6 @@ fn model_link_wait_mount_reports_unsupported() {
     assert_eq!(model.wait_mount(250), Ok(WaitMount::Unsupported));
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
-#[test]
-fn non_linux_mount_wait_reports_unsupported() {
-    for timeout in [0, 1, 250, 251] {
-        assert_eq!(unsupported_mount_wait(timeout), WaitMount::Unsupported);
-    }
-}
-
 #[test]
 fn require_nonblocking_device_accepts_set_and_rejects_clear_or_unreadable() {
     assert!(require_nonblocking_device(Ok(true)).is_ok());

@@ -21,23 +21,39 @@ struct CountingWaker {
 }
 
 impl CountingWaker {
-    fn new() -> Arc<Self> {
+    fn build(on_wake: Option<Box<dyn Fn() + Send + Sync>>) -> Arc<Self> {
         Arc::new(Self {
             wakes: AtomicUsize::new(0),
-            on_wake: None,
+            on_wake,
         })
     }
 
+    fn new() -> Arc<Self> {
+        Self::build(None)
+    }
+
     fn with_hook(hook: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
-        Arc::new(Self {
-            wakes: AtomicUsize::new(0),
-            on_wake: Some(Box::new(hook)),
-        })
+        Self::build(Some(Box::new(hook)))
     }
 
     fn wakes(&self) -> usize {
         self.wakes.load(Ordering::SeqCst)
     }
+}
+
+fn fill_wakers(watch: &StopWatch, count: usize) -> (Vec<Registration>, Vec<Arc<CountingWaker>>) {
+    let mut regs = Vec::with_capacity(count);
+    let mut wakers = Vec::with_capacity(count);
+    for _ in 0..count {
+        let waker = CountingWaker::new();
+        regs.push(
+            watch
+                .register(Arc::clone(&waker) as Arc<dyn Waker>)
+                .unwrap(),
+        );
+        wakers.push(waker);
+    }
+    (regs, wakers)
 }
 
 impl Waker for CountingWaker {
@@ -70,17 +86,9 @@ fn stop_watch_latches_wakes_registered_wakers_once_and_enforces_bound() {
         .unwrap();
     watch.deregister(reg_removed);
 
-    let mut extra = Vec::new();
+    let (extra, extra_wakers) = fill_wakers(&watch, MAX_WAKERS - 1);
     let mut live = vec![Arc::clone(&first)];
-    for _ in 1..MAX_WAKERS {
-        let waker = CountingWaker::new();
-        extra.push(
-            watch
-                .register(Arc::clone(&waker) as Arc<dyn Waker>)
-                .unwrap(),
-        );
-        live.push(waker);
-    }
+    live.extend(extra_wakers);
     assert_eq!(live.len(), MAX_WAKERS);
     assert_eq!(
         watch.register(CountingWaker::new() as Arc<dyn Waker>),
@@ -180,6 +188,21 @@ impl Drop for DeregisterOnDropWaker {
     }
 }
 
+fn deregister_probe(
+    watch: &Arc<StopWatch>,
+    other: Registration,
+) -> (Arc<dyn Waker>, Arc<AtomicBool>, Arc<AtomicBool>) {
+    let mutex_was_unlocked = Arc::new(AtomicBool::new(false));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let waker = Arc::new(DeregisterOnDropWaker {
+        watch: Arc::clone(watch),
+        other,
+        mutex_was_unlocked: Arc::clone(&mutex_was_unlocked),
+        dropped: Arc::clone(&dropped),
+    }) as Arc<dyn Waker>;
+    (waker, mutex_was_unlocked, dropped)
+}
+
 #[test]
 fn deregister_and_full_register_drop_wakers_after_releasing_mutex() {
     // Deregistering the sole Arc of a waker whose Drop re-enters deregister.
@@ -188,16 +211,8 @@ fn deregister_and_full_register_drop_wakers_after_releasing_mutex() {
     let reg_second = watch
         .register(Arc::clone(&second) as Arc<dyn Waker>)
         .unwrap();
-    let mutex_was_unlocked = Arc::new(AtomicBool::new(false));
-    let dropped = Arc::new(AtomicBool::new(false));
-    let reg_first = watch
-        .register(Arc::new(DeregisterOnDropWaker {
-            watch: Arc::clone(&watch),
-            other: reg_second,
-            mutex_was_unlocked: Arc::clone(&mutex_was_unlocked),
-            dropped: Arc::clone(&dropped),
-        }) as Arc<dyn Waker>)
-        .unwrap();
+    let (probe, mutex_was_unlocked, dropped) = deregister_probe(&watch, reg_second);
+    let reg_first = watch.register(probe).unwrap();
 
     watch.deregister(reg_first);
     assert!(dropped.load(Ordering::SeqCst));
@@ -214,31 +229,15 @@ fn deregister_and_full_register_drop_wakers_after_releasing_mutex() {
 
     // Rejecting a registration when full drops the rejected waker outside the mutex.
     let full_watch = Arc::new(StopWatch::new());
-    let mut regs = Vec::new();
     let target = CountingWaker::new();
     let target_reg = full_watch
         .register(Arc::clone(&target) as Arc<dyn Waker>)
         .unwrap();
-    regs.push(target_reg);
-    for _ in 1..MAX_WAKERS {
-        regs.push(
-            full_watch
-                .register(CountingWaker::new() as Arc<dyn Waker>)
-                .unwrap(),
-        );
-    }
+    let (extra_regs, _) = fill_wakers(&full_watch, MAX_WAKERS - 1);
 
-    let rejected_unlocked = Arc::new(AtomicBool::new(false));
-    let rejected_dropped = Arc::new(AtomicBool::new(false));
-    assert_eq!(
-        full_watch.register(Arc::new(DeregisterOnDropWaker {
-            watch: Arc::clone(&full_watch),
-            other: target_reg,
-            mutex_was_unlocked: Arc::clone(&rejected_unlocked),
-            dropped: Arc::clone(&rejected_dropped),
-        }) as Arc<dyn Waker>),
-        Err(WatchFull)
-    );
+    let (rejected_probe, rejected_unlocked, rejected_dropped) =
+        deregister_probe(&full_watch, target_reg);
+    assert_eq!(full_watch.register(rejected_probe), Err(WatchFull));
     assert!(rejected_dropped.load(Ordering::SeqCst));
     assert!(
         rejected_unlocked.load(Ordering::SeqCst),
@@ -250,16 +249,33 @@ fn deregister_and_full_register_drop_wakers_after_releasing_mutex() {
         0,
         "re-entrant deregister from rejected waker Drop must remove target"
     );
-    for reg in regs {
+    full_watch.deregister(target_reg);
+    for reg in extra_regs {
         full_watch.deregister(reg);
     }
 }
 
-struct ScriptRead(io::Result<usize>);
+struct ScriptIo {
+    next: io::Result<usize>,
+    calls: usize,
+}
 
-impl Read for ScriptRead {
+impl ScriptIo {
+    fn new(next: io::Result<usize>) -> Self {
+        Self { next, calls: 0 }
+    }
+
+    fn take(&mut self) -> io::Result<usize> {
+        self.calls += 1;
+        assert_eq!(self.calls, 1, "single-shot stop helper must not retry");
+        std::mem::replace(&mut self.next, Ok(0))
+    }
+}
+
+impl Read for ScriptIo {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let result = std::mem::replace(&mut self.0, Ok(0));
+        assert_eq!(buf.len(), 1);
+        let result = self.take();
         if let Ok(1) = result
             && let Some(first) = buf.first_mut()
         {
@@ -269,11 +285,10 @@ impl Read for ScriptRead {
     }
 }
 
-struct ScriptWrite(io::Result<usize>);
-
-impl Write for ScriptWrite {
-    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-        std::mem::replace(&mut self.0, Ok(0))
+impl Write for ScriptIo {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        assert_eq!(buf, [WAKE_BYTE]);
+        self.take()
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -283,39 +298,39 @@ impl Write for ScriptWrite {
 
 #[test]
 fn read_and_write_helpers_classify_single_nonblocking_outcomes() {
-    assert_eq!(read_one_byte(ScriptRead(Ok(1))).unwrap(), StopRead::Byte);
-    assert_eq!(read_one_byte(ScriptRead(Ok(0))).unwrap(), StopRead::Eof);
+    assert_eq!(read_one_byte(ScriptIo::new(Ok(1))).unwrap(), StopRead::Byte);
+    assert_eq!(read_one_byte(ScriptIo::new(Ok(0))).unwrap(), StopRead::Eof);
     assert_eq!(
-        read_one_byte(ScriptRead(Err(ErrorKind::WouldBlock.into()))).unwrap(),
+        read_one_byte(ScriptIo::new(Err(ErrorKind::WouldBlock.into()))).unwrap(),
         StopRead::Empty
     );
     assert_eq!(
-        read_one_byte(ScriptRead(Err(ErrorKind::Interrupted.into()))).unwrap(),
+        read_one_byte(ScriptIo::new(Err(ErrorKind::Interrupted.into()))).unwrap(),
         StopRead::Interrupted
     );
     assert_eq!(
-        read_one_byte(ScriptRead(Err(ErrorKind::ConnectionReset.into())))
+        read_one_byte(ScriptIo::new(Err(ErrorKind::ConnectionReset.into())))
             .unwrap_err()
             .kind(),
         ErrorKind::ConnectionReset
     );
     assert_eq!(
-        read_one_byte(ScriptRead(Ok(2))).unwrap_err().kind(),
+        read_one_byte(ScriptIo::new(Ok(2))).unwrap_err().kind(),
         ErrorKind::InvalidData
     );
 
-    assert_eq!(write_one_byte(ScriptWrite(Ok(1))), StopWrite::Wrote);
+    assert_eq!(write_one_byte(ScriptIo::new(Ok(1))), StopWrite::Wrote);
     assert_eq!(
-        write_one_byte(ScriptWrite(Err(ErrorKind::WouldBlock.into()))),
+        write_one_byte(ScriptIo::new(Err(ErrorKind::WouldBlock.into()))),
         StopWrite::Coalesced
     );
-    assert_eq!(write_one_byte(ScriptWrite(Ok(0))), StopWrite::Closed);
+    assert_eq!(write_one_byte(ScriptIo::new(Ok(0))), StopWrite::Closed);
     assert_eq!(
-        write_one_byte(ScriptWrite(Err(ErrorKind::BrokenPipe.into()))),
+        write_one_byte(ScriptIo::new(Err(ErrorKind::BrokenPipe.into()))),
         StopWrite::Closed
     );
     assert_eq!(
-        write_one_byte(ScriptWrite(Err(ErrorKind::Interrupted.into()))),
+        write_one_byte(ScriptIo::new(Err(ErrorKind::Interrupted.into()))),
         StopWrite::Closed
     );
 }
@@ -462,44 +477,47 @@ fn close_and_drop_latch_fire_watch_write_wake_byte_and_close_stream() {
 fn stop_close_and_drop_still_attempt_wake_byte_when_a_waker_unwinds() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    struct PanickingWaker;
-
-    impl Waker for PanickingWaker {
-        fn wake(&self) {
-            panic!("intentional waker unwind");
-        }
+    enum Action {
+        Stop,
+        Close,
+        Drop,
     }
 
-    // StopWriter::stop must still write the wake byte during unwind.
-    let (reader, mut writer) = channel().unwrap();
-    let watch = reader.watch();
-    let reg = watch.register(Arc::new(PanickingWaker)).unwrap();
-    let unwound = catch_unwind(AssertUnwindSafe(|| writer.stop()));
-    assert!(unwound.is_err(), "waker panic must propagate");
-    assert!(reader.is_stopped());
-    assert_eq!(reader.try_read_byte().unwrap(), StopRead::Byte);
-    assert_eq!(reader.try_read_byte().unwrap(), StopRead::Empty);
-    watch.deregister(reg);
-
-    // StopWriter::close must write exactly one wake byte and close during unwind.
-    let (reader, writer) = channel().unwrap();
-    let watch = reader.watch();
-    let reg = watch.register(Arc::new(PanickingWaker)).unwrap();
-    let unwound = catch_unwind(AssertUnwindSafe(|| writer.close()));
-    assert!(unwound.is_err(), "waker panic must propagate");
-    assert!(reader.is_stopped());
-    assert_eq!(reader.try_read_byte().unwrap(), StopRead::Byte);
-    assert_eq!(reader.try_read_byte().unwrap(), StopRead::Eof);
-    watch.deregister(reg);
-
-    // Dropping a fresh StopWriter must write exactly one wake byte and close during unwind.
-    let (reader, writer) = channel().unwrap();
-    let watch = reader.watch();
-    let reg = watch.register(Arc::new(PanickingWaker)).unwrap();
-    let unwound = catch_unwind(AssertUnwindSafe(move || drop(writer)));
-    assert!(unwound.is_err(), "waker panic must propagate");
-    assert!(reader.is_stopped());
-    assert_eq!(reader.try_read_byte().unwrap(), StopRead::Byte);
-    assert_eq!(reader.try_read_byte().unwrap(), StopRead::Eof);
-    watch.deregister(reg);
+    for (name, action, second_read) in [
+        ("stop", Action::Stop, StopRead::Empty),
+        ("close", Action::Close, StopRead::Eof),
+        ("drop", Action::Drop, StopRead::Eof),
+    ] {
+        let (reader, mut writer) = channel().unwrap();
+        let watch = reader.watch();
+        let reg = watch
+            .register(CountingWaker::with_hook(|| {
+                panic!("intentional waker unwind")
+            }))
+            .unwrap();
+        let (unwound, _kept_open) = match action {
+            Action::Stop => (
+                catch_unwind(AssertUnwindSafe(|| writer.stop())).map(|_| ()),
+                Some(writer),
+            ),
+            Action::Close => (
+                catch_unwind(AssertUnwindSafe(|| writer.close())).map(|_| ()),
+                None,
+            ),
+            Action::Drop => (catch_unwind(AssertUnwindSafe(move || drop(writer))), None),
+        };
+        assert!(unwound.is_err(), "{name}: waker panic must propagate");
+        assert!(reader.is_stopped(), "{name}: stop latch must be set");
+        assert_eq!(
+            reader.try_read_byte().unwrap(),
+            StopRead::Byte,
+            "{name}: first read must see wake byte"
+        );
+        assert_eq!(
+            reader.try_read_byte().unwrap(),
+            second_read,
+            "{name}: second read"
+        );
+        watch.deregister(reg);
+    }
 }

@@ -232,7 +232,7 @@ impl Datagram for MountLink<'_> {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (self.device, self.stop);
-            Ok(unsupported_mount_wait(timeout_ms))
+            self.link.wait_mount(timeout_ms)
         }
     }
 }
@@ -249,10 +249,14 @@ fn require_nonblocking_device(checked: io::Result<bool>) -> io::Result<()> {
     }
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
-fn unsupported_mount_wait(timeout_ms: i64) -> WaitMount {
-    let _ = timeout_ms;
-    WaitMount::Unsupported
+/// Maps an I/O error's kind while keeping `ErrorKind::Interrupted` distinct
+/// from normal signal-interruption returns.
+#[cfg(any(target_os = "linux", test))]
+fn non_interrupted_kind(error: &io::Error) -> ErrorKind {
+    match error.kind() {
+        ErrorKind::Interrupted => ErrorKind::Other,
+        kind => kind,
+    }
 }
 
 /// Resolves stop-channel poll hints and performs at most one nonblocking byte
@@ -279,14 +283,7 @@ fn resolve_stop(
                     Ok(false)
                 }
             }
-            Err(error) => {
-                let kind = error.kind();
-                if kind == ErrorKind::Interrupted {
-                    Err(ErrorKind::Other)
-                } else {
-                    Err(kind)
-                }
-            }
+            Err(error) => Err(non_interrupted_kind(&error)),
         }
     } else if stop.hangup {
         Err(ErrorKind::BrokenPipe)
@@ -370,14 +367,7 @@ fn map_mount_wait(
             read_stop,
         ),
         Err(PollMountError::InvalidTimeout { .. }) => Err(ErrorKind::InvalidInput),
-        Err(PollMountError::Failed(error)) => {
-            let kind = error.kind();
-            if kind == ErrorKind::Interrupted {
-                Err(ErrorKind::Other)
-            } else {
-                Err(kind)
-            }
-        }
+        Err(PollMountError::Failed(error)) => Err(non_interrupted_kind(&error)),
         Err(PollMountError::Unexpected { .. }) => Err(ErrorKind::Other),
     }
 }

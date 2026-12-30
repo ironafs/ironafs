@@ -126,7 +126,10 @@ struct TempDir(std::path::PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::{
+            os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
+            sync::atomic::{AtomicU64, Ordering},
+        };
 
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -134,7 +137,10 @@ impl TempDir {
             "ironafs-rx-lab-{label}-{}-{id}",
             std::process::id()
         ));
-        fs::create_dir(&path).unwrap();
+        // Non-recursive create refuses a pre-existing path; mode 0700 keeps
+        // the scratch directory private to its owner.
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         Self(path)
     }
 }
@@ -204,8 +210,8 @@ fn c11_check_o_nonblock(
 #[test]
 fn o_nonblock_matches_target_fcntl_header() {
     use super::super::nonblocking::{
-        TargetArch, TargetLibc, VALUE_MISMATCH_MSG, arch_mismatch_msg, check_c11_negative_control,
-        libc_mismatch_msg,
+        TargetArch, TargetLibc, VALUE_MISMATCH_MSG, check_c11_negative_control,
+        compiler_mismatch_msg,
     };
 
     let dir = TempDir::new("o-nonblock-abi");
@@ -225,28 +231,25 @@ fn o_nonblock_matches_target_fcntl_header() {
         .unwrap_or_else(|reason| panic!("off-by-one negative control failed: {reason}"));
 
     // Wrong-architecture negative control proves the compiler identity check fires.
-    let wrong_arch = match arch {
-        TargetArch::X86_64 => TargetArch::Aarch64,
-        TargetArch::Aarch64 => TargetArch::X86_64,
+    let (wrong_arch, wrong_arch_name) = match arch {
+        TargetArch::X86_64 => (TargetArch::Aarch64, "aarch64"),
+        TargetArch::Aarch64 => (TargetArch::X86_64, "x86_64"),
     };
     let bad_arch = c11_check_o_nonblock(&dir.0, "wrong-arch.c", O_NONBLOCK, wrong_arch, libc);
-    check_c11_negative_control(
-        bad_arch.status.code(),
-        &bad_arch.stderr,
-        arch_mismatch_msg(wrong_arch),
-    )
-    .unwrap_or_else(|reason| panic!("wrong-architecture negative control failed: {reason}"));
+    let expected_arch = compiler_mismatch_msg(wrong_arch_name, "architecture");
+    check_c11_negative_control(bad_arch.status.code(), &bad_arch.stderr, &expected_arch)
+        .unwrap_or_else(|reason| panic!("wrong-architecture negative control failed: {reason}"));
 
     // Wrong-libc negative control proves a glibc/musl compiler mismatch fails.
     let wrong_libc = match libc {
-        TargetLibc::Gnu => Some(TargetLibc::Musl),
-        TargetLibc::Musl => Some(TargetLibc::Gnu),
+        TargetLibc::Gnu => Some((TargetLibc::Musl, "musl")),
+        TargetLibc::Musl => Some((TargetLibc::Gnu, "glibc")),
         TargetLibc::Other => None,
     };
-    if let Some(wrong_libc) = wrong_libc {
+    if let Some((wrong_libc, wrong_libc_name)) = wrong_libc {
         let bad_libc = c11_check_o_nonblock(&dir.0, "wrong-libc.c", O_NONBLOCK, arch, wrong_libc);
-        let expected_msg = libc_mismatch_msg(wrong_libc).unwrap();
-        check_c11_negative_control(bad_libc.status.code(), &bad_libc.stderr, expected_msg)
+        let expected_libc = compiler_mismatch_msg(wrong_libc_name, "C library");
+        check_c11_negative_control(bad_libc.status.code(), &bad_libc.stderr, &expected_libc)
             .unwrap_or_else(|reason| panic!("wrong-libc negative control failed: {reason}"));
     }
 }

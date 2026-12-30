@@ -8,8 +8,8 @@ use std::io::ErrorKind;
 
 use super::{
     LINUX_O_NONBLOCK, TYPE_MISMATCH_MSG, TargetArch, TargetLibc, VALUE_MISMATCH_MSG,
-    arch_mismatch_msg, c11_o_nonblock_source, check_c11_negative_control, fdinfo_has_nonblocking,
-    libc_mismatch_msg,
+    c11_o_nonblock_source, check_c11_negative_control, compiler_mismatch_msg,
+    fdinfo_has_nonblocking,
 };
 
 #[test]
@@ -72,10 +72,15 @@ fn c11_proof_source_embeds_target_identity_and_o_nonblock_checks() {
 
 #[test]
 fn check_c11_negative_control_requires_nonzero_exit_code_and_expected_message() {
-    let arch_msg = arch_mismatch_msg(TargetArch::X86_64);
-    let libc_msg = libc_mismatch_msg(TargetLibc::Musl).unwrap();
+    let arch_msg = compiler_mismatch_msg("x86_64", "architecture");
+    let libc_msg = compiler_mismatch_msg("musl", "C library");
 
-    for expected in [arch_msg, libc_msg, VALUE_MISMATCH_MSG, TYPE_MISMATCH_MSG] {
+    for expected in [
+        arch_msg.as_str(),
+        libc_msg.as_str(),
+        VALUE_MISMATCH_MSG,
+        TYPE_MISMATCH_MSG,
+    ] {
         let stderr = format!("probe.c:4:2: error: {expected}\n");
         assert!(
             check_c11_negative_control(Some(1), stderr.as_bytes(), expected).is_ok(),
@@ -104,8 +109,8 @@ fn check_c11_negative_control_requires_nonzero_exit_code_and_expected_message() 
 
     // A different control's diagnostic must not satisfy this control.
     let value_stderr = format!("probe.c:7:1: error: static assertion failed: {VALUE_MISMATCH_MSG}");
-    assert!(check_c11_negative_control(Some(1), value_stderr.as_bytes(), libc_msg).is_err());
-    assert!(check_c11_negative_control(Some(1), value_stderr.as_bytes(), arch_msg).is_err());
+    assert!(check_c11_negative_control(Some(1), value_stderr.as_bytes(), &libc_msg).is_err());
+    assert!(check_c11_negative_control(Some(1), value_stderr.as_bytes(), &arch_msg).is_err());
     assert!(
         check_c11_negative_control(Some(1), value_stderr.as_bytes(), TYPE_MISMATCH_MSG).is_err()
     );

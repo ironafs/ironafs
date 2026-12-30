@@ -59,24 +59,10 @@ pub(crate) const VALUE_MISMATCH_MSG: &str = "O_NONBLOCK value mismatch";
 pub(crate) const TYPE_MISMATCH_MSG: &str = "O_NONBLOCK type mismatch";
 
 /// Diagnostic text emitted by [`c11_o_nonblock_source`] when the compiler's
-/// architecture does not match `arch`.
+/// `kind` (`"architecture"` or `"C library"`) does not match `expected`.
 #[cfg(test)]
-pub(crate) const fn arch_mismatch_msg(arch: TargetArch) -> &'static str {
-    match arch {
-        TargetArch::X86_64 => "the C compiler is not x86_64's: wrong architecture",
-        TargetArch::Aarch64 => "the C compiler is not aarch64's: wrong architecture",
-    }
-}
-
-/// Diagnostic text emitted by [`c11_o_nonblock_source`] when the compiler's C
-/// library does not match `libc`.
-#[cfg(test)]
-pub(crate) const fn libc_mismatch_msg(libc: TargetLibc) -> Option<&'static str> {
-    match libc {
-        TargetLibc::Gnu => Some("the C compiler is not glibc's: wrong C library"),
-        TargetLibc::Musl => Some("the C compiler is not musl's: wrong C library"),
-        TargetLibc::Other => None,
-    }
+pub(crate) fn compiler_mismatch_msg(expected: &str, kind: &str) -> String {
+    format!("the C compiler is not {expected}'s: wrong {kind}")
 }
 
 /// Builds the C11 compile-time assertion proving the compiler targets `arch`
@@ -84,19 +70,19 @@ pub(crate) const fn libc_mismatch_msg(libc: TargetLibc) -> Option<&'static str> 
 /// `expected`.
 #[cfg(test)]
 pub(crate) fn c11_o_nonblock_source(expected: i32, arch: TargetArch, libc: TargetLibc) -> String {
-    let arch_macro = match arch {
-        TargetArch::X86_64 => "__x86_64__",
-        TargetArch::Aarch64 => "__aarch64__",
+    let (arch_macro, arch_name) = match arch {
+        TargetArch::X86_64 => ("__x86_64__", "x86_64"),
+        TargetArch::Aarch64 => ("__aarch64__", "aarch64"),
     };
-    let arch_msg = arch_mismatch_msg(arch);
+    let arch_msg = compiler_mismatch_msg(arch_name, "architecture");
     let arch_check = format!("#if !defined({arch_macro})\n#error \"{arch_msg}\"\n#endif\n");
     let libc_check = match libc {
         TargetLibc::Gnu => {
-            let msg = libc_mismatch_msg(libc).unwrap_or_default();
+            let msg = compiler_mismatch_msg("glibc", "C library");
             format!("#if !defined(__GLIBC__)\n#error \"{msg}\"\n#endif\n")
         }
         TargetLibc::Musl => {
-            let msg = libc_mismatch_msg(libc).unwrap_or_default();
+            let msg = compiler_mismatch_msg("musl", "C library");
             format!(
                 "#if defined(__GLIBC__) || !defined(__DEFINED_ssize_t)\n#error \"{msg}\"\n#endif\n"
             )

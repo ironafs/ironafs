@@ -48,12 +48,34 @@ fn mount_events_defaults_clear_and_wait_mount_preserves_all_fields() {
         udp,
         stop_byte: true,
     };
-    assert_eq!(
+    assert_ne!(
+        ready,
+        WaitMount::Ready {
+            device: MountEvents {
+                readable: false,
+                ..device
+            },
+            udp,
+            stop_byte: true,
+        }
+    );
+    assert_ne!(
+        ready,
+        WaitMount::Ready {
+            device,
+            udp: MountEvents {
+                error: false,
+                ..udp
+            },
+            stop_byte: true,
+        }
+    );
+    assert_ne!(
         ready,
         WaitMount::Ready {
             device,
             udp,
-            stop_byte: true,
+            stop_byte: false,
         }
     );
     assert_ne!(ready, WaitMount::TimedOut);

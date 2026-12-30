@@ -115,21 +115,21 @@ fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
         ),
     ] {
         let o_nonblock_parent = self_test::without_o_nonblock_abi(source).unwrap();
-        let o_nonblock_parent_oid = Workflow::new(name.into(), o_nonblock_parent.clone())
-            .unwrap()
-            .oid;
-        assert!(reviewed_blob(class, Role::Base, &o_nonblock_parent_oid));
-        assert!(!reviewed_blob(
-            class,
-            Role::Candidate,
-            &o_nonblock_parent_oid
-        ));
         let mount_parent = self_test::without_poll_mount(&o_nonblock_parent).unwrap();
-        let parent_oid = Workflow::new(name.into(), mount_parent.clone())
-            .unwrap()
-            .oid;
-        assert!(reviewed_blob(class, Role::Base, &parent_oid));
-        assert!(!reviewed_blob(class, Role::Candidate, &parent_oid));
+        for (label, parent) in [
+            ("o_nonblock_abi", &o_nonblock_parent),
+            ("poll_mount", &mount_parent),
+        ] {
+            let parent_oid = Workflow::new(name.into(), parent.clone()).unwrap().oid;
+            assert!(
+                reviewed_blob(class, Role::Base, &parent_oid),
+                "{name}: {label} parent must be accepted in Base"
+            );
+            assert!(
+                !reviewed_blob(class, Role::Candidate, &parent_oid),
+                "{name}: {label} parent must be refused in Candidate"
+            );
+        }
         let main = self_test::without_listing_kinds(&mount_parent).unwrap();
         let prior = self_test::without_poll_read(&mount_parent).unwrap();
         assert_eq!(Workflow::new(name.into(), main).unwrap().oid, main_oid);
