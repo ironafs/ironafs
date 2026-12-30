@@ -298,5 +298,15 @@
       "mount::tests::kernel::idle::mount_lab_quiet_minute_stays_within_idle_budget"
     ],
     "expect": "quiet transport traffic: 1 receives"
+  },
+  {
+    "name": "watcher-stale-status",
+    "file": "crates/ironafs-rx-lab/tests/fixtures/mount/socket_child.rs",
+    "old": "        fs::write(signals.join(\"watcher-tasks\"), tasks.concat())?;",
+    "new": "        fs::write(signals.join(\"watcher-tasks\"), tasks.concat())?;\n        if tasks.len() == 2 && tasks.iter().any(|name| name.trim() == \"mount-parent\") {\n            return Err(io::ErrorKind::Other.into());\n        }",
+    "cases": [
+      "mount::tests::kernel::lab_shutdown::mount_lab_watcher_failure_serves_nothing"
+    ],
+    "expect": "watcher observation failed"
   }
 ]
