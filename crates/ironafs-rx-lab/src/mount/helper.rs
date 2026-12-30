@@ -5,11 +5,12 @@
 
 use std::{
     io,
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
     thread,
     time::Duration,
 };
 
+use ironafs_budget::{Account, Allocation, ReserveError};
 use ironafs_fuse::{driver::Device, init::Negotiated};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,15 +38,15 @@ struct Signals {
 }
 
 impl Signals {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
+    fn new() -> Self {
+        Self {
             state: Mutex::new(State {
                 wanted: Some(Signal::Arm),
                 arms: 0,
                 watcher: WatcherState::Starting,
             }),
             changed: Condvar::new(),
-        })
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -53,18 +54,56 @@ impl Signals {
     }
 }
 
-struct Helper(Arc<Signals>);
+/// The watchdog's fixed shared state and its startup charge.
+pub(super) struct WatchdogStorage<'a> {
+    signals: Vec<Signals>,
+    _charge: Allocation<'a>,
+}
 
-impl Drop for Helper {
+impl<'a> WatchdogStorage<'a> {
+    /// Reserves and allocates the watchdog state before starting the mount.
+    ///
+    /// # Errors
+    ///
+    /// Returns a layout, funding or allocation refusal.
+    pub(super) fn new(account: &'a Account) -> Result<Self, ReserveError> {
+        let (mut signals, charge) = account.fixed_vec(1)?;
+        signals.push(Signals::new());
+        Ok(Self {
+            signals,
+            _charge: charge,
+        })
+    }
+
+    pub(super) fn with_device<D: Device, T>(
+        &self,
+        device: D,
+        interval: Duration,
+        serving: Serving,
+        run: impl FnOnce(GuardedDevice<'_, D>) -> T,
+    ) -> io::Result<T> {
+        let signals = self.signals.first().ok_or(io::ErrorKind::InvalidData)?;
+        // Both sides borrow the funded storage. The scope joins the helper
+        // before the serving thread can drop the storage and its receipt.
+        thread::scope(|scope| {
+            let device = GuardedDevice::new(device, interval, serving, signals, scope)?;
+            Ok(run(device))
+        })
+    }
+}
+
+struct Helper<'a>(&'a Signals);
+
+impl Drop for Helper<'_> {
     fn drop(&mut self) {
         self.0.lock().wanted = None;
         self.0.changed.notify_one();
     }
 }
 
-struct Watcher(Arc<Signals>);
+struct Watcher<'a>(&'a Signals);
 
-impl Drop for Watcher {
+impl Drop for Watcher<'_> {
     fn drop(&mut self) {
         self.0.lock().watcher = WatcherState::Gone;
         self.0.changed.notify_one();
@@ -79,20 +118,26 @@ pub(super) enum Serving {
 }
 
 /// Starts armed and allows the helper to rest only after accepted INIT.
-pub(super) struct GuardedDevice<D> {
+pub(super) struct GuardedDevice<'a, D> {
     device: D,
-    helper: Helper,
+    helper: Helper<'a>,
     settled: OnceLock<()>,
     serving: Serving,
 }
 
-impl<D: Device> GuardedDevice<D> {
-    pub(super) fn new(device: D, interval: Duration, serving: Serving) -> io::Result<Self> {
-        let helper = Helper(Signals::new());
-        let watcher = Watcher(helper.0.clone());
+impl<'a, D: Device> GuardedDevice<'a, D> {
+    fn new<'env>(
+        device: D,
+        interval: Duration,
+        serving: Serving,
+        signals: &'env Signals,
+        scope: &'a thread::Scope<'a, 'env>,
+    ) -> io::Result<Self> {
+        let helper = Helper(signals);
+        let watcher = Watcher(signals);
         thread::Builder::new()
             .name("mount-helper".into())
-            .spawn(move || watcher.watch(interval))?;
+            .spawn_scoped(scope, move || watcher.watch(interval))?;
         // The watcher sets Running under the lock, then enters its first
         // armed wait before releasing it. This initializes the mutex and
         // condition variable during startup, including on platforms that
@@ -148,7 +193,7 @@ impl<D: Device> GuardedDevice<D> {
     }
 }
 
-impl<D: Device> Device for GuardedDevice<D> {
+impl<D: Device> Device for GuardedDevice<'_, D> {
     fn receive(&self, buffer: &mut [u8]) -> io::Result<usize> {
         if self.settled.get().is_none() {
             return self.device.receive(buffer);
@@ -185,7 +230,7 @@ impl<D: Device> Device for GuardedDevice<D> {
     }
 }
 
-impl Watcher {
+impl Watcher<'_> {
     fn watch(self, interval: Duration) {
         let mut state = self.0.lock();
         state.watcher = WatcherState::Running;
@@ -233,7 +278,7 @@ mod tests {
         signals.lock().watcher = WatcherState::Running;
         let device = GuardedDevice {
             device: std::fs::File::open("Cargo.toml").unwrap(),
-            helper: Helper(signals.clone()),
+            helper: Helper(&signals),
             settled: OnceLock::new(),
             serving: Serving::Blocking,
         };
@@ -263,10 +308,10 @@ mod tests {
             return;
         }
         let signals = Signals::new();
-        drop(Watcher(signals.clone()));
+        drop(Watcher(&signals));
         let device = GuardedDevice {
             device: std::fs::File::open("Cargo.toml").unwrap(),
-            helper: Helper(signals),
+            helper: Helper(&signals),
             settled: OnceLock::new(),
             serving: Serving::Blocking,
         };
@@ -285,28 +330,67 @@ mod tests {
     }
 
     const ABANDON_DEVICE: &str = "IRONAFS_MOUNT_ABANDON_DEVICE";
+    const EXHAUSTED_ACCOUNT: &str = "IRONAFS_MOUNT_EXHAUSTED_ACCOUNT";
+
+    #[test]
+    fn exhausted_watchdog_child() {
+        if std::env::var_os(EXHAUSTED_ACCOUNT).is_none() {
+            return;
+        }
+        let account = Account::new(0);
+        let watchdog = match WatchdogStorage::new(&account) {
+            Ok(watchdog) => watchdog,
+            Err(ReserveError::Busy) => end_process(1),
+            Err(error) => panic!("{error:?}"),
+        };
+        watchdog
+            .with_device(
+                std::fs::File::open("Cargo.toml").unwrap(),
+                Duration::from_secs(30),
+                Serving::Blocking,
+                |device| device.finish(0),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn watchdog_refuses_startup_without_room_for_shared_state() {
+        use super::super::tests::{bounded_output, test_command};
+
+        let child = test_command("mount::helper::tests::exhausted_watchdog_child")
+            .env(EXHAUSTED_ACCOUNT, "1")
+            .spawn()
+            .unwrap();
+        assert_eq!(bounded_output(child).status.code(), Some(1));
+    }
 
     #[test]
     fn abandoned_device_child() {
         if std::env::var_os(ABANDON_DEVICE).is_none() {
             return;
         }
-        let device = GuardedDevice::new(
-            std::fs::File::open("Cargo.toml").unwrap(),
-            Duration::from_secs(30),
-            Serving::Blocking,
-        )
-        .unwrap();
-        let signals = device.helper.0.clone();
-        drop(device);
-        // A quietly returning helper signals Gone. Wait for that verdict so
-        // the child cannot race the helper by returning from the test first.
-        drop(
-            signals
-                .changed
-                .wait_while(signals.lock(), |state| state.watcher != WatcherState::Gone)
-                .unwrap(),
-        );
+        let account = Account::new(core::mem::size_of::<Signals>());
+        let watchdog = WatchdogStorage::new(&account).unwrap();
+        watchdog
+            .with_device(
+                std::fs::File::open("Cargo.toml").unwrap(),
+                Duration::from_secs(30),
+                Serving::Blocking,
+                |device| {
+                    assert_eq!(account.reserved(), account.ceiling());
+                    let signals = device.helper.0;
+                    drop(device);
+                    // A quietly returning helper signals Gone. Wait so the
+                    // child cannot return from the test before the helper does.
+                    drop(
+                        signals
+                            .changed
+                            .wait_while(signals.lock(), |state| state.watcher != WatcherState::Gone)
+                            .unwrap(),
+                    );
+                },
+            )
+            .unwrap();
     }
 
     #[test]

@@ -190,6 +190,12 @@ impl<'a> Machine<'a> {
         self.handles.contains_key(&conn)
     }
 
+    /// Whether all wire identities, including retired ones, are reserved.
+    #[must_use]
+    pub fn identities_spent(&self) -> bool {
+        self.pairs.len() >= IDENTITIES
+    }
+
     /// Earliest due instant on each clock. Ready sends can be drained at once.
     #[must_use]
     pub fn due(&self) -> (Option<BootInstant>, Option<AwakeInstant>) {
@@ -293,7 +299,7 @@ impl<'a> Machine<'a> {
         if open.permit == 0 {
             return Err(OpenError::BadEndpoint);
         }
-        if self.pairs.len() >= IDENTITIES {
+        if self.identities_spent() {
             self.counts.bound = self.counts.bound.saturating_add(1);
             return Err(OpenError::Bound);
         }

@@ -343,7 +343,9 @@ fn run_script(
 ) -> ! {
     let writes = device.writes.clone();
     if case == "idle-closing" {
-        super::serve_idle(device, interval, |device| {
+        let account = ironafs_budget::Account::new(ironafs_budget::PROCESS_BYTES);
+        let watchdog = super::WatchdogStorage::new(&account).unwrap();
+        super::serve_idle(device, interval, &watchdog, |device| {
             Ok(serve_direct(device, core, BINDING)?)
         });
     }

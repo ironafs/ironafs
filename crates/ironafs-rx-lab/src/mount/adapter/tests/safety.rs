@@ -9,7 +9,7 @@ use ironafs_test_support::allocations::AllocationProbe;
 
 use super::*;
 use crate::mount::{
-    ServeError, close_owner, serve, serve_idle,
+    ServeError, WatchdogStorage, close_owner, serve_idle, serve_prepared,
     tests::{bounded_output, test_command},
 };
 
@@ -537,6 +537,7 @@ fn observed_exit_child() {
         claim_input: None,
     };
     let interval = Duration::from_secs(5);
+    let watchdog = WatchdogStorage::new(&account).unwrap();
     with_owner(link, &cell, &clock, &random, |owner| -> io::Result<()> {
         let owner = owner.with_allowed_endpoints(&ENDPOINTS);
         if mode == "idle" {
@@ -545,7 +546,7 @@ fn observed_exit_child() {
             let _ordinary = account
                 .reserve(account.ceiling() - account.reserved())
                 .unwrap();
-            serve_idle(device, interval, |device| {
+            serve_idle(device, interval, &watchdog, |device| {
                 let runner = start(&mut owner, model_config(UID), None, &random)
                     .map_err(ServeError::Setup)?;
                 Ok(run_idle_prepared(device, runner, IdleLink::close, storage)?)
@@ -555,15 +556,12 @@ fn observed_exit_child() {
         let _ordinary = account
             .reserve(account.ceiling() - account.reserved())
             .unwrap();
-        serve(
+        serve_prepared(
             device,
             interval,
+            &watchdog,
             &mut owner,
-            |owner, device| {
-                let mut runner =
-                    start(owner, model_config(UID), None, &random).map_err(ServeError::Setup)?;
-                Ok(run_prepared(device, &mut runner, storage)?)
-            },
+            blocking_run(model_config(UID), None, &random, storage, || {}),
             |owner| {
                 close_owner(owner);
                 closed.fetch_add(1, Ordering::Relaxed);

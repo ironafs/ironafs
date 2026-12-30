@@ -3,8 +3,9 @@
 
 //! Serving and supervision of one isolated read-only mount.
 
-use std::{fmt, io, time::Duration};
+use std::{convert::Infallible, fmt, io, time::Duration};
 
+use ironafs_budget::{Account, PROCESS_BYTES};
 use ironafs_client::{Close, Datagram, Owner};
 use ironafs_fuse::driver::{Device, DriverError, Ended};
 #[cfg(any(target_os = "linux", test))]
@@ -13,6 +14,7 @@ use ironafs_fuse::driver::{DirectEnded, StopCause};
 #[cfg(any(target_os = "linux", test))]
 mod adapter;
 mod helper;
+use helper::WatchdogStorage;
 mod lab;
 pub use lab::LabMount;
 #[cfg(any(target_os = "linux", test))]
@@ -115,36 +117,70 @@ pub fn serve<S>(
     run: impl FnOnce(&mut S, &dyn Device) -> Result<Ended, ServeError>,
     close: impl FnOnce(&mut S),
 ) -> ! {
-    let device = guarded_device(device, interval, helper::Serving::Blocking);
-    let result = run(state, &device).map(|_| ());
-    device.arm();
-    close(state);
-    device.finish(exit_status(result))
+    let account = Account::new(PROCESS_BYTES);
+    let watchdog = match WatchdogStorage::new(&account) {
+        Ok(watchdog) => watchdog,
+        Err(error) => helper::end_process(exit_status(Err(ServeError::Setup(error.into())))),
+    };
+    serve_prepared(device, interval, &watchdog, state, run, close)
+}
+
+fn serve_prepared<S>(
+    device: impl Device,
+    interval: Duration,
+    watchdog: &WatchdogStorage<'_>,
+    state: &mut S,
+    run: impl FnOnce(&mut S, &dyn Device) -> Result<Ended, ServeError>,
+    close: impl FnOnce(&mut S),
+) -> ! {
+    guarded_device(
+        device,
+        interval,
+        helper::Serving::Blocking,
+        watchdog,
+        |device| {
+            let result = run(state, &device).map(|_| ());
+            device.arm();
+            close(state);
+            device.finish(exit_status(result))
+        },
+    )
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn serve_idle(
     device: impl Device,
     interval: Duration,
+    watchdog: &WatchdogStorage<'_>,
     run: impl FnOnce(&dyn Device) -> Result<DirectEnded, ServeError>,
 ) -> ! {
-    let device = guarded_device(device, interval, helper::Serving::Idle);
-    let result = run(&device).and_then(idle_exit);
-    device.finish(exit_status(result))
+    guarded_device(
+        device,
+        interval,
+        helper::Serving::Idle,
+        watchdog,
+        |device| {
+            let result = run(&device).and_then(idle_exit);
+            device.finish(exit_status(result))
+        },
+    )
 }
 
 fn guarded_device<D: Device>(
     device: D,
     interval: Duration,
     serving: helper::Serving,
-) -> helper::GuardedDevice<D> {
-    let device = match helper::GuardedDevice::new(device, interval, serving) {
-        Ok(device) => device,
+    watchdog: &WatchdogStorage<'_>,
+    run: impl FnOnce(helper::GuardedDevice<'_, D>) -> Infallible,
+) -> ! {
+    match watchdog.with_device(device, interval, serving, |device| {
+        // Initialize the standard error lock during guarded startup.
+        drop(io::stderr().lock());
+        run(device)
+    }) {
+        Ok(never) => match never {},
         Err(error) => helper::end_process(exit_status(Err(error.into()))),
-    };
-    // Initialize the standard error lock during guarded startup.
-    drop(io::stderr().lock());
-    device
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]

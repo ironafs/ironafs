@@ -30,6 +30,8 @@ use crate::{
     model::{ENDPOINTS, FILE, LOCATION, ModelLink, VOLUME},
 };
 
+use super::ServeError;
+
 #[cfg(test)]
 mod tests;
 
@@ -154,12 +156,23 @@ pub(super) fn run(
 }
 
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn run_prepared(
-    device: &dyn Device,
-    runner: &mut Runner<'_, '_, impl Datagram>,
-    storage: DirectStorage<'_>,
-) -> Result<Ended, DriverError> {
-    serve_direct_blocking_prepared(device, runner, BINDING, storage)
+pub(super) fn blocking_run<'a, 'owner, D: Datagram>(
+    config: MountConfig<'a>,
+    second: Option<&'a [u8]>,
+    random: &'a dyn Rng,
+    storage: DirectStorage<'a>,
+    check: impl Fn(),
+) -> impl FnOnce(&mut Owner<'owner, D>, &dyn Device) -> Result<Ended, ServeError> {
+    move |owner, device| {
+        check();
+        let mut runner = start(owner, config, second, random).map_err(ServeError::Setup)?;
+        Ok(serve_direct_blocking_prepared(
+            device,
+            &mut runner,
+            BINDING,
+            storage,
+        )?)
+    }
 }
 
 #[cfg(test)]

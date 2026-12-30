@@ -278,8 +278,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub fn with_send_limit(mut self, limit: SendLimit<'a>) -> Self {
         self.pending_read = None;
         self.send_limit = Some(limit);
-        if self.idle.is_some() {
-            let _ = self.sample_clock();
+        let used = self.used;
+        if self.idle.is_some() && self.sample_clock().is_ok() {
+            self.used = used;
         }
         self
     }
@@ -377,9 +378,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
             service,
             permit: handle.0,
         };
-        // A full live table implies that Rx has already used every identity.
-        // Let Rx record the bound refusal in its original place.
-        if self.links.len() < IDENTITIES {
+        // Rx records identity exhaustion even when link storage cannot grow.
+        if !self.machine.identities_spent() {
             let limit = IDENTITIES;
             #[cfg(test)]
             let limit = limit.min(self.link_limit);

@@ -26,7 +26,8 @@ use ironafs_fuse::driver::Device;
 use ironafs_time::{AwakeDeadline, BootDeadline, Clock};
 
 use crate::mount::{
-    HELPER_INTERVAL, LabMount, RunMode, RunTimes, RunVerdict, ServeError, adapter, close_owner,
+    HELPER_INTERVAL, LabMount, RunMode, RunTimes, RunVerdict, ServeError, WatchdogStorage, adapter,
+    close_owner,
     limit::{
         self, ChildEnd, STEP, SampleFault, TimedDevice, clean_sample, detach_step, watch_mark,
         watch_parent, with_dumps_disabled,
@@ -170,10 +171,16 @@ pub fn serve_lab(
         });
     }
 
+    let watchdog = WatchdogStorage::new(&account).map_err(io::Error::other)?;
+    // All stop-watch holders stay in the serving process until teardown.
+    let _stop_charge = account
+        .reserve(core::mem::size_of::<stop::StopWatch>())
+        .map_err(io::Error::other)?;
+    let account = &account;
     let poll_device = device.try_clone()?;
     let (reader, writer) = stop::channel()?;
     let guarded = TimedDevice { device, limit };
-    serve_idle(guarded, HELPER_INTERVAL, move |device| {
+    serve_idle(guarded, HELPER_INTERVAL, &watchdog, move |device| {
         // Keep the wake writer alive through Closing. Only the owner receives
         // the watch used by the serving loop.
         let _writer = writer;
@@ -185,7 +192,7 @@ pub fn serve_lab(
                     .with_idle_service(reader.watch())
                     .map_err(ServeError::IdleSetup)?;
                 let (mut owner, storage) =
-                    adapter::prepare(owner, &account).map_err(ServeError::Setup)?;
+                    adapter::prepare(owner, account).map_err(ServeError::Setup)?;
                 let served = adapter::start(&mut owner, config, lab.second_volume(), &SystemRandom)
                     .map(|runner| {
                         adapter::run_idle_prepared(device, runner, MountLink::close, storage)

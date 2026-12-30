@@ -1362,6 +1362,49 @@ fn idle_setup_checks_the_limit_in_either_builder_order() {
 }
 
 #[test]
+fn safety_funding_distinguishes_setup_from_use_in_both_builder_orders() {
+    for limit_first in [true, false] {
+        for used in [true, false] {
+            let site = Site::new();
+            let account = Account::new(ironafs_budget::PROCESS_BYTES);
+            let watch = std::sync::Arc::new(Flag::default());
+            let limit = SendLimit::new(
+                LOCATION,
+                FILE,
+                MARK,
+                END,
+                site.clock.sample().unwrap(),
+                &Stop,
+            )
+            .unwrap();
+            let owner = site.owner();
+            let owner = if limit_first {
+                let mut owner = owner
+                    .with_send_limit(limit)
+                    .with_idle_service(watch)
+                    .unwrap();
+                if used {
+                    owner.sample().unwrap();
+                }
+                owner
+            } else {
+                let mut owner = owner.with_idle_service(watch).unwrap();
+                if used {
+                    owner.sample().unwrap();
+                }
+                owner.with_send_limit(limit)
+            };
+            assert_eq!(
+                owner.with_safety(&account).is_ok(),
+                !used,
+                "{limit_first}, {used}"
+            );
+            assert_eq!(account.reserved(), 0);
+        }
+    }
+}
+
+#[test]
 fn idle_reply_quotas_start_at_the_socket_attempt() {
     use ironafs_rx::packet::HEADER_SIZE;
 

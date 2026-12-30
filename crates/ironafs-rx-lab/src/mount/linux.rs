@@ -24,9 +24,9 @@ use ironafs_fuse::driver::Device;
 use crate::{SystemRandom, model::ModelLink};
 
 use super::{
-    DETACH_WAIT, HELPER_INTERVAL, ServeError, adapter, close_owner,
+    DETACH_WAIT, HELPER_INTERVAL, WatchdogStorage, adapter, close_owner,
     nonblocking::{LINUX_O_NONBLOCK, fdinfo_has_nonblocking},
-    number, serve,
+    number, serve_prepared,
 };
 
 mod timed;
@@ -215,17 +215,14 @@ fn run_mount(
     second: Option<&[u8]>,
     check: impl Fn(),
 ) -> io::Result<Infallible> {
+    let watchdog = WatchdogStorage::new(account).map_err(io::Error::other)?;
     let (mut owner, storage) = adapter::prepare(owner, account).map_err(io::Error::other)?;
-    serve(
+    serve_prepared(
         device,
         HELPER_INTERVAL,
+        &watchdog,
         &mut owner,
-        |owner, device| {
-            check();
-            let mut runner =
-                adapter::start(owner, config, second, &SystemRandom).map_err(ServeError::Setup)?;
-            Ok(adapter::run_prepared(device, &mut runner, storage)?)
-        },
+        adapter::blocking_run(config, second, &SystemRandom, storage, &check),
         |owner| {
             check();
             close_owner(owner);
