@@ -201,8 +201,8 @@ listed=$(timeout --signal=KILL 10s "$work/bins/lab-tests" --list --ignored)
 actual=$(awk '/^mount::tests::kernel::suspend::.*: test$/' <<< "$listed" | sort)
 expected=$(printf 'mount::tests::kernel::suspend::%s: test\n' \
   clock_control \
-  past_end_busy \
-  past_mark_busy \
+  freeze_across_mark_busy \
+  past_end_idle \
   past_mark_idle \
   short \
   watch_mark_uses_boot_clock | sort)
@@ -265,19 +265,20 @@ curl --proto '=https' --proto-redir '=https' --fail --show-error --silent --loca
 } | tee "$logs/cloud-image.txt"
 
 # 6. Build the ordered list of eight fresh-guest runs.
+# Columns: run_id, bin_label, case_name, expect_mode, expect_success, expect_fail, expect_substr
 {
-  printf '01-untouched-clock_control\tuntouched\tclock_control\tpass\t\n'
-  printf '02-untouched-short\tuntouched\tshort\tpass\t\n'
-  printf '03-untouched-past_mark_idle\tuntouched\tpast_mark_idle\tpass\t\n'
-  printf '04-untouched-past_mark_busy\tuntouched\tpast_mark_busy\tpass\t\n'
-  printf '05-untouched-past_end_busy\tuntouched\tpast_end_busy\tpass\t\n'
-  printf '06-untouched-watch_mark_uses_boot_clock\tuntouched\twatch_mark_uses_boot_clock\tpass\t\n'
+  printf '01-untouched-clock_control\tuntouched\tclock_control\tpass\t1\t0\t\n'
+  printf '02-untouched-short\tuntouched\tshort\tpass\t1\t0\t\n'
+  printf '03-untouched-past_mark_idle\tuntouched\tpast_mark_idle\tpass\t1\t0\t\n'
+  printf '04-untouched-freeze_across_mark_busy\tuntouched\tfreeze_across_mark_busy\tpass\t0\t1\t\n'
+  printf '05-untouched-past_end_idle\tuntouched\tpast_end_idle\tpass\t1\t0\t\n'
+  printf '06-untouched-watch_mark_uses_boot_clock\tuntouched\twatch_mark_uses_boot_clock\tpass\t1\t0\t\n'
   idx=7
   while IFS=$'\t' read -r -u 4 plant_id plant_case expect_substr; do
     if [ -z "$plant_id" ]; then
       continue
     fi
-    printf '%02d-%s-%s\t%s\t%s\tfail\t%s\n' \
+    printf '%02d-%s-%s\t%s\t%s\tfail\t1\t0\t%s\n' \
       "$idx" "$plant_id" "$plant_case" "$plant_id" "$plant_case" "$expect_substr"
     idx=$((idx + 1))
   done 4< "$work/controls.tsv"
@@ -292,7 +293,9 @@ run_guest_case() {
   local bin_label="$2"
   local case_name="$3"
   local expect_mode="$4"
-  local expect_substr="$5"
+  local expect_success="$5"
+  local expect_fail="$6"
+  local expect_substr="$7"
   local case_work="$work/case-${run_id}"
   local case_logs="$logs/cases/${run_id}"
   local seed_dir="$case_work/seed"
@@ -372,6 +375,8 @@ EOF
     "$bin_label" \
     "$case_name" \
     "$expect_mode" \
+    "$expect_success" \
+    "$expect_fail" \
     "$expect_substr" \
     "$qemu_rc" \
     "$EXPECTED_QEMU_EXIT" \
@@ -388,6 +393,8 @@ import sys
     bin_label,
     case_name,
     expect_mode,
+    expect_success,
+    expect_fail,
     expect_substr,
     qemu_rc_str,
     expected_qemu_str,
@@ -418,12 +425,21 @@ def read_opt(name):
         return None
     return p.read_text(encoding="utf-8", errors="replace").strip()
 
-suspend_before = read_opt("suspend_before.txt")
-suspend_after = read_opt("suspend_after.txt")
-if suspend_before != "0":
-    reasons.append(f"suspend_before={suspend_before!r} != '0'")
-if suspend_after != "1":
-    reasons.append(f"suspend_after={suspend_after!r} != '1'")
+succ_before = read_opt("suspend_success_before.txt")
+succ_after = read_opt("suspend_success_after.txt")
+fail_before = read_opt("suspend_fail_before.txt")
+fail_after = read_opt("suspend_fail_after.txt")
+if succ_before != "0":
+    reasons.append(f"suspend_success_before={succ_before!r} != '0'")
+if fail_before != "0":
+    reasons.append(f"suspend_fail_before={fail_before!r} != '0'")
+if succ_after != expect_success:
+    reasons.append(f"suspend_success_after={succ_after!r} != {expect_success!r}")
+if fail_after != expect_fail:
+    reasons.append(f"suspend_fail_after={fail_after!r} != {expect_fail!r}")
+
+if not (res / "dmesg_pm.txt").exists():
+    reasons.append("missing dmesg_pm.txt")
 
 test_log_path = res / "test.log"
 test_log = ""
@@ -480,7 +496,7 @@ else:
     verdict = "FAIL"
 
 detail = "ok" if not reasons else "; ".join(reasons)
-susp = f"{suspend_before or '?'}->{suspend_after or '?'}"
+susp = f"ok:{succ_before or '?'}->{succ_after or '?'},fail:{fail_before or '?'}->{fail_after or '?'}"
 row = "\t".join([
     run_id,
     bin_label,
@@ -540,12 +556,12 @@ PY
 # 7. Run all eight fresh-guest cases sequentially; stop early on clock_control failure.
 failures=0
 completed=0
-while IFS=$'\t' read -r -u 3 run_id bin_label case_name expect_mode expect_substr; do
+while IFS=$'\t' read -r -u 3 run_id bin_label case_name expect_mode expect_success expect_fail expect_substr; do
   if [ -z "$run_id" ]; then
     continue
   fi
   completed=$((completed + 1))
-  if ! run_guest_case "$run_id" "$bin_label" "$case_name" "$expect_mode" "$expect_substr"; then
+  if ! run_guest_case "$run_id" "$bin_label" "$case_name" "$expect_mode" "$expect_success" "$expect_fail" "$expect_substr"; then
     failures=$((failures + 1))
     if [ "$case_name" = "clock_control" ]; then
       print_summary

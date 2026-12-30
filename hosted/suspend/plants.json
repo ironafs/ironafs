@@ -13,7 +13,7 @@
       "id": "parent-skip-detach-after-end",
       "rule": "F59 / first-read-only-mount.md §5.4 points 1 and 6, §5.11 point 5: parent must still detach the mount after a suspend that crosses the run end",
       "file": "crates/ironafs-rx-lab/src/mount/parent.rs",
-      "case": "past_end_busy",
+      "case": "past_end_idle",
       "expect_failure_substring": "mount still present after past-end wake",
       "find": "    fn authorize_detach(&mut self, outcome: &mut DetachOutcome) -> bool {\n        match self.check_mount() {",
       "replace": "    fn authorize_detach(&mut self, outcome: &mut DetachOutcome) -> bool {\n        if self\n            .end\n            .is_some_and(|end| self.clock.boot().is_ok_and(|now| end.has_passed(now)))\n        {\n            return false;\n        }\n        match self.check_mount() {"

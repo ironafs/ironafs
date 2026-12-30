@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Real ACPI S3 suspend measurements for F59 on a serving lab mount.
+//! Real ACPI S3 suspend and PM-freezer measurements for F59 on a serving lab mount.
 //!
 //! Copied into `crates/ironafs-rx-lab/src/mount/tests/kernel/suspend.rs` only
 //! during the disposable hosted suspend job; the tracked crates stay unchanged.
@@ -27,20 +27,29 @@ const SUSPEND_BINARY: &str = "IRONAFS_SUSPEND_BINARY";
 const CORE_PREFIX: &str = "ironafs-core.";
 const SHORT_SLEEP_SECS: u64 = 6;
 const WATCH_MARK_SLEEP_SECS: u64 = 17;
+const FREEZE_ATTEMPT_SECS: u64 = 60;
+const PRE_MARK_FREEZE_MARGIN: Duration = Duration::from_secs(12);
+const CLIENT_CALL_DEADLINE: Duration = Duration::from_secs(20);
 const POST_BOUND_MARGIN_SECS: u64 = 6;
-const SUSPEND_AWAKE_WAIT: Duration = Duration::from_secs(30);
+const SUSPEND_AWAKE_WAIT: Duration = Duration::from_secs(45);
 const EXIT_WAIT: Duration = Duration::from_secs(30);
 const WATCH_MARK_AWAKE_LIMIT: Duration = Duration::from_secs(3);
 const LAB_TOTAL: Duration = Duration::from_secs(120);
 const LAB_RESERVE: Duration = Duration::from_secs(30);
 
-struct SleepMeasurement {
+struct RtcwakeRun {
     requested_secs: u64,
+    rc: i32,
+    helper_log: String,
     before: Stamp,
     after: Stamp,
     boot_delta: Duration,
     awake_delta: Duration,
     sleep_gap: Duration,
+    success_before: u64,
+    success_after: u64,
+    fail_before: u64,
+    fail_after: u64,
 }
 
 struct LabChild {
@@ -61,7 +70,7 @@ struct ObservedShutdown {
 
 struct JsonRecord<'a> {
     case: &'a str,
-    sleep: &'a SleepMeasurement,
+    sleep: &'a RtcwakeRun,
     start: Option<BootInstant>,
     mark: Option<BootInstant>,
     end: Option<BootInstant>,
@@ -72,13 +81,19 @@ struct JsonRecord<'a> {
     detach: Option<Stamp>,
     detached_before_end: Option<bool>,
     still_mounted: Option<bool>,
+    read_started_boot: Option<BootInstant>,
+    read_own_deadline_boot: Option<BootInstant>,
     read_exit: Option<Stamp>,
     read_exit_code: Option<i32>,
     read_stdout_bytes: Option<usize>,
+    read_exit_minus_mark_ns: Option<i128>,
+    read_exit_minus_own_deadline_ns: Option<i128>,
+    packets_before_freeze: Option<usize>,
+    packets_after_exit: Option<usize>,
 }
 
 impl<'a> JsonRecord<'a> {
-    fn new(case: &'a str, sleep: &'a SleepMeasurement) -> Self {
+    fn new(case: &'a str, sleep: &'a RtcwakeRun) -> Self {
         Self {
             case,
             sleep,
@@ -92,9 +107,15 @@ impl<'a> JsonRecord<'a> {
             detach: None,
             detached_before_end: None,
             still_mounted: None,
+            read_started_boot: None,
+            read_own_deadline_boot: None,
             read_exit: None,
             read_exit_code: None,
             read_stdout_bytes: None,
+            read_exit_minus_mark_ns: None,
+            read_exit_minus_own_deadline_ns: None,
+            packets_before_freeze: None,
+            packets_after_exit: None,
         }
     }
 }
@@ -111,6 +132,10 @@ fn opt_i32(value: Option<i32>) -> String {
     value.map_or_else(|| "null".to_owned(), |v| v.to_string())
 }
 
+fn opt_i128(value: Option<i128>) -> String {
+    value.map_or_else(|| "null".to_owned(), |v| v.to_string())
+}
+
 fn opt_usize(value: Option<usize>) -> String {
     value.map_or_else(|| "null".to_owned(), |v| v.to_string())
 }
@@ -123,11 +148,17 @@ fn opt_bool(value: Option<bool>) -> &'static str {
     }
 }
 
+fn signed_diff_ns(later: BootInstant, earlier: BootInstant) -> i128 {
+    i128::from(later.as_nanos()) - i128::from(earlier.as_nanos())
+}
+
 fn print_json(record: &JsonRecord<'_>) {
     let binary = binary_label();
     println!(
         concat!(
-            "{{\"case\":\"{}\",\"binary\":\"{}\",\"requested_sleep_s\":{},",
+            "{{\"case\":\"{}\",\"binary\":\"{}\",\"requested_sleep_s\":{},\"rtcwake_exit_code\":{},",
+            "\"suspend_success_before\":{},\"suspend_success_after\":{},",
+            "\"suspend_fail_before\":{},\"suspend_fail_after\":{},",
             "\"before_boot_ns\":{},\"before_awake_ns\":{},\"before_episodes\":{},\"before_doubt_boot\":{},",
             "\"after_boot_ns\":{},\"after_awake_ns\":{},\"after_episodes\":{},\"after_doubt_boot\":{},",
             "\"boot_delta_ns\":{},\"awake_delta_ns\":{},\"sleep_gap_ns\":{},",
@@ -135,11 +166,19 @@ fn print_json(record: &JsonRecord<'_>) {
             "\"child_gone_boot_ns\":{},\"child_gone_awake_ns\":{},\"child_signal\":{},",
             "\"parent_exit_boot_ns\":{},\"parent_exit_awake_ns\":{},\"parent_exit_code\":{},",
             "\"detach_boot_ns\":{},\"detach_awake_ns\":{},\"detached_before_end\":{},\"still_mounted\":{},",
-            "\"read_exit_boot_ns\":{},\"read_exit_awake_ns\":{},\"read_exit_code\":{},\"read_stdout_bytes\":{}}}"
+            "\"read_started_boot_ns\":{},\"read_own_deadline_boot_ns\":{},",
+            "\"read_exit_boot_ns\":{},\"read_exit_awake_ns\":{},\"read_exit_code\":{},\"read_stdout_bytes\":{},",
+            "\"read_exit_minus_mark_ns\":{},\"read_exit_minus_own_deadline_ns\":{},",
+            "\"packets_before_freeze\":{},\"packets_after_exit\":{}}}"
         ),
         record.case,
         binary,
         record.sleep.requested_secs,
+        record.sleep.rc,
+        record.sleep.success_before,
+        record.sleep.success_after,
+        record.sleep.fail_before,
+        record.sleep.fail_after,
         record.sleep.before.boot.as_nanos(),
         record.sleep.before.awake.as_nanos(),
         record.sleep.before.episodes,
@@ -164,15 +203,31 @@ fn print_json(record: &JsonRecord<'_>) {
         opt_u64(record.detach.map(|s| s.awake.as_nanos())),
         opt_bool(record.detached_before_end),
         opt_bool(record.still_mounted),
+        opt_u64(record.read_started_boot.map(BootInstant::as_nanos)),
+        opt_u64(record.read_own_deadline_boot.map(BootInstant::as_nanos)),
         opt_u64(record.read_exit.map(|s| s.boot.as_nanos())),
         opt_u64(record.read_exit.map(|s| s.awake.as_nanos())),
         opt_i32(record.read_exit_code),
         opt_usize(record.read_stdout_bytes),
+        opt_i128(record.read_exit_minus_mark_ns),
+        opt_i128(record.read_exit_minus_own_deadline_ns),
+        opt_usize(record.packets_before_freeze),
+        opt_usize(record.packets_after_exit),
     );
 }
 
 #[track_caller]
-fn trigger_suspend(clock: &SystemClock, secs: u64) -> SleepMeasurement {
+fn read_suspend_stat(name: &str) -> u64 {
+    let path = format!("/sys/power/suspend_stats/{name}");
+    fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("failed reading {path}: {err}"))
+        .trim()
+        .parse()
+        .unwrap_or_else(|err| panic!("failed parsing {path}: {err}"))
+}
+
+#[track_caller]
+fn run_rtcwake(clock: &SystemClock, secs: u64) -> RtcwakeRun {
     assert!(secs >= 3, "suspend request too short: {secs}");
     let ctl = PathBuf::from(env::var_os(SUSPEND_CTL).expect("IRONAFS_SUSPEND_CTL"));
     let done = ctl.join("done");
@@ -180,6 +235,8 @@ fn trigger_suspend(clock: &SystemClock, secs: u64) -> SleepMeasurement {
     let tmp = ctl.join("request.tmp");
     let _ = fs::remove_file(&done);
 
+    let success_before = read_suspend_stat("success");
+    let fail_before = read_suspend_stat("fail");
     let before = clock.sample().unwrap();
     fs::write(&tmp, format!("{secs}\n")).unwrap();
     fs::rename(&tmp, &request).unwrap();
@@ -204,33 +261,119 @@ fn trigger_suspend(clock: &SystemClock, secs: u64) -> SleepMeasurement {
         completed,
         "rtcwake helper did not finish within bounds for {secs}s sleep; log:\n{helper_log}"
     );
-    let rc_text = fs::read_to_string(&done).unwrap();
-    let rc: i32 = rc_text.trim().parse().unwrap();
-    assert_eq!(
-        rc, 0,
-        "rtcwake -m mem -s {secs} exited with {rc}; log:\n{helper_log}"
-    );
-
+    let rc: i32 = fs::read_to_string(&done).unwrap().trim().parse().unwrap();
     let after = clock.sample().unwrap();
+    let success_after = read_suspend_stat("success");
+    let fail_after = read_suspend_stat("fail");
     let boot_delta = after.boot.checked_duration_since(before.boot).unwrap();
     let awake_delta = after.awake.checked_duration_since(before.awake).unwrap();
     let sleep_gap = boot_delta.saturating_sub(awake_delta);
-    let min_gap = Duration::from_secs(secs.saturating_sub(2));
-    let max_gap = Duration::from_secs(secs.saturating_add(25));
-    assert!(
-        sleep_gap >= min_gap && sleep_gap <= max_gap,
-        "suspend did not advance CLOCK_BOOTTIME relative to CLOCK_MONOTONIC as expected: \
-         requested={secs}s, boot_delta={boot_delta:?}, awake_delta={awake_delta:?}, \
-         sleep_gap={sleep_gap:?}, log:\n{helper_log}"
-    );
-    SleepMeasurement {
+
+    RtcwakeRun {
         requested_secs: secs,
+        rc,
+        helper_log,
         before,
         after,
         boot_delta,
         awake_delta,
         sleep_gap,
+        success_before,
+        success_after,
+        fail_before,
+        fail_after,
     }
+}
+
+#[track_caller]
+fn trigger_suspend(clock: &SystemClock, secs: u64) -> RtcwakeRun {
+    let run = run_rtcwake(clock, secs);
+    assert_eq!(
+        run.rc, 0,
+        "rtcwake -m mem -s {secs} exited with {}; log:\n{}",
+        run.rc, run.helper_log
+    );
+    assert_eq!(
+        (run.success_before, run.success_after),
+        (0, 1),
+        "expected suspend_stats/success 0->1, got {}->{} (fail {}->{})",
+        run.success_before,
+        run.success_after,
+        run.fail_before,
+        run.fail_after,
+    );
+    let min_gap = Duration::from_secs(secs.saturating_sub(2));
+    let max_gap = Duration::from_secs(secs.saturating_add(25));
+    assert!(
+        run.sleep_gap >= min_gap && run.sleep_gap <= max_gap,
+        "suspend did not advance CLOCK_BOOTTIME relative to CLOCK_MONOTONIC as expected: \
+         requested={secs}s, boot_delta={:?}, awake_delta={:?}, sleep_gap={:?}, log:\n{}",
+        run.boot_delta,
+        run.awake_delta,
+        run.sleep_gap,
+        run.helper_log,
+    );
+    run
+}
+
+#[track_caller]
+fn trigger_freeze_attempt(clock: &SystemClock, secs: u64) -> RtcwakeRun {
+    let run = run_rtcwake(clock, secs);
+    assert!(
+        !(run.rc == 0
+            || run.sleep_gap >= Duration::from_secs(1)
+            || run.success_after > run.success_before),
+        "UNEXPECTED: kernel slept while a FUSE read was held (rc={}, success {}->{}, \
+         fail {}->{}, boot_delta={:?}, awake_delta={:?}, sleep_gap={:?}); \
+         freeze-refusal reasoning is wrong; log:\n{}",
+        run.rc,
+        run.success_before,
+        run.success_after,
+        run.fail_before,
+        run.fail_after,
+        run.boot_delta,
+        run.awake_delta,
+        run.sleep_gap,
+        run.helper_log,
+    );
+    assert_ne!(run.rc, 0, "expected rtcwake to fail on freeze refusal");
+    assert!(
+        run.helper_log.contains("write error"),
+        "expected rtcwake 'write error', got:\n{}",
+        run.helper_log
+    );
+    assert_eq!(
+        (run.success_before, run.success_after),
+        (0, 0),
+        "expected suspend_stats/success to stay 0, got {}->{}",
+        run.success_before,
+        run.success_after,
+    );
+    assert_eq!(
+        run.fail_after,
+        run.fail_before.saturating_add(1),
+        "expected suspend_stats/fail to grow by 1, got {}->{}",
+        run.fail_before,
+        run.fail_after,
+    );
+    let min_elapsed = Duration::from_secs(15);
+    let max_elapsed = Duration::from_secs(30);
+    assert!(
+        run.boot_delta >= min_elapsed && run.boot_delta <= max_elapsed,
+        "boot_delta {:?} outside [15s, 30s] during freeze refusal",
+        run.boot_delta,
+    );
+    assert!(
+        run.awake_delta >= min_elapsed && run.awake_delta <= max_elapsed,
+        "awake_delta {:?} outside [15s, 30s] during freeze refusal",
+        run.awake_delta,
+    );
+    assert!(
+        run.sleep_gap < Duration::from_secs(1),
+        "sleep_gap {:?} >= 1s during freeze refusal",
+        run.sleep_gap,
+    );
+    run
 }
 
 fn lab_mount_command(fixture: &Fixture, peers: &Peers) -> Command {
@@ -283,6 +426,14 @@ fn find_lab_child(parent_pid: u32) -> Option<LabChild> {
         });
     }
     None
+}
+
+#[track_caller]
+fn read_one_ok(fixture: &Fixture) {
+    let one = fixture.mount.join("one");
+    let read = client(fixture, "/usr/bin/cat", &[one.as_os_str()]);
+    assert_success(&read);
+    assert_eq!(read.stdout, SOCKET_BYTES);
 }
 
 #[track_caller]
@@ -340,6 +491,41 @@ fn start_lab_mount(fixture: &Fixture, peers: &Peers) -> (CapturedChild, LabChild
     )
     .unwrap();
     (parent, child)
+}
+
+#[track_caller]
+fn wait_for_pre_mark_window(
+    fixture: &Fixture,
+    clock: &SystemClock,
+    parent: &mut CapturedChild,
+    child: &LabChild,
+    margin: Duration,
+) {
+    let deadline = BootDeadline::at(child.mark);
+    assert!(
+        poll_until(
+            clock,
+            awake_until(clock, Duration::from_secs(95)),
+            Duration::from_millis(100),
+            || {
+                assert!(
+                    !process_ended(child.pid),
+                    "serving child {} exited before pre-mark freeze window",
+                    child.pid
+                );
+                assert!(
+                    parent.child.try_wait().unwrap().is_none(),
+                    "parent exited before pre-mark freeze window"
+                );
+                assert!(
+                    is_mounted(&fixture.mount).unwrap(),
+                    "mount vanished before pre-mark freeze window"
+                );
+                deadline.remaining(clock.boot().unwrap()) <= margin
+            },
+        ),
+        "did not reach pre-mark window ({margin:?} before mark)"
+    );
 }
 
 #[track_caller]
@@ -480,10 +666,8 @@ fn short() {
         let (launched, child) = start_lab_mount(&fixture, &peers);
         parent = Some(launched);
 
+        read_one_ok(&fixture);
         let one = fixture.mount.join("one");
-        let before_read = client(&fixture, "/usr/bin/cat", &[one.as_os_str()]);
-        assert_success(&before_read);
-        assert_eq!(before_read.stdout, SOCKET_BYTES);
 
         let sleep = trigger_suspend(&clock, SHORT_SLEEP_SECS);
         assert!(
@@ -522,21 +706,19 @@ fn short() {
         let still_mounted = is_mounted(&fixture.mount).unwrap();
 
         print_json(&JsonRecord {
-            case: "short",
-            sleep: &sleep,
             start: Some(child.start),
             mark: Some(child.mark),
             end: Some(child.end),
             child_gone,
             parent_exit: Some(parent_exit),
             parent_exit_code: output.status.code(),
-            child_signal: None,
             detach: Some(detach),
             detached_before_end: Some(detached_before_end.is_ok()),
             still_mounted: Some(still_mounted),
             read_exit: Some(read_exit),
             read_exit_code: after_read.status.code(),
             read_stdout_bytes: Some(after_read.stdout.len()),
+            ..JsonRecord::new("short", &sleep)
         });
 
         assert_eq!(output.status.code(), Some(0), "{output:?}");
@@ -558,35 +740,18 @@ fn short() {
     }
 }
 
-fn run_past_mark(case_name: &str, busy: bool) {
+#[test]
+#[ignore = "requires disposable Linux guest with ACPI S3 and rtcwake helper"]
+fn past_mark_idle() {
     let fixture = Fixture::new();
     let mut peers = Peers::start();
     let clock = SystemClock::polling();
     let mut parent = None;
-    let mut pending = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let (launched, child) = start_lab_mount(&fixture, &peers);
         parent = Some(launched);
 
-        if busy {
-            let reader = peers.hold_file_read(&fixture, child.pid);
-            pending = Some(reader);
-            assert!(
-                pending
-                    .as_mut()
-                    .unwrap()
-                    .child
-                    .try_wait()
-                    .unwrap()
-                    .is_none(),
-                "held read exited before suspend"
-            );
-        } else {
-            let one = fixture.mount.join("one");
-            let before_read = client(&fixture, "/usr/bin/cat", &[one.as_os_str()]);
-            assert_success(&before_read);
-            assert_eq!(before_read.stdout, SOCKET_BYTES);
-        }
+        read_one_ok(&fixture);
 
         let left = BootDeadline::at(child.mark).remaining(clock.boot().unwrap());
         assert!(
@@ -598,72 +763,66 @@ fn run_past_mark(case_name: &str, busy: bool) {
         let sleep = trigger_suspend(&clock, sleep_secs);
         assert!(
             sleep.after.boot >= child.mark && sleep.after.boot < child.end,
-            "{case_name}: wake boot time {:?} did not land between mark {:?} and end {:?}",
+            "past_mark_idle: wake boot time {:?} did not land between mark {:?} and end {:?}",
             sleep.after.boot,
             child.mark,
             child.end,
         );
 
-        let observed = observe_shutdown(&fixture, &clock, &mut parent, child.pid, &mut pending);
+        let mut no_pending = None;
+        let observed = observe_shutdown(&fixture, &clock, &mut parent, child.pid, &mut no_pending);
         let detach_before_end = observe_detached_before_end(&fixture);
         let still_mounted = is_mounted(&fixture.mount).unwrap();
 
         print_json(&JsonRecord {
-            case: case_name,
-            sleep: &sleep,
             start: Some(child.start),
             mark: Some(child.mark),
             end: Some(child.end),
             child_gone: observed.child_gone,
             parent_exit: Some(observed.parent_exit),
             parent_exit_code: observed.parent_output.status.code(),
-            child_signal: None,
             detach: observed.detached,
             detached_before_end: Some(detach_before_end.is_ok()),
             still_mounted: Some(still_mounted),
-            read_exit: observed.read_exit,
-            read_exit_code: observed
-                .read_output
-                .as_ref()
-                .and_then(|out| out.status.code()),
-            read_stdout_bytes: observed.read_output.as_ref().map(|out| out.stdout.len()),
+            ..JsonRecord::new("past_mark_idle", &sleep)
         });
 
-        if let Some(read_output) = &observed.read_output {
-            assert_client_failed(read_output);
-        }
         assert_cut_off_with(detach_before_end, &observed.parent_output, child.pid);
-        assert!(!still_mounted, "{case_name}: mount still present");
+        assert!(!still_mounted, "past_mark_idle: mount still present");
         assert_no_core_files();
-        if busy {
-            peers.assert_quiet(Some(child.end));
-        } else {
-            peers.assert_quiet(Some(child.mark));
-        }
+        peers.assert_quiet(Some(child.mark));
     }));
-    fixture.cleanup([parent, pending]);
+    fixture.cleanup([parent]);
     if let Err(failure) = result {
         std::panic::resume_unwind(failure);
     }
 }
 
-#[test]
-#[ignore = "requires disposable Linux guest with ACPI S3 and rtcwake helper"]
-fn past_mark_idle() {
-    run_past_mark("past_mark_idle", false);
+fn report_held_read(
+    read_output: Option<&Output>,
+    read_exit: Option<Stamp>,
+    mark: BootInstant,
+    read_own_deadline: BootInstant,
+) -> (Option<i128>, Option<i128>) {
+    let minus_mark = read_exit.map(|stamp| signed_diff_ns(stamp.boot, mark));
+    let minus_deadline = read_exit.map(|stamp| signed_diff_ns(stamp.boot, read_own_deadline));
+    if let Some(output) = read_output {
+        println!(
+            "held read ended: status={:?}, stdout_bytes={}, stderr={:?}, \
+             minus_mark_ns={minus_mark:?}, minus_own_deadline_ns={minus_deadline:?}",
+            output.status.code(),
+            output.stdout.len(),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+    (minus_mark, minus_deadline)
 }
 
 #[test]
 #[ignore = "requires disposable Linux guest with ACPI S3 and rtcwake helper"]
-fn past_mark_busy() {
-    run_past_mark("past_mark_busy", true);
-}
-
-#[test]
-#[ignore = "requires disposable Linux guest with ACPI S3 and rtcwake helper"]
-fn past_end_busy() {
+fn freeze_across_mark_busy() {
     let fixture = Fixture::new();
-    let peers = Peers::start();
+    let mut peers = Peers::start();
     let clock = SystemClock::polling();
     let mut parent = None;
     let mut pending = None;
@@ -671,6 +830,18 @@ fn past_end_busy() {
         let (launched, child) = start_lab_mount(&fixture, &peers);
         parent = Some(launched);
 
+        read_one_ok(&fixture);
+
+        wait_for_pre_mark_window(
+            &fixture,
+            &clock,
+            parent.as_mut().unwrap(),
+            &child,
+            PRE_MARK_FREEZE_MARGIN,
+        );
+
+        let read_started = clock.boot().unwrap();
+        let read_own_deadline = read_started.checked_add(CLIENT_CALL_DEADLINE).unwrap();
         let reader = peers.hold_file_read(&fixture, child.pid);
         pending = Some(reader);
         assert!(
@@ -681,8 +852,99 @@ fn past_end_busy() {
                 .try_wait()
                 .unwrap()
                 .is_none(),
-            "held read exited before suspend"
+            "held read exited before freeze attempt"
         );
+
+        peers.fence_before_mark(child.mark);
+        let packets_before_freeze = peers.packet_count();
+        let attempt = trigger_freeze_attempt(&clock, FREEZE_ATTEMPT_SECS);
+        assert!(
+            attempt.before.boot < child.mark,
+            "freeze attempt did not begin before mark: before={:?}, mark={:?}",
+            attempt.before.boot,
+            child.mark,
+        );
+        assert!(
+            attempt.after.boot >= child.mark && attempt.after.boot < child.end,
+            "freeze attempt end {:?} did not land between mark {:?} and end {:?}",
+            attempt.after.boot,
+            child.mark,
+            child.end,
+        );
+
+        let observed = observe_shutdown(&fixture, &clock, &mut parent, child.pid, &mut pending);
+        let detach_before_end = observe_detached_before_end(&fixture);
+        let still_mounted = is_mounted(&fixture.mount).unwrap();
+        let packets_after_exit = peers.packet_count();
+        let (read_exit_minus_mark_ns, read_exit_minus_own_deadline_ns) = report_held_read(
+            observed.read_output.as_ref(),
+            observed.read_exit,
+            child.mark,
+            read_own_deadline,
+        );
+
+        print_json(&JsonRecord {
+            start: Some(child.start),
+            mark: Some(child.mark),
+            end: Some(child.end),
+            child_gone: observed.child_gone,
+            parent_exit: Some(observed.parent_exit),
+            parent_exit_code: observed.parent_output.status.code(),
+            detach: observed.detached,
+            detached_before_end: Some(detach_before_end.is_ok()),
+            still_mounted: Some(still_mounted),
+            read_started_boot: Some(read_started),
+            read_own_deadline_boot: Some(read_own_deadline),
+            read_exit: observed.read_exit,
+            read_exit_code: observed
+                .read_output
+                .as_ref()
+                .and_then(|out| out.status.code()),
+            read_stdout_bytes: observed.read_output.as_ref().map(|out| out.stdout.len()),
+            read_exit_minus_mark_ns,
+            read_exit_minus_own_deadline_ns,
+            packets_before_freeze: Some(packets_before_freeze),
+            packets_after_exit: Some(packets_after_exit),
+            ..JsonRecord::new("freeze_across_mark_busy", &attempt)
+        });
+
+        let read_output = observed.read_output.as_ref().expect("missing held read");
+        assert_client_failed(read_output);
+        assert_cut_off_with(detach_before_end, &observed.parent_output, child.pid);
+        assert!(
+            !still_mounted,
+            "freeze_across_mark_busy: mount still present"
+        );
+        assert_no_core_files();
+        // If no packet arrived after the pre-freeze fence, prove strict pre-mark silence.
+        // A packet lawfully sent before freeze while the peer thread was freezing can be
+        // stamped on thaw (between mark and end); bound it strictly before end and verify
+        // silence after exit.
+        if packets_after_exit == packets_before_freeze {
+            peers.assert_quiet(Some(child.mark));
+        } else {
+            peers.assert_quiet(Some(child.end));
+        }
+    }));
+    fixture.cleanup([parent, pending]);
+    if let Err(failure) = result {
+        std::panic::resume_unwind(failure);
+    }
+}
+
+#[test]
+#[ignore = "requires disposable Linux guest with ACPI S3 and rtcwake helper"]
+fn past_end_idle() {
+    let fixture = Fixture::new();
+    let mut peers = Peers::start();
+    let clock = SystemClock::polling();
+    let mut parent = None;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (launched, child) = start_lab_mount(&fixture, &peers);
+        parent = Some(launched);
+
+        read_one_ok(&fixture);
+        let one = fixture.mount.join("one");
 
         let left = BootDeadline::at(child.end).remaining(clock.boot().unwrap());
         assert!(
@@ -690,37 +952,37 @@ fn past_end_busy() {
             "too little time left to end before suspend: {left:?}"
         );
         let sleep_secs = left.as_secs().saturating_add(POST_BOUND_MARGIN_SECS);
+        peers.fence_before_mark(child.mark);
         let sleep = trigger_suspend(&clock, sleep_secs);
         assert!(
             sleep.after.boot >= child.end,
-            "past_end_busy: wake boot time {:?} did not cross end {:?}",
+            "past_end_idle: wake boot time {:?} did not cross end {:?}",
             sleep.after.boot,
             child.end,
         );
 
-        let observed = observe_shutdown(&fixture, &clock, &mut parent, child.pid, &mut pending);
+        let mut no_pending = None;
+        let observed = observe_shutdown(&fixture, &clock, &mut parent, child.pid, &mut no_pending);
         let detach_before_end = observe_detached_before_end(&fixture);
         let still_mounted = is_mounted(&fixture.mount).unwrap();
 
+        let after_read = client(&fixture, "/usr/bin/cat", &[one.as_os_str()]);
+        let read_exit = clock.sample().unwrap();
+
         print_json(&JsonRecord {
-            case: "past_end_busy",
-            sleep: &sleep,
             start: Some(child.start),
             mark: Some(child.mark),
             end: Some(child.end),
             child_gone: observed.child_gone,
             parent_exit: Some(observed.parent_exit),
             parent_exit_code: observed.parent_output.status.code(),
-            child_signal: None,
             detach: observed.detached,
             detached_before_end: Some(detach_before_end.is_ok()),
             still_mounted: Some(still_mounted),
-            read_exit: observed.read_exit,
-            read_exit_code: observed
-                .read_output
-                .as_ref()
-                .and_then(|out| out.status.code()),
-            read_stdout_bytes: observed.read_output.as_ref().map(|out| out.stdout.len()),
+            read_exit: Some(read_exit),
+            read_exit_code: after_read.status.code(),
+            read_stdout_bytes: Some(after_read.stdout.len()),
+            ..JsonRecord::new("past_end_idle", &sleep)
         });
 
         let diagnostic = String::from_utf8_lossy(&observed.parent_output.stderr);
@@ -728,8 +990,7 @@ fn past_end_busy() {
             !still_mounted,
             "mount still present after past-end wake; parent stderr:\n{diagnostic}"
         );
-        let read_output = observed.read_output.as_ref().expect("missing held read");
-        assert_client_failed(read_output);
+        assert_client_failed(&after_read);
         assert_eq!(
             observed.parent_output.status.code(),
             Some(1),
@@ -756,7 +1017,7 @@ fn past_end_busy() {
         assert_no_core_files();
         peers.assert_quiet(Some(child.end));
     }));
-    fixture.cleanup([parent, pending]);
+    fixture.cleanup([parent]);
     if let Err(failure) = result {
         std::panic::resume_unwind(failure);
     }

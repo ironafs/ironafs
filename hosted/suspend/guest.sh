@@ -84,11 +84,13 @@ mount_results_disk() {
   results_mounted=1
 }
 
-read_suspend_success() {
-  if [ ! -r /sys/power/suspend_stats/success ]; then
-    fail_guest "/sys/power/suspend_stats/success is not readable"
+read_suspend_stat() {
+  local name="$1"
+  local path="/sys/power/suspend_stats/${name}"
+  if [ ! -r "$path" ]; then
+    fail_guest "${path} is not readable"
   fi
-  tr -d '[:space:]' < /sys/power/suspend_stats/success
+  tr -d '[:space:]' < "$path"
 }
 
 dump_suspend_stats() {
@@ -179,12 +181,15 @@ for tool in rtcwake setpriv unshare umount timeout stat cat mktemp install readl
   fi
 done
 
-suspend_before=$(read_suspend_success)
-printf '%s\n' "$suspend_before" > /tmp/results/suspend_before.txt
+suspend_success_before=$(read_suspend_stat "success")
+suspend_fail_before=$(read_suspend_stat "fail")
+printf '%s\n' "$suspend_success_before" > /tmp/results/suspend_success_before.txt
+printf '%s\n' "$suspend_fail_before" > /tmp/results/suspend_fail_before.txt
 dump_suspend_stats /tmp/results/suspend_stats_before.txt
-printf '[guest] suspend_stats/success before: %s\n' "$suspend_before"
-if [ "$suspend_before" != "0" ]; then
-  fail_guest "guest already slept before case started (suspend_stats/success=$suspend_before)"
+printf '[guest] suspend_stats before: success=%s fail=%s\n' \
+  "$suspend_success_before" "$suspend_fail_before"
+if [ "$suspend_success_before" != "0" ] || [ "$suspend_fail_before" != "0" ]; then
+  fail_guest "guest already attempted sleep before case started (success=$suspend_success_before fail=$suspend_fail_before)"
 fi
 
 printf '/tmp/ironafs-core.%%p\n' > /proc/sys/kernel/core_pattern
@@ -231,15 +236,17 @@ printf '%s\n' "$status" > /tmp/results/test_exit.txt
 cat "$log_file"
 grep -E '^\{"case":"' "$log_file" > /tmp/results/results.jsonl || true
 
-suspend_after=$(read_suspend_success)
-printf '%s\n' "$suspend_after" > /tmp/results/suspend_after.txt
+suspend_success_after=$(read_suspend_stat "success")
+suspend_fail_after=$(read_suspend_stat "fail")
+printf '%s\n' "$suspend_success_after" > /tmp/results/suspend_success_after.txt
+printf '%s\n' "$suspend_fail_after" > /tmp/results/suspend_fail_after.txt
 dump_suspend_stats /tmp/results/suspend_stats_after.txt
-printf '[guest] suspend_stats/success after: %s\n' "$suspend_after"
+printf '[guest] suspend_stats after: success=%s fail=%s\n' \
+  "$suspend_success_after" "$suspend_fail_after"
 
-if [ "$suspend_after" != "1" ]; then
-  printf '[guest] kernel PM/freezer dmesg lines:\n'
-  dmesg | grep -E 'PM:|Freezing|refusing to freeze|ACPI|rtc|fuse' | tail -n 60 | tee /tmp/results/dmesg_pm.txt || true
-fi
+printf '[guest] kernel PM/freezer dmesg lines:\n'
+: > /tmp/results/dmesg_pm.txt
+dmesg | grep -E 'PM:|Freezing|freezing|refusing to freeze|ACPI|rtc|fuse' | tail -n 80 | tee /tmp/results/dmesg_pm.txt || true
 
 rm -rf --one-file-system -- "$FIXTURE_DIR"
 FIXTURE_DIR=""
