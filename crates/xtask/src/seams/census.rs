@@ -15,7 +15,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::{CHECK, SEAMS, WorkspaceSources, attribute_end, item_end, keyword};
+use super::{
+    CHECK, SEAMS, WorkspaceSources, attribute_end, char_slice, item_end, keyword, visibility_start,
+};
 use crate::Error;
 use crate::metadata::{self, Member, Target, Workspace};
 use crate::os::grammar::Vis;
@@ -209,11 +211,7 @@ impl Source {
             .tokens
             .get(end)
             .map_or(self.chars.len(), |token| token.start);
-        self.chars
-            .get(from..to)
-            .unwrap_or_default()
-            .iter()
-            .collect()
+        char_slice(&self.chars, from, to).unwrap_or_default()
     }
 }
 
@@ -1627,24 +1625,13 @@ fn insert_uncertain(scope: &mut Scope, name: String, visibility: Vis) {
         .or_insert(visibility);
 }
 
-fn visibility_before(tokens: &[Token], at: usize) -> Vis {
-    let mut cursor = at;
+fn visibility_before(tokens: &[Token], mut cursor: usize) -> Vis {
     if cursor > 0 && keyword(tokens, cursor - 1) == Some("unsafe") {
         cursor -= 1;
     }
-    let start = if cursor > 0 && keyword(tokens, cursor - 1) == Some("pub") {
-        cursor - 1
-    } else if cursor > 0
-        && is_punct(tokens, cursor - 1, ')')
-        && let Some(open) = rust_source::opening(tokens, cursor - 1)
-        && open > 0
-        && keyword(tokens, open - 1) == Some("pub")
-    {
-        open - 1
-    } else {
-        return Vis::Private;
-    };
-    crate::os::grammar::visibility(tokens, start).0
+    visibility_start(tokens, cursor).map_or(Vis::Private, |start| {
+        crate::os::grammar::visibility(tokens, start).0
+    })
 }
 
 #[derive(Default)]

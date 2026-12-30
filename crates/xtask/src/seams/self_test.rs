@@ -1170,6 +1170,32 @@ fn read(name: &'static str, fixture: Fixture) -> Result<Vec<SourceFile>, Error> 
     }
 }
 
+fn reporter(
+    output: &mut impl Write,
+    context: &'static str,
+) -> impl FnMut(String) -> Result<(), Error> {
+    move |line| writeln!(output, "{line}").map_err(Error::io(context))
+}
+
+fn check_controls(
+    controls: impl IntoIterator<Item = (&'static str, Fixture)>,
+    sampling: &[Sampling],
+    report: &mut impl FnMut(String) -> Result<(), Error>,
+) -> Result<(), Error> {
+    for (name, fixture) in controls {
+        let files = read(name, fixture)?;
+        if files.is_empty() {
+            return Err(Error::self_test(CHECK, name, Vec::new()));
+        }
+        let found = check(&files, sampling);
+        if !found.is_empty() {
+            return Err(Error::self_test_findings(CHECK, name, &found));
+        }
+        report(format!("passed: {name}"))?;
+    }
+    Ok(())
+}
+
 /// Runs the controls, every planted case, the planted manifest and the
 /// recorded limits.
 ///
@@ -1177,28 +1203,20 @@ fn read(name: &'static str, fixture: Fixture) -> Result<Vec<SourceFile>, Error> 
 ///
 /// Returns the first case that did not end as planted.
 pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
-    let mut report = |line: String| {
-        writeln!(output, "{line}").map_err(Error::io("report check-seams self-test"))
-    };
+    let mut report = reporter(output, "report check-seams self-test");
 
-    for (name, files) in [
-        ("the sampling-function control", core(CONTROL)),
-        ("the pure-crate control", pure_control()),
-        (
-            "check-bans' canary planting both constructors",
-            canary_in("ironafs-bans-canary"),
-        ),
-    ] {
-        let files = read(name, files)?;
-        if files.is_empty() {
-            return Err(Error::self_test(CHECK, name, Vec::new()));
-        }
-        let found = check(&files, SAMPLING);
-        if !found.is_empty() {
-            return Err(Error::self_test_findings(CHECK, name, &found));
-        }
-        report(format!("passed: {name}"))?;
-    }
+    check_controls(
+        [
+            ("the sampling-function control", core(CONTROL)),
+            ("the pure-crate control", pure_control()),
+            (
+                "check-bans' canary planting both constructors",
+                canary_in("ironafs-bans-canary"),
+            ),
+        ],
+        SAMPLING,
+        &mut report,
+    )?;
 
     for (name, form) in LIST_FORMS {
         let files = read(name, core(&list_form(*form, false)))?;
@@ -1288,15 +1306,6 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     ))
 }
 
-fn client_pause(idle_wait: Result<String, Violation>) -> Fixture {
-    vec![
-        fixtures::core_at("ironafs-client", "src/time.rs", CONTROL),
-        idle_wait.and_then(|source| {
-            fixtures::core_at("ironafs-client", "src/owner/idle_wait.rs", &source)
-        }),
-    ]
-}
-
 fn replace_once(source: &str, from: &str, to: &str) -> Result<String, Violation> {
     crate::fixture::replace_one(source, from, to).map_err(|count| Violation::Unreadable {
         file: PathBuf::from("src/owner/idle_wait.rs"),
@@ -1342,9 +1351,7 @@ impl PauseEdit {
 }
 
 enum PauseExpect {
-    Differs(&'static str),
-    MissingCall,
-    ExtraUse,
+    Reason(mount_pause::Reason),
     MissingDef,
     DuplicateDef,
 }
@@ -1364,7 +1371,7 @@ const fn pause_fn(
     (
         name,
         PauseEdit::Replace(from, to),
-        PauseExpect::Differs(PIECE_FUNCTION),
+        PauseExpect::Reason(mount_pause::Reason::Differs(PIECE_FUNCTION)),
         Some(needle),
     )
 }
@@ -1373,7 +1380,7 @@ const fn pause_extra(name: &'static str, code: &'static str, needle: &'static st
     (
         name,
         PauseEdit::AppendAfterDef(code),
-        PauseExpect::ExtraUse,
+        PauseExpect::Reason(mount_pause::Reason::ExtraUse),
         Some(needle),
     )
 }
@@ -1433,7 +1440,7 @@ const MOUNT_PAUSE_PLANTS: &[PausePlant] = &[
             "    let Ok(now) = sample else {",
             "    let (sample, _recovered) = idle.recover_sample(sample);\n    let Ok(now) = sample else {",
         ),
-        PauseExpect::Differs(PIECE_FUNCTION),
+        PauseExpect::Reason(mount_pause::Reason::Differs(PIECE_FUNCTION)),
         Some("idle.recover_sample(sample)"),
     ),
     pause_fn(
@@ -1448,7 +1455,7 @@ const MOUNT_PAUSE_PLANTS: &[PausePlant] = &[
             "    Cutoff(SendCutoff),",
             "    Cutoff(SendCutoff),\n    Sample(Sampled),",
         ),
-        PauseExpect::Differs(PIECE_OUTCOME),
+        PauseExpect::Reason(mount_pause::Reason::Differs(PIECE_OUTCOME)),
         Some("Sample(Sampled),"),
     ),
     pause_fn(
@@ -1463,7 +1470,7 @@ const MOUNT_PAUSE_PLANTS: &[PausePlant] = &[
             CALL,
             "let _ = self.idle.as_ref().map(|idle| short_pause(self.clock, idle, self.send_limit.as_ref(), self.due()));",
         ),
-        PauseExpect::Differs(PIECE_CALL),
+        PauseExpect::Reason(mount_pause::Reason::Differs(PIECE_CALL)),
         Some("self.idle.as_ref().map(|idle|"),
     ),
     pause_fn(
@@ -1505,13 +1512,13 @@ const MOUNT_PAUSE_PLANTS: &[PausePlant] = &[
     (
         "removing the call statement from `Owner::idle_step`",
         PauseEdit::Replace(CALL, ""),
-        PauseExpect::MissingCall,
+        PauseExpect::Reason(mount_pause::Reason::MissingCall),
         Some("pub fn idle_step("),
     ),
     (
         "wrapping the call statement in a closure",
         PauseEdit::WrapCall("let wrapped = || {\n", "\n};"),
-        PauseExpect::Differs(PIECE_CALL),
+        PauseExpect::Reason(mount_pause::Reason::Differs(PIECE_CALL)),
         Some("let outcome = short_pause("),
     ),
     pause_extra(
@@ -1550,29 +1557,22 @@ fn matches_pause_plant(
         return false;
     }
     match expected {
-        PauseExpect::Differs(piece) => {
-            let rendered = single.to_string();
-            matches!(single, Violation::MountPause { reason: mount_pause::Reason::Differs(got), .. } if got == piece)
-                && rendered.contains(piece)
-                && rendered.contains(
-                    "a change of this text needs a reading against seams 5.3, point 2 before the \
-                     recorded text is changed",
-                )
+        PauseExpect::Reason(want) => {
+            let matches_reason =
+                matches!(single, Violation::MountPause { reason, .. } if reason == want);
+            match want {
+                mount_pause::Reason::Differs(piece) => {
+                    let rendered = single.to_string();
+                    matches_reason
+                        && rendered.contains(piece)
+                        && rendered.contains(
+                            "a change of this text needs a reading against seams 5.3, point 2 \
+                             before the recorded text is changed",
+                        )
+                }
+                _ => matches_reason,
+            }
         }
-        PauseExpect::MissingCall => matches!(
-            single,
-            Violation::MountPause {
-                reason: mount_pause::Reason::MissingCall,
-                ..
-            }
-        ),
-        PauseExpect::ExtraUse => matches!(
-            single,
-            Violation::MountPause {
-                reason: mount_pause::Reason::ExtraUse,
-                ..
-            }
-        ),
         PauseExpect::MissingDef => {
             matches!(single, Violation::Missing { path } if *path == mount_pause::FUNCTION.path)
         }
@@ -1589,31 +1589,29 @@ fn matches_pause_plant(
 ///
 /// Returns the first control or plant that did not end as expected.
 pub(super) fn mount_pause_keeps_its_deadline(output: &mut impl Write) -> Result<(), Error> {
-    let mut report = |line: String| {
-        writeln!(output, "{line}").map_err(Error::io("report mount pause self-test"))
-    };
+    let mut report = reporter(output, "report mount pause self-test");
     let control = mount_pause::control_source();
-    let mut unrelated = client_pause(Ok(control.clone()));
+    let mut unrelated = Vec::from(fixtures::client_pause(CONTROL, Ok(control.clone())));
     unrelated.push(fixtures::core_at(
         "other-crate",
         "src/lib.rs",
         "fn short_pause() {}\nfn caller() { short_pause(); }\n",
     ));
-    for (name, fixture) in [
-        ("mount pause control", client_pause(Ok(control.clone()))),
-        ("unrelated `short_pause` in another crate", unrelated),
-    ] {
-        let files = read(name, fixture)?;
-        let found = check(&files, super::SAMPLING);
-        if files.is_empty() || !found.is_empty() {
-            return Err(Error::self_test_findings(CHECK, name, &found));
-        }
-        report(format!("passed: {name}"))?;
-    }
+    check_controls(
+        [
+            (
+                "mount pause control",
+                Vec::from(fixtures::client_pause(CONTROL, Ok(control.clone()))),
+            ),
+            ("unrelated `short_pause` in another crate", unrelated),
+        ],
+        super::SAMPLING,
+        &mut report,
+    )?;
     for (name, edit, expected, needle) in MOUNT_PAUSE_PLANTS {
         let mutated = edit.apply(&control);
         let source = mutated.as_deref().unwrap_or_default().to_owned();
-        let files = read(name, client_pause(mutated))?;
+        let files = read(name, Vec::from(fixtures::client_pause(CONTROL, mutated)))?;
         let found = check(&files, super::SAMPLING);
         if !files.is_empty() && matches_pause_plant(expected, *needle, &source, &found) {
             if let Some(single) = found.first() {
