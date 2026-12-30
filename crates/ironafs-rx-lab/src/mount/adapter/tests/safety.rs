@@ -245,14 +245,6 @@ struct SafetyLink<'a> {
     after_data: bool,
 }
 
-const CALLBACK: SendHeader = SendHeader {
-    epoch: 0x8000_0180,
-    connection: 4,
-    call: 1,
-    serial: 1,
-    service: ServiceId(1),
-};
-
 impl SafetyLink<'_> {
     fn close(&mut self) {
         self.evidence
@@ -277,13 +269,9 @@ impl SafetyLink<'_> {
             }
             NetworkCase::Break => {
                 let body = [204_u32, 1, 1, 2, 1, 0].map(u32::to_be_bytes).concat();
-                crate::model::packet(CALLBACK, 1, 1, 5, &body)
+                super::claim_packet(1, 5, &body)
             }
-            NetworkCase::Reset => {
-                let mut body = [0_u8; 48];
-                body[..4].copy_from_slice(&213_u32.to_be_bytes());
-                crate::model::packet(CALLBACK, 1, 1, 5, &body)
-            }
+            NetworkCase::Reset => super::claim_break_packet(),
             NetworkCase::Cancel => panic!("cancel uses the queued model reply"),
         };
         bytes[..packet.len()].copy_from_slice(&packet);

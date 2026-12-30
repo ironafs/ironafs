@@ -1861,23 +1861,28 @@ fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
     );
 }
 
-#[test]
-fn direct_ingress_keeps_a_token_for_release() {
-    let account = Account::new(PROCESS_BYTES);
-    let mut storage = DirectStorage::new(&account).unwrap();
+fn saturated_direct_storage(account: &Account) -> DirectStorage<'_> {
+    let mut storage = DirectStorage::new(account).unwrap();
     let session = &mut storage.session;
-    let (_, Request::Init { reply }) = session.decode(&default_init_frame()).unwrap() else {
+    let init = default_init_frame();
+    let (_, Request::Init { reply }) = session.decode(&init).unwrap() else {
         panic!("init refused");
     };
     let config = crate::init::InitConfig::new(4096, 131_072, 12, 9, 1).unwrap();
     session.finish(reply.answer(&config).0).unwrap();
     for unique in 2..=4096 {
-        assert!(
-            session
-                .decode(&getattr_frame(unique, FILE, UID, None))
-                .is_ok()
-        );
+        session
+            .decode(&getattr_frame(unique, FILE, UID, None))
+            .unwrap();
     }
+    storage
+}
+
+#[test]
+fn direct_ingress_keeps_a_token_for_release() {
+    let account = Account::new(PROCESS_BYTES);
+    let mut storage = saturated_direct_storage(&account);
+    let session = &mut storage.session;
     assert!(matches!(
         session.decode(&getattr_frame(4097, FILE, UID, None)),
         Err(DecodeError::Request(error)) if error.malformed == Malformed::Overloaded
@@ -1966,19 +1971,8 @@ fn direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot() {
 
     AllocationProbe::verify();
     let account = Account::new(PROCESS_BYTES);
-    let mut storage = DirectStorage::new(&account).unwrap();
+    let mut storage = saturated_direct_storage(&account);
     let session = &mut storage.session;
-    let init = default_init_frame();
-    let (_, Request::Init { reply }) = session.decode(&init).unwrap() else {
-        panic!("init refused");
-    };
-    let config = crate::init::InitConfig::new(4096, 131_072, 12, 9, 1).unwrap();
-    session.finish(reply.answer(&config).0).unwrap();
-    for unique in 2..=4096 {
-        session
-            .decode(&getattr_frame(unique, FILE, UID, None))
-            .unwrap();
-    }
     let _ordinary = account
         .reserve(account.ceiling() - account.reserved())
         .unwrap();

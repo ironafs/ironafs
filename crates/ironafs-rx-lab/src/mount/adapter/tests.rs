@@ -1105,15 +1105,16 @@ fn f94_empty_and_interrupted_device_receives_pause_before_retry() {
 
 type ClaimCase = (Result<(Vec<u8>, bool, Peer), io::ErrorKind>, usize, i32);
 
+const CALLBACK: SendHeader = SendHeader {
+    epoch: 0x8000_0180,
+    connection: 4,
+    call: 1,
+    serial: 1,
+    service: ServiceId(1),
+};
+
 fn claim_packet(kind: u8, flags: u8, body: &[u8]) -> Vec<u8> {
-    let key = SendHeader {
-        epoch: 0x8000_0180,
-        connection: 4,
-        call: 1,
-        serial: 1,
-        service: ServiceId(1),
-    };
-    crate::model::packet(key, 1, kind, flags, body)
+    crate::model::packet(CALLBACK, 1, kind, flags, body)
 }
 
 fn claim_break_packet() -> Vec<u8> {
