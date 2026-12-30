@@ -681,6 +681,30 @@ const PLANTS: &[Plant] = &[
         expect: "examples/clock_diagnostics.rs:1: ironafs-rx-lab names `read_clock`: only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
     },
     Plant {
+        id: "rule-b-outside-dir-test-cond-redirect",
+        name: "Rule B: conditional module redirection in out-of-member integration test",
+        apply: |f| {
+            f.depend("ironafs-rx-lab", "ironafs-os");
+            f.manifest_tail(
+                "ironafs-rx-lab",
+                "\n[[test]]\nname = \"clock\"\npath = \"../../integration-tests/clock.rs\"\n",
+            );
+            f.root_file(
+                "integration-tests/clock.rs",
+                "#[cfg_attr(target_os = \"linux\", path = \"clock_linux.rs\")]\n\
+                 mod platform;\n\
+                 #[test]\n\
+                 fn probe() { platform::check(); }\n",
+            );
+            f.root_file("integration-tests/platform.rs", "pub fn check() {}\n");
+            f.root_file(
+                "integration-tests/clock_linux.rs",
+                "pub fn check() { let _ = ironafs_os::read_clock(0); }\n",
+            );
+        },
+        expect: "integration-tests/clock.rs:2: conditional or unsupported redirection of module `platform`",
+    },
+    Plant {
         id: "rule-b-system-clock-default",
         name: "Rule B: extra Default trait impl on SystemClock",
         apply: |f| {
@@ -897,7 +921,7 @@ const PLANTS: &[Plant] = &[
                  pub fn wall() { let _ = std::time::SystemTime::now(); }\n",
             );
         },
-        expect: "examples/clock_diagnostics.rs:2: conditional redirection of module `platform` is refused in non-test source",
+        expect: "examples/clock_diagnostics.rs:2: conditional or unsupported redirection of module `platform`",
     },
     Plant {
         id: "rule-c-cfg-attr",

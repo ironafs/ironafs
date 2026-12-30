@@ -28,7 +28,7 @@ fn clock_self_test_catches_every_planted_case() {
     result.unwrap();
     let report = String::from_utf8(output).unwrap();
     assert!(
-        report.contains("clock rules controls passed and 43 planted cases failed as planted"),
+        report.contains("clock rules controls passed and 44 planted cases failed as planted"),
         "{report}"
     );
 }
@@ -398,7 +398,9 @@ fn passing_controls_for_ordinary_code() {
                      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n\
                          f.debug_struct(\"SystemClock\").finish_non_exhaustive()\n\
                      }\n\
-                 }\n",
+                 }\n\
+                 type SharedClock = std::sync::Arc<SystemClock>;\n\
+                 struct Holder { _clock: SharedClock }\n",
             ),
         );
         run_fixture(case, &fixture).unwrap();

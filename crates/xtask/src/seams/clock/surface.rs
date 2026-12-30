@@ -274,21 +274,28 @@ fn check_clock_surface(
             }
         } else if keyword(tokens, at) == Some("type") {
             let end = item_end(tokens, at).unwrap_or(tokens.len());
-            if (at + 1..end).any(|idx| ident(tokens.get(idx)) == Some("SystemClock")) {
-                violations.push(Violation::ExtraPublicItem {
-                    file: file.to_path_buf(),
-                    line: line(tokens, at),
-                    detail: "type alias of SystemClock".to_owned(),
-                });
+            if let Some(eq) = (at + 1..end).find(|&idx| is_punct(tokens, idx, '=')) {
+                let rhs_end = if end > eq + 1 && is_punct(tokens, end - 1, ';') {
+                    end - 1
+                } else {
+                    end
+                };
+                if is_path_to_system_clock(tokens.get(eq + 1..rhs_end).unwrap_or_default()) {
+                    violations.push(Violation::ExtraPublicItem {
+                        file: file.to_path_buf(),
+                        line: line(tokens, at),
+                        detail: "type alias of SystemClock".to_owned(),
+                    });
+                }
             }
         } else if keyword(tokens, at) == Some("use") {
             let end = item_end(tokens, at).unwrap_or(tokens.len());
-            let mentions = (at + 1..end).any(|idx| ident(tokens.get(idx)) == Some("SystemClock"));
             let renamed = (at + 1..end).any(|idx| {
-                keyword(tokens, idx) == Some("as")
-                    && ident(tokens.get(idx + 1)).is_some_and(|alias| alias != "_")
+                ident(tokens.get(idx)) == Some("SystemClock")
+                    && keyword(tokens, idx + 1) == Some("as")
+                    && ident(tokens.get(idx + 2)).is_some_and(|alias| alias != "_")
             });
-            if mentions && renamed {
+            if renamed {
                 violations.push(Violation::ExtraPublicItem {
                     file: file.to_path_buf(),
                     line: line(tokens, at),
@@ -473,6 +480,28 @@ fn check_clock_trait_impls(inventory: &Inventory, violations: &mut Vec<Violation
             });
         }
     }
+}
+
+fn is_path_to_system_clock(tokens: &[Token]) -> bool {
+    let mut cursor = usize::from(is_path_sep(tokens, 0));
+    if cursor >= tokens.len() {
+        return false;
+    }
+    let mut last = None;
+    while cursor < tokens.len() {
+        let Some(name) = ident(tokens.get(cursor)) else {
+            return false;
+        };
+        last = Some(name);
+        cursor += 1;
+        if cursor < tokens.len() {
+            if !is_path_sep(tokens, cursor) || cursor + 1 >= tokens.len() {
+                return false;
+            }
+            cursor += 1;
+        }
+    }
+    last == Some("SystemClock")
 }
 
 fn is_exact_system_clock_self(self_type: &[String]) -> bool {

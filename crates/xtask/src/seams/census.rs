@@ -696,24 +696,15 @@ impl Census<'_> {
         let tokens = &source.tokens;
         let [flat, nested] = rust_source::module_candidates(directory, name);
         let attributes = rust_source::attributes_before(tokens, at);
-        let non_test = self.is_non_test_scope(scope)?;
         if attributes
             .iter()
             .any(|attribute| attribute.starts_with("cfg_attr(") && attribute.contains("path"))
         {
-            if non_test {
-                return Err(rule(format!(
-                    "{}:{}: conditional redirection of module `{name}` is refused in non-test source",
-                    display_path(file),
-                    line(tokens, at),
-                )));
-            }
-            self.note(
-                file,
+            return Err(rule(format!(
+                "{}:{}: conditional or unsupported redirection of module `{name}`",
+                display_path(file),
                 line(tokens, at),
-                format!("conditional redirection of module {name}"),
-            );
-            return Ok(());
+            )));
         }
         if let Some(redirect) = attributes
             .iter()
@@ -731,18 +722,12 @@ impl Census<'_> {
                     .map_err(Error::path_io("locate redirected module", &source_path))?;
                 let child_dir = parent(&canonical);
                 self.read_module(scope, &canonical, child_dir, ancestors)?;
-            } else if non_test {
+            } else {
                 return Err(rule(format!(
-                    "{}:{}: unsupported redirection of module `{name}` is refused in non-test source",
+                    "{}:{}: conditional or unsupported redirection of module `{name}`",
                     display_path(file),
                     line(tokens, at),
                 )));
-            } else {
-                self.note(
-                    file,
-                    line(tokens, at),
-                    format!("unsupported redirection of module {name}"),
-                );
             }
         } else {
             match (flat.try_exists(), nested.try_exists()) {
@@ -771,16 +756,6 @@ impl Census<'_> {
             }
         }
         Ok(())
-    }
-
-    fn is_non_test_scope(&self, scope: ScopeId) -> Result<bool, Error> {
-        let current_scope = self.scope(scope)?;
-        let current_root = self
-            .roots
-            .get(current_scope.root)
-            .ok_or(Error::UnexpectedOutput(CHECK))?;
-        let is_test_target = current_root.target.kinds.iter().all(|kind| kind == "test");
-        Ok(!is_test_target && !current_scope.in_cfg_test_module)
     }
 
     fn bind(
