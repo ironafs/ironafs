@@ -37,6 +37,13 @@ fn read_gate_waits_for_empty_across_full_batches_and_counts_errors() {
     assert_eq!(script.unread(), 5);
     assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
     assert_eq!(owner.suspect_count(), 0);
+    assert_eq!(
+        owner
+            .outgoing_counts()
+            .source(peer().0.ip())
+            .map(|counts| (counts.unmatched, counts.over_rate)),
+        Some((100, 412))
+    );
     assert!(owner.take().is_none());
     owner.turn();
     assert_eq!(script.unread(), 1);
@@ -92,24 +99,37 @@ fn clock_gap_dates_empty_before_receive_and_rechecks_each_first_guard() {
 
 #[test]
 fn boot_doubt_clears_evidence_and_restarts_the_reference() {
-    let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
-    let fs = open(&mut owner, Server::File);
-    time.advance(Duration::from_millis(800));
-    owner.turn();
-    time.regress(Duration::from_millis(500));
-    owner.begin(call(fs, time.deadline(), None)).unwrap();
-    for _ in 0..3072 {
-        script.read(callback(1));
-    }
-    for (elapsed, count) in [(0, 1), (990, 1), (990, 2)] {
-        time.advance(Duration::from_millis(elapsed));
+    for during_read in [false, true] {
+        let (time, draw, cell, script) = (
+            Arc::new(Time::new()),
+            Draw::new(),
+            cell(),
+            Script::default(),
+        );
+        let mut owner = idle_owner(&time, &draw, &cell, script.clone());
+        let fs = open(&mut owner, Server::File);
+        time.advance(Duration::from_millis(800));
+        if during_read {
+            let clock = time.clone();
+            script.during_next_read(move || clock.regress(Duration::from_millis(500)));
+        }
         owner.turn();
-        assert_eq!(owner.suspect_count(), count);
-        assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
+        if !during_read {
+            time.regress(Duration::from_millis(500));
+        }
+        owner.begin(call(fs, time.deadline(), None)).unwrap();
+        for _ in 0..4096 {
+            script.read(callback(1));
+        }
+        for (elapsed, count) in [(0, 1), (990, 1), (10, 2), (980, 2)] {
+            time.advance(Duration::from_millis(elapsed));
+            owner.turn();
+            assert_eq!(owner.suspect_count(), count, "during read: {during_read}");
+            assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
+        }
+        owner.turn();
+        assert_eq!(script.writes(), [request(1, 1)]);
     }
-    owner.turn();
-    assert_eq!(script.writes(), [request(1, 1)]);
 }
 
 #[test]

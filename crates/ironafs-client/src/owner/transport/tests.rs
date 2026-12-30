@@ -754,6 +754,37 @@ fn f74_f78_deferred_retirement_refuses_a_ready_callback_reply() {
 }
 
 #[test]
+fn deferred_retirement_refuses_a_new_idle_callback() {
+    for deferred in [false, true] {
+        let (time, draw, cell, socket) = (
+            script::Time::new(),
+            script::Draw::new(),
+            script::cell(),
+            script::Script::default(),
+        );
+        let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+            .with_idle_service(std::sync::Arc::new(Flag::default()))
+            .unwrap();
+        let fs = script::open(&mut owner, Server::File);
+        owner
+            .begin(script::call(fs, time.deadline(), None))
+            .unwrap();
+        owner.turn();
+        if deferred {
+            owner.defer_kind_failure(
+                owner.links.get(&fs).copied().unwrap(),
+                crate::owner::kinds::KindFailure::Silence,
+                Some(time.sample().unwrap()),
+            );
+        }
+        socket.read(script::callback(1));
+        assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+        assert!(owner.machine.is_open(fs));
+        assert_eq!(owner.acceptor.ready().is_some(), !deferred);
+    }
+}
+
+#[test]
 fn clock_gap_skips_a_handed_request_but_checks_an_unsent_one() {
     let site = Site::new();
     let mut owner = site

@@ -651,6 +651,31 @@ pub(super) const MOUNT_POLL_MIRI_TESTS: &str = "\n              linux_poll_mount
 
 pub(super) const MOUNT_POLL_DEVICE_TEST: &str = "\n          run_mount_test poll_mount_wakes_for_real_device_requests \\\n            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \\\n            --no-new-privs --inh-caps=-all --ambient-caps=-all --";
 
+pub(super) const MISSING_MOUNT_CASES: &str = "
+            withdrawal::withdrawn_ready_request_returns_driver_to_idle_before_next_request
+            idle::mount_lab_quiet_minute_stays_within_idle_budget
+            lab_shutdown::mount_lab_watcher_failure_serves_nothing
+            lab_shutdown::mount_lab_clean_unmount_reaps_child_and_detaches";
+
+pub(super) const QUIET_MINUTE_LOOP: &str = r#"          for case in "${cases[@]}"; do
+            if [ "$case" = idle::mount_lab_quiet_minute_stays_within_idle_budget ] &&
+              { [ "$TARGET" != x86_64-unknown-linux-gnu ] || [ "${{ matrix.runner }}" != ubuntu-24.04 ]; }; then
+              continue
+            fi
+            run_lab_mount_test "$case"
+          done"#;
+
+/// Recovers the workflow before the remaining mount measurements.
+pub(super) fn without_missing_mount_cases(source: &str) -> Result<String, Error> {
+    let source = replace("remaining mount cases", source, MISSING_MOUNT_CASES, "")?;
+    replace(
+        "quiet minute lane",
+        &source,
+        QUIET_MINUTE_LOOP,
+        r#"          for case in "${cases[@]}"; do run_lab_mount_test "$case"; done"#,
+    )
+}
+
 pub(super) const LAB_SHUTDOWN_CASES: &str = "
             lab_shutdown::mount_lab_sigterm_is_a_failed_run_and_detaches
             lab_shutdown::mount_lab_rejected_device_write_fails_after_outside_unmount
@@ -684,7 +709,7 @@ pub(super) fn without_namespace_scan(source: &str) -> Result<String, Error> {
 pub(super) fn without_lab_shutdown(source: &str) -> Result<String, Error> {
     replace(
         "lab mount shutdown cases",
-        &without_namespace_scan(source)?,
+        &without_namespace_scan(&without_missing_mount_cases(source)?)?,
         LAB_SHUTDOWN_CASES,
         "",
     )

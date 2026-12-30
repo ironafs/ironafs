@@ -28,9 +28,11 @@ use super::{
 mod acceptance;
 mod crossing;
 mod cutoff;
+mod idle;
 mod lab;
 mod lab_shutdown;
 mod peers;
+mod withdrawal;
 
 const IDS: ChildIds = ChildIds { uid: UID, gid: GID };
 const DIR: &str = "IRONAFS_MOUNT_TEST_DIR";
@@ -115,6 +117,71 @@ impl Fixture {
             "missing fixture signal {name}, {:?} left to mark",
             self.mark_left(),
         );
+    }
+
+    #[track_caller]
+    fn wait_for_server(&self, server: &mut Option<CapturedChild>, name: &str, bound: Duration) {
+        let child = server.as_mut().unwrap();
+        if poll_awake(bound, || {
+            child.child.try_wait().unwrap().is_some() || self.signals.join(name).exists()
+        }) && child.child.try_wait().unwrap().is_none()
+        {
+            return;
+        }
+        let status = child.child.try_wait().unwrap();
+        if status.is_none()
+            && let Err(error) = child.child.kill()
+        {
+            eprintln!("server kill after timeout: {error}");
+        }
+        let ended = child.child.wait().unwrap();
+        let output = server.take().unwrap().finish(ended);
+        panic!(
+            "server ended or timed out before {name} (status before cleanup: {status:?}): {}\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    fn cleanup(&self, children: impl IntoIterator<Item = Option<CapturedChild>>) {
+        let mut children: Vec<_> = children.into_iter().flatten().collect();
+        for child in &mut children {
+            if let Err(error) = child.child.kill()
+                && error.kind() != io::ErrorKind::InvalidInput
+            {
+                eprintln!("cleanup kill: {error}");
+            }
+        }
+        for mut child in children {
+            match child.child.wait() {
+                Ok(status) => {
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let output = child.finish(status);
+                        eprintln!(
+                            "cleanup child status: {}\nstdout:\n{}\nstderr:\n{}",
+                            output.status,
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr),
+                        );
+                    }))
+                    .is_err()
+                    {
+                        eprintln!("cleanup output collection failed");
+                    }
+                }
+                Err(error) => eprintln!("cleanup wait: {error}"),
+            }
+        }
+        if std::panic::catch_unwind(|| {
+            if is_mounted(&self.mount).unwrap() {
+                self.outside_unmount();
+            }
+        })
+        .is_err()
+        {
+            eprintln!("fixture cleanup failed");
+        }
     }
 
     #[track_caller]
@@ -403,6 +470,18 @@ fn output_until(child: CapturedChild, clock: &SystemClock, until: AwakeInstant) 
 fn output_for(child: CapturedChild, bound: Duration) -> Output {
     let clock = SystemClock::polling();
     output_until(child, &clock, awake_until(&clock, bound))
+}
+
+#[track_caller]
+fn retained_output(child: &mut Option<CapturedChild>, bound: Duration) -> Output {
+    assert!(poll_awake(bound, || child
+        .as_mut()
+        .unwrap()
+        .child
+        .try_wait()
+        .unwrap()
+        .is_some()));
+    output_for(child.take().unwrap(), bound)
 }
 
 #[track_caller]

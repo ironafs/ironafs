@@ -70,10 +70,7 @@ fn lab_notice_follows_validation() {
 }
 
 pub(super) fn start_socket(fixture: &Fixture, peers: &Peers, action: &str) -> CapturedChild {
-    fs::write(fixture.signals.join("peers"), peers.endpoints().join("\n")).unwrap();
-    let mut command = test_command(SHORT_PARENT);
-    command.env(ACTION, action).stdin(Stdio::null());
-    let mut parent = fixture.spawn(&mut command, true, true);
+    let mut parent = launch_socket(fixture, peers, action);
     fixture.wait_until_mounted();
     let output = request_output(fixture.stat());
     assert!(
@@ -85,11 +82,21 @@ pub(super) fn start_socket(fixture: &Fixture, peers: &Peers, action: &str) -> Ca
     parent
 }
 
+pub(super) fn launch_socket(fixture: &Fixture, peers: &Peers, action: &str) -> CapturedChild {
+    fs::write(fixture.signals.join("peers"), peers.endpoints().join("\n")).unwrap();
+    let mut command = test_command(SHORT_PARENT);
+    command.env(ACTION, action).stdin(Stdio::null());
+    fixture.spawn(&mut command, true, true)
+}
+
 #[test]
 fn short_parent() {
     let (mode, child_option, second) = match env::var(ACTION).as_deref() {
         Ok("socket-parent") => (RunMode::Models, None, None),
         Ok("lab-parent") => (RunMode::Lab, Some(OsStr::new("--lab")), None),
+        Ok("lab-parent-limit-one") => (RunMode::Lab, Some(OsStr::new("--lab-limit-one")), None),
+        Ok("lab-parent-limit-three") => (RunMode::Lab, Some(OsStr::new("--lab-limit-three")), None),
+        Ok("lab-parent-limit-two") => (RunMode::Lab, Some(OsStr::new("--lab-limit-two")), None),
         Ok("lab-parent-short") => (RunMode::Lab, Some(OsStr::new("--lab-early-mark")), None),
         Ok("lab-parent-crossing-short") => (
             RunMode::Lab,

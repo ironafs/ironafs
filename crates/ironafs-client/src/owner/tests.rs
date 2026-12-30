@@ -16,7 +16,7 @@ use ironafs_rx::{
 use ironafs_test_support::{Flag, SeededClock, SeededRng};
 use ironafs_time::{AwakeInstant, BootInstant, ClockKind, WallTime};
 
-use super::*;
+use super::{listing::prepared::script, *};
 use crate::{Call, CallError, Io, Received, time::deadline_after};
 
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
@@ -551,36 +551,55 @@ fn f96a_missing_boot_awake_or_wall_faults_both_roles_in_place() {
     }
 }
 
-#[test]
-fn f97a_latched_signal_blocks_queued_ack_and_callback_until_purge() {
-    use super::listing::prepared::script;
-    let (time, draw, cell, socket) = (
-        script::Time::new(),
-        script::Draw::new(),
-        script::cell(),
-        script::Script::default(),
-    );
-    let stop = Arc::new(Flag::default());
-    let mut owner = script::owner(&time, &draw, &cell, socket.clone())
-        .with_idle_service(stop.clone())
+#[track_caller]
+fn queued_ack_and_callback<'a>(
+    time: &'a script::Time,
+    draw: &'a script::Draw,
+    cell: &'a CellName,
+    socket: &script::Script,
+    stop: Arc<Flag>,
+    stale: bool,
+) -> Owner<'a, script::Script> {
+    let mut owner = script::owner(time, draw, cell, socket.clone())
+        .with_idle_service(stop)
         .unwrap();
     let fs = script::open(&mut owner, Server::File);
     owner
         .begin(script::call(fs, time.deadline(), None))
         .unwrap();
     owner.turn();
+    assert_eq!(owner.receive(None), Ok(Io::WouldBlock));
+    if stale {
+        time.advance(Duration::from_millis(1_100));
+    }
     for bytes in [script::feedback(10).0, script::callback(1)] {
         socket.read(bytes);
         assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
     }
-    assert!(owner.acceptor.ready().is_some());
-    stop.fire();
-    owner.close(Close::ServiceLost);
-    assert_eq!(owner.stopped(), Some(OwnerStop::Signal));
-    owner.turn();
+    assert_eq!(
+        owner.idle.as_ref().unwrap().fresh(time.sample().unwrap()),
+        !stale
+    );
+    assert!(
+        owner.acceptor.ready().is_some(),
+        "callback was not queued before shutdown"
+    );
+    owner
+}
+
+#[track_caller]
+fn assert_shutdown_purged(
+    owner: &mut Owner<'_, script::Script>,
+    socket: &script::Script,
+    expected_count: u64,
+    expected_writes: &[Vec<u8>],
+) {
     owner.close(Close::Shutdown);
     owner.finish_close();
-    assert!(owner.acceptor.ready().is_none());
+    assert!(
+        owner.acceptor.ready().is_none(),
+        "callback survived shutdown purge"
+    );
     assert!(
         owner
             .machine
@@ -589,8 +608,67 @@ fn f97a_latched_signal_blocks_queued_ack_and_callback_until_purge() {
     );
     assert!(owner.closing_clean());
     assert!(owner.links.is_empty());
-    assert_eq!(owner.count, 2);
-    assert_eq!(socket.writes(), [script::request(1, 1)]);
+    assert_eq!(owner.count, expected_count);
+    assert_eq!(socket.writes(), expected_writes);
+}
+
+#[test]
+fn f97a_latched_signal_blocks_queued_ack_and_callback_until_purge() {
+    for signal in [false, true] {
+        let (time, draw, cell, socket) = (
+            script::Time::new(),
+            script::Draw::new(),
+            script::cell(),
+            script::Script::default(),
+        );
+        let stop = Arc::new(Flag::default());
+        let mut owner = queued_ack_and_callback(&time, &draw, &cell, &socket, stop.clone(), false);
+        if signal {
+            stop.fire();
+            assert_eq!(owner.stopped(), Some(OwnerStop::Signal));
+        }
+        owner.turn();
+        let expected = if signal {
+            vec![script::request(1, 1)]
+        } else {
+            vec![
+                script::request(1, 1),
+                script::feedback(10).1,
+                script::answer(1),
+            ]
+        };
+        assert_eq!(
+            socket.writes(),
+            expected,
+            "queued sends on post-signal/control turn: signal={signal}"
+        );
+        if signal {
+            owner.close(Close::ServiceLost);
+            assert_eq!(owner.stopped(), Some(OwnerStop::Signal));
+            owner.turn();
+        }
+        assert_shutdown_purged(&mut owner, &socket, 2, &expected);
+    }
+}
+
+#[test]
+fn f97h_stale_evidence_direct_shutdown_purges_queued_ack_and_callback() {
+    for signal in [false, true] {
+        let (time, draw, cell, socket) = (
+            script::Time::new(),
+            script::Draw::new(),
+            script::cell(),
+            script::Script::default(),
+        );
+        let stop = Arc::new(Flag::default());
+        let mut owner = queued_ack_and_callback(&time, &draw, &cell, &socket, stop.clone(), true);
+        if signal {
+            stop.fire();
+            owner.close(Close::ServiceLost);
+            assert_eq!(owner.stopped(), Some(OwnerStop::Signal));
+        }
+        assert_shutdown_purged(&mut owner, &socket, 3, &[script::request(1, 1)]);
+    }
 }
 
 #[test]

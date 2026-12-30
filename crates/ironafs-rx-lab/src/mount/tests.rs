@@ -58,6 +58,7 @@ struct Core {
     answered: bool,
     overreported: bool,
     before_answer: Box<dyn FnMut()>,
+    idle_wait: Option<Box<dyn FnMut(IdleProbe) -> LoopStep>>,
     hold_close: Option<Duration>,
 }
 
@@ -69,6 +70,7 @@ impl Core {
             answered: false,
             overreported: false,
             before_answer: Box::new(|| {}),
+            idle_wait: None,
             hold_close: None,
         }
     }
@@ -153,6 +155,9 @@ impl DirectCore for Core {
     }
 
     fn idle(&mut self, probe: IdleProbe) -> LoopStep {
+        if let Some(wait) = &mut self.idle_wait {
+            return wait(probe);
+        }
         if self.hold_close.is_some() && probe == IdleProbe::Empty {
             thread::sleep(2 * INTERVAL);
             LoopStep::Stop(StopCause::Signal)

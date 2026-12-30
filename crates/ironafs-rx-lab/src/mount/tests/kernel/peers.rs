@@ -211,6 +211,12 @@ impl Peers {
             .map(|socket| socket.local_addr().unwrap().to_string())
     }
 
+    #[track_caller]
+    pub(super) fn packet_count(&self) -> usize {
+        self.fence();
+        lock(&self.trace).packets.len()
+    }
+
     /// Answers the newest held call and lets later file calls proceed.
     pub(super) fn resume_file(&self) {
         let mut trace = lock(&self.trace);
@@ -306,6 +312,15 @@ impl Peers {
         panic!("expected request did not reach the silent peer, client output: {output:?}");
     }
 
+    pub(super) fn send_silent_idle_probe(&self) {
+        // callbacks.md §5.1.1 discards procedure 205 silently.
+        let bytes = packet(UNANSWERED_QUESTION, 1, 1, 5, &205_u32.to_be_bytes());
+        assert_eq!(
+            self.sockets[1].send_to(&bytes, CLIENT).unwrap(),
+            bytes.len()
+        );
+    }
+
     /// Sends the idle probes and returns the trace range witnessed before the read.
     pub(super) fn witness_idle_callback_answer(&self, mark: Option<BootDeadline>) -> Range<usize> {
         let file = &self.sockets[1];
@@ -329,15 +344,11 @@ impl Peers {
         }
 
         let start = lock(&self.trace).packets.len();
-        // callbacks.md §5.1.1 discards procedure 205 silently.
-        for (question, body) in [
-            (UNANSWERED_QUESTION, &205_u32.to_be_bytes()[..]),
-            (IDLE_QUESTION, &IDENTITY_QUESTION[..]),
-        ] {
-            let bytes = packet(question, 1, 1, 5, body);
-            before_mark();
-            assert_eq!(file.send_to(&bytes, CLIENT).unwrap(), bytes.len());
-        }
+        before_mark();
+        self.send_silent_idle_probe();
+        let bytes = packet(IDLE_QUESTION, 1, 1, 5, &IDENTITY_QUESTION);
+        before_mark();
+        assert_eq!(file.send_to(&bytes, CLIENT).unwrap(), bytes.len());
         assert!(
             poll_awake(WITNESS_WAIT, || {
                 before_mark();
@@ -396,16 +407,7 @@ impl Peers {
             );
         }
         thread::sleep(Duration::from_millis(100));
-        for socket in &self.sockets {
-            assert_eq!(
-                socket
-                    .send_to(QUIET_FENCE, socket.local_addr().unwrap())
-                    .unwrap(),
-                QUIET_FENCE.len()
-            );
-        }
-        assert!(poll_awake(WITNESS_WAIT, || lock(&self.trace).quiet_fences
-            == self.sockets.len()));
+        self.fence();
         let trace = lock(&self.trace);
         for socket in &self.sockets {
             let port = socket.local_addr().unwrap().port();
@@ -441,6 +443,21 @@ impl Peers {
             .map(|packet| packet.awake_received_by)
             .max()
             .unwrap()
+    }
+
+    #[track_caller]
+    fn fence(&self) {
+        let before = lock(&self.trace).quiet_fences;
+        for socket in &self.sockets {
+            assert_eq!(
+                socket
+                    .send_to(QUIET_FENCE, socket.local_addr().unwrap())
+                    .unwrap(),
+                QUIET_FENCE.len()
+            );
+        }
+        assert!(poll_awake(WITNESS_WAIT, || lock(&self.trace).quiet_fences
+            == before + self.sockets.len()));
     }
 }
 
