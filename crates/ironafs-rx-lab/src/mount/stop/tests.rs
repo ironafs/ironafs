@@ -16,10 +16,11 @@ use ironafs_time::{Waker, Watch, WatchFull};
 use super::*;
 
 #[test]
-fn stop_watch_charge_covers_the_shared_allocation() {
+fn stop_watch_charge_includes_counts_and_padding() {
     use ironafs_budget::Account;
 
     // Derive the header, payload and padding with C layout.
+    // A separate measurement observes the shared allocation itself.
     #[repr(C)]
     struct WatchLayout {
         _strong: AtomicUsize,
