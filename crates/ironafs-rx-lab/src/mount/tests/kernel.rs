@@ -130,6 +130,15 @@ impl Fixture {
         self.mount.parent().unwrap()
     }
 
+    fn spawn(
+        &self,
+        command: &mut Command,
+        capture_stdout: bool,
+        capture_stderr: bool,
+    ) -> CapturedChild {
+        CapturedChild::spawn_in(self.root(), command, capture_stdout, capture_stderr)
+    }
+
     fn parent(&self, action: &str) -> CapturedChild {
         let mut command = test_command("mount::tests::kernel::parent_case");
         command.env(ACTION, action).stdin(Stdio::null());
@@ -137,9 +146,9 @@ impl Fixture {
             command.stdout(Stdio::null()).stderr(Stdio::from(
                 OpenOptions::new().write(true).open("/dev/full").unwrap(),
             ));
-            CapturedChild::spawn_in(self.root(), &mut command, false, false)
+            self.spawn(&mut command, false, false)
         } else {
-            CapturedChild::spawn_in(self.root(), &mut command, true, true)
+            self.spawn(&mut command, true, true)
         }
     }
 
@@ -150,7 +159,7 @@ impl Fixture {
             .arg(&self.mount)
             .stdin(Stdio::null())
             .stdout(Stdio::null());
-        CapturedChild::spawn_stderr_in(self.root(), &mut command)
+        self.spawn(&mut command, false, true)
     }
 
     fn outside_unmount(&self) {
@@ -173,7 +182,7 @@ impl Fixture {
                 .arg("--")
                 .arg(&self.mount)
                 .env("LC_ALL", "C");
-            bounded_output(CapturedChild::spawn_stderr_in(self.root(), &mut command))
+            bounded_output(self.spawn(&mut command, false, true))
         };
         let mut output = unmount();
         if flags.is_empty() {
@@ -199,14 +208,9 @@ impl Fixture {
             .args(["--internal-only", "-t", "tmpfs", "tmpfs"])
             .arg(&self.mount);
         assert!(
-            bounded_output(CapturedChild::spawn_in(
-                self.root(),
-                &mut command,
-                false,
-                false
-            ))
-            .status
-            .success()
+            bounded_output(self.spawn(&mut command, false, false))
+                .status
+                .success()
         );
         assert!(is_mounted(&self.mount).unwrap());
     }
@@ -474,14 +478,9 @@ fn kill_serving_process(fixture: &Fixture) {
     let mut command = Command::new("/usr/bin/kill");
     command.args(["-KILL", &pid.to_string()]);
     assert!(
-        bounded_output(CapturedChild::spawn_in(
-            fixture.root(),
-            &mut command,
-            false,
-            false
-        ))
-        .status
-        .success()
+        bounded_output(fixture.spawn(&mut command, false, false))
+            .status
+            .success()
     );
 }
 
@@ -571,27 +570,17 @@ fn isolation_is_checked() {
     let mut make_shared = Command::new("/usr/bin/mount");
     make_shared.args(["--make-shared", "/"]);
     assert!(
-        bounded_output(CapturedChild::spawn_in(
-            fixture.root(),
-            &mut make_shared,
-            false,
-            false
-        ))
-        .status
-        .success()
+        bounded_output(fixture.spawn(&mut make_shared, false, false))
+            .status
+            .success()
     );
     let refused = run_parent(&fixture.mount, &fixture.outside, IDS, &program, &[]);
     let mut make_private = Command::new("/usr/bin/mount");
     make_private.args(["--make-private", "/"]);
     assert!(
-        bounded_output(CapturedChild::spawn_in(
-            fixture.root(),
-            &mut make_private,
-            false,
-            false
-        ))
-        .status
-        .success()
+        bounded_output(fixture.spawn(&mut make_private, false, false))
+            .status
+            .success()
     );
     assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     assert!(!is_mounted(&fixture.mount).unwrap());
@@ -635,7 +624,7 @@ fn mount_ends_before_accounts() {
             .arg(env::current_exe().unwrap())
             .args(["--exact", "mount::tests::kernel::session_case"])
             .env(ACTION, "session");
-        let mut session = CapturedChild::spawn_in(fixture.root(), &mut session_cmd, false, false);
+        let mut session = fixture.spawn(&mut session_cmd, false, false);
         fixture.wait_for("session-live");
         assert!(is_mounted(&fixture.mount).unwrap());
         assert!(session.child.try_wait().unwrap().is_none());

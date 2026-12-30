@@ -366,7 +366,7 @@ pub(super) fn launch(
         .args(arguments)
         .env("LC_ALL", "C")
         .stdin(Stdio::null());
-    CapturedChild::spawn_in(fixture.root(), &mut command, true, true)
+    fixture.spawn(&mut command, true, true)
 }
 
 pub(super) fn client(fixture: &Fixture, program: &str, arguments: &[&OsStr]) -> Output {
@@ -424,7 +424,7 @@ pub(super) fn names(fixture: &Fixture, path: &Path) -> Vec<String> {
         .arg(path)
         .env("LC_ALL", "C")
         .stdout(Stdio::from(File::create(&listed).unwrap()));
-    let out = request_output(CapturedChild::spawn_stderr_in(fixture.root(), &mut command));
+    let out = request_output(fixture.spawn(&mut command, false, true));
     assert_success(&out);
     fs::read_to_string(listed)
         .unwrap()
@@ -509,10 +509,7 @@ fn probes_log(fixture: &Fixture) -> File {
         command
             .args(["/usr/bin/uname", "-r"])
             .stdout(Stdio::from(File::create(&release).unwrap()));
-        assert_success(&request_output(CapturedChild::spawn_stderr_in(
-            fixture.root(),
-            &mut command,
-        )));
+        assert_success(&request_output(fixture.spawn(&mut command, false, true)));
         let release = fs::read_to_string(release).unwrap();
         eprintln!("kernel {}", release.trim());
         log.write_all(format!("kernel {}\n", release.trim()).as_bytes())
@@ -610,10 +607,7 @@ pub(super) fn trace_probes(fixture: &Fixture, action: &str, path: &Path) {
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::null());
-        assert_success(&request_output(CapturedChild::spawn_stderr_in(
-            fixture.root(),
-            &mut command,
-        )));
+        assert_success(&request_output(fixture.spawn(&mut command, false, true)));
         wait_for_releases(fixture, action);
         let fuse = trace(fixture, action, "fuse");
         let events = complete_lines(&fuse).get(before..).unwrap();
@@ -825,17 +819,12 @@ fn file_sizes_match_digests() {
             .arg("/usr/bin/cat")
             .arg(fixture.mount.join(name))
             .stdout(Stdio::from(File::create(&copied).unwrap()));
-        let out = request_output(CapturedChild::spawn_stderr_in(fixture.root(), &mut cat_cmd));
+        let out = request_output(fixture.spawn(&mut cat_cmd, false, true));
         assert_success(&out);
         assert_eq!(fs::metadata(&copied).unwrap().len(), length, "{name}");
         let mut sha_cmd = Command::new("/usr/bin/sha256sum");
         sha_cmd.arg(&copied);
-        let out = bounded_output(CapturedChild::spawn_in(
-            fixture.root(),
-            &mut sha_cmd,
-            true,
-            false,
-        ));
+        let out = bounded_output(fixture.spawn(&mut sha_cmd, true, false));
         assert_success(&out);
         assert_eq!(
             String::from_utf8_lossy(&out.stdout)
@@ -1272,7 +1261,7 @@ fn io_process(
     if let Some(stream) = stream {
         command.stdin(Stdio::from(OwnedFd::from(stream)));
     }
-    CapturedChild::spawn_in(fixture.root(), &mut command, true, true)
+    fixture.spawn(&mut command, true, true)
 }
 
 #[test]
@@ -1364,14 +1353,9 @@ fn busy_mount_detaches_lazily() {
         ])
         .arg(&fixture.mount);
     assert_eq!(
-        bounded_output(CapturedChild::spawn_in(
-            fixture.root(),
-            &mut ordinary,
-            false,
-            false
-        ))
-        .status
-        .code(),
+        bounded_output(fixture.spawn(&mut ordinary, false, false))
+            .status
+            .code(),
         Some(32)
     );
     assert!(is_mounted(&fixture.mount).unwrap());
@@ -1412,12 +1396,7 @@ fn silent_reads_and_interrupt_end_within_queue_bound() {
     );
     let mut interrupt = Command::new("/usr/bin/kill");
     interrupt.args(["-INT", &second.child.id().to_string()]);
-    assert_success(&bounded_output(CapturedChild::spawn_in(
-        fixture.root(),
-        &mut interrupt,
-        false,
-        false,
-    )));
+    assert_success(&bounded_output(fixture.spawn(&mut interrupt, false, false)));
     let first = within_queue_bound(first, &clock, started, Duration::from_secs(30));
     assert_eq!(first.status.code(), Some(110), "{first:?}");
     let second = within_queue_bound(second, &clock, started, Duration::from_secs(60));
@@ -1542,7 +1521,7 @@ fn f80_nested_kernel_commands_get_kinds_within_call_bounds() {
             .arg(program)
             .args(args)
             .env("LC_ALL", "C");
-        let child = CapturedChild::spawn_in(fixture.root(), &mut kind_cmd, true, true);
+        let child = fixture.spawn(&mut kind_cmd, true, true);
         fixture.wait_for(&ready);
         let rpc_start = complete_lines(&trace(&fixture, action, "rpc")).len();
         let fuse_start = complete_lines(&trace(&fixture, action, "fuse")).len();

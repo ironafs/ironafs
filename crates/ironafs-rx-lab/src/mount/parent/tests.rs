@@ -3216,3 +3216,134 @@ fn selective_sink_failure_on_missing_proof_line_preserves_exit_status_one() {
     );
     assert_eq!(status, ExitCode::FAILURE, "exit status must stay 1");
 }
+
+#[test]
+fn f98c_slow_launch_without_initial_awake_clock_recovers_within_limit() {
+    let clock = new_clock();
+    let times = lab_times(&clock);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::child_exits_after(
+        Rc::clone(&log),
+        Rc::clone(&elapsed),
+        Duration::from_millis(10),
+        ChildEnd::Success,
+    );
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ordinary = CommandSpec::hung(DetachKind::Ordinary, 3602);
+    ordinary.spawn_cost = Duration::from_millis(9_990);
+    ops.push_command(ordinary);
+    ops.push_command(CommandSpec::exits(DetachKind::Lazy, Duration::ZERO, true));
+    ops.on_sleep(|count, step, clock, _, _| {
+        clock.advance(step).unwrap();
+        if count == 1 {
+            // Awake reads fail before ordinary launch while boot reads stay available.
+            clock.set_failing(ClockKind::Awake, true);
+        } else if count == 2 {
+            // Awake recovers after the first ordinary detach sleep (10 ms).
+            clock.set_failing(ClockKind::Awake, false);
+        }
+    });
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::Failed);
+    assert_eq!(exit_status(&report), 1);
+    assert_eq!(report.detach.status, DetachStatus::Confirmed);
+    assert!(report.detach.timed_out);
+    assert!(!report.detach.timely);
+    assert_eq!(
+        sleeps_since_spawn(&log, DetachKind::Ordinary, true),
+        [Duration::from_millis(10)],
+        "9.99 s launch + 10 ms sleep must end ordinary attempt at 10 s after awake recovery"
+    );
+}
+
+#[test]
+fn f98b_failed_sample_after_last_permitted_sleep_latches_timeout() {
+    let base = new_clock();
+    let times = custom_times(&base, Duration::from_millis(10), Duration::from_secs(30));
+    // Sample 1: t=0; Sample 2: mark at t=10 ms;
+    // Sample 3: cutoff turn 1 (sleep 10 ms -> 10 ms charged);
+    // Sample 4: cutoff turn 2 (last permitted 10 ms sleep -> 20 ms charged = limit);
+    // Sample 5: cutoff turn 3 fails right after the budget is exhausted.
+    let clock = FailSampleClock::new(&base, 5);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ops = StubOps::new(&base, Rc::clone(&log), Rc::clone(&elapsed));
+    ops.push_command(CommandSpec::hung(DetachKind::ForcedLazy, 2009));
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        Duration::from_millis(20),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::CutOff);
+    assert_eq!(exit_status(&report), 1);
+    assert_eq!(ops.sleeps, 3);
+    assert!(
+        report.detach.timed_out,
+        "already-exhausted awake budget must latch timeout on failed sample"
+    );
+    assert!(!report.detach.timely);
+    let diag = diagnostics(&report.detach);
+    assert!(diag.contains("detach timed out"), "{diag}");
+    assert!(
+        diag.contains("clock sample failed during detach:"),
+        "{diag}"
+    );
+}
+
+#[test]
+fn f98c_single_failed_pending_poll_sample_retains_specific_clock_error_once() {
+    let base = new_clock();
+    let end = BootDeadline::after(base.boot().unwrap(), Duration::from_secs(30)).unwrap();
+    // Sample 1: read_awake before launch (succeeds);
+    // Sample 2: first pending-poll sample in observe_ordinary_clock (fails with Boot);
+    // Samples 3..=5: recovered samples during later poll, exit poll, and final proof.
+    let clock = FailSampleClock::new(&base, 2);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut ops = StubOps::new(&base, Rc::clone(&log), Rc::clone(&elapsed));
+    ops.push_command(CommandSpec::exits(
+        DetachKind::Ordinary,
+        Duration::from_millis(20),
+        true,
+    ));
+
+    let detach = run_ordinary_detach(
+        Path::new(TARGET),
+        MOUNT_ID,
+        end,
+        Duration::from_millis(100),
+        &clock,
+        &mut ops,
+    );
+
+    assert_eq!(clock.sample_calls(), 5);
+    assert_eq!(detach.status, DetachStatus::Confirmed);
+    assert!(!detach.timed_out);
+    assert!(!detach.proved_before_end);
+    assert!(!detach.timely);
+    assert_eq!(
+        detach.notes,
+        [format!(
+            "clock sample failed during detach: {}",
+            ClockError::new(ClockKind::Boot)
+        )]
+    );
+}

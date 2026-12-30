@@ -386,6 +386,8 @@ pub(super) struct ParentReport {
 /// lowering it. So a step is never counted twice, time seen before a clock
 /// failure is never lost, and time charged before a late recovery is kept.
 /// An oversleep hidden behind an awake clock that goes back is a recorded limit.
+/// If both awake and boot clocks fail across launch, nothing can measure that
+/// launch interval (a recorded limit).
 #[derive(Clone, Copy, Debug)]
 struct WaitBudget {
     limit: Duration,
@@ -620,6 +622,9 @@ fn sample_cutoff_bound(
     let now = match clock.sample() {
         Ok(now) => now,
         Err(error) => {
+            if budget.expired() {
+                outcome.timed_out = true;
+            }
             outcome
                 .notes
                 .push(format!("clock sample failed during detach: {error}"));
@@ -846,7 +851,15 @@ pub(super) fn run_ordinary_detach(
 
         let start = read_awake(ctx.clock, &mut outcome, &mut clock_error_noted);
         let mut budget = WaitBudget::new(ctx.wait, start);
-        let mut command = match ctx.ops.spawn_detach(kind, ctx.target) {
+        let boot_before_launch = start.is_none().then(|| ctx.clock.boot().ok()).flatten();
+        let spawned = ctx.ops.spawn_detach(kind, ctx.target);
+        if let Some(before) = boot_before_launch
+            && let Ok(after) = ctx.clock.boot()
+            && let Some(elapsed) = after.checked_duration_since(before)
+        {
+            budget.record_sleep(elapsed);
+        }
+        let mut command = match spawned {
             Ok(command) => command,
             Err(error) => {
                 outcome

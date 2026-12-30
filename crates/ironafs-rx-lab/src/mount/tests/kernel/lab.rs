@@ -47,12 +47,7 @@ fn lab_notice_follows_validation() {
         (IDS, "mountpoint is already mounted"),
     ] {
         let output = output_for(
-            CapturedChild::spawn_in(
-                fixture.root(),
-                &mut lab_command(&fixture, &peers, ids, None),
-                true,
-                true,
-            ),
+            fixture.spawn(&mut lab_command(&fixture, &peers, ids, None), true, true),
             WITNESS_WAIT,
         );
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -67,7 +62,7 @@ fn lab_notice_follows_validation() {
     let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
     let mut command = lab_command(&fixture, &peers, IDS, None);
     command.stderr(Stdio::from(full));
-    let parent = CapturedChild::spawn_in(fixture.root(), &mut command, true, false);
+    let parent = fixture.spawn(&mut command, true, false);
     assert_eq!(output_for(parent, WITNESS_WAIT).status.code(), Some(1));
     assert!(!is_mounted(&fixture.mount).unwrap());
 }
@@ -85,7 +80,7 @@ pub(super) fn start_socket(fixture: &Fixture, peers: &Peers, action: &str) -> Ca
     fs::write(fixture.signals.join("peers"), peers.endpoints().join("\n")).unwrap();
     let mut command = test_command(SHORT_PARENT);
     command.env(ACTION, action).stdin(Stdio::null());
-    let mut parent = CapturedChild::spawn_in(fixture.root(), &mut command, true, true);
+    let mut parent = fixture.spawn(&mut command, true, true);
     fixture.wait_until_mounted();
     let output = request_output(fixture.stat());
     assert!(
@@ -146,12 +141,7 @@ fn short_parent() {
 fn mount_lab_answers_a_fileserver_call_while_idle() {
     let fixture = Fixture::new();
     let peers = Peers::start();
-    let parent = CapturedChild::spawn_in(
-        fixture.root(),
-        &mut lab_command(&fixture, &peers, IDS, None),
-        true,
-        true,
-    );
+    let parent = fixture.spawn(&mut lab_command(&fixture, &peers, IDS, None), true, true);
     fixture.wait_until_mounted();
     let actual = names(&fixture, &fixture.mount);
     assert_eq!(
@@ -327,8 +317,7 @@ pub(super) fn prove_socket_parent_loss(label: &str, test: &str, action: &str) {
 fn mount_lab_crosses_to_the_second_model_over_loopback() {
     let fixture = Fixture::new();
     let peers = Peers::start_crossing();
-    let parent = CapturedChild::spawn_in(
-        fixture.root(),
+    let parent = fixture.spawn(
         &mut lab_command(&fixture, &peers, IDS, Some(SECOND_VOLUME)),
         true,
         true,
