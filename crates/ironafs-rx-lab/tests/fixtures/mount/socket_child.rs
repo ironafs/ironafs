@@ -66,12 +66,9 @@ mod linux {
         let startup = start_timed_child(ids, mode, times);
         if std::env::var_os("IRONAFS_WATCHER_LIMIT").is_some() {
             record_watchers(Path::new(signals))?;
-            return match startup {
-                Ok(_) => Err(io::Error::other("watcher control: both started")),
-                Err(error) => Err(io::Error::other(format!(
-                    "watcher startup refused: {error}"
-                ))),
-            };
+            if startup.is_ok() {
+                return Err(io::Error::other("watcher control: both started"));
+            }
         }
         let (device, limit) = startup?;
         let signals = Path::new(signals);

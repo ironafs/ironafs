@@ -554,43 +554,55 @@ fn f96a_missing_boot_awake_or_wall_faults_both_roles_in_place() {
 #[test]
 fn f97a_latched_signal_blocks_queued_ack_and_callback_until_purge() {
     use super::listing::prepared::script;
-    let (time, draw, cell, socket) = (
-        script::Time::new(),
-        script::Draw::new(),
-        script::cell(),
-        script::Script::default(),
-    );
-    let stop = Arc::new(Flag::default());
-    let mut owner = script::owner(&time, &draw, &cell, socket.clone())
-        .with_idle_service(stop.clone())
-        .unwrap();
-    let fs = script::open(&mut owner, Server::File);
-    owner
-        .begin(script::call(fs, time.deadline(), None))
-        .unwrap();
-    owner.turn();
-    for bytes in [script::feedback(10).0, script::callback(1)] {
-        socket.read(bytes);
-        assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
-    }
-    assert!(owner.acceptor.ready().is_some());
-    stop.fire();
-    owner.close(Close::ServiceLost);
-    assert_eq!(owner.stopped(), Some(OwnerStop::Signal));
-    owner.turn();
-    owner.close(Close::Shutdown);
-    owner.finish_close();
-    assert!(owner.acceptor.ready().is_none());
-    assert!(
+    for signal in [false, true] {
+        let (time, draw, cell, socket) = (
+            script::Time::new(),
+            script::Draw::new(),
+            script::cell(),
+            script::Script::default(),
+        );
+        let stop = Arc::new(Flag::default());
+        let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+            .with_idle_service(stop.clone())
+            .unwrap();
+        let fs = script::open(&mut owner, Server::File);
         owner
-            .machine
-            .next_send(&mut [0; ironafs_rx::packet::PACKET_MAX], &mut |_| ())
-            .is_none()
-    );
-    assert!(owner.closing_clean());
-    assert!(owner.links.is_empty());
-    assert_eq!(owner.count, 2);
-    assert_eq!(socket.writes(), [script::request(1, 1)]);
+            .begin(script::call(fs, time.deadline(), None))
+            .unwrap();
+        owner.turn();
+        assert_eq!(owner.receive(None), Ok(Io::WouldBlock));
+        time.advance(Duration::from_millis(1_100));
+        for bytes in [script::feedback(10).0, script::callback(1)] {
+            socket.read(bytes);
+            assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+        }
+        assert!(!owner.idle.as_ref().unwrap().fresh(time.sample().unwrap()));
+        assert!(
+            owner.acceptor.ready().is_some(),
+            "callback was not queued before shutdown"
+        );
+        if signal {
+            stop.fire();
+            owner.close(Close::ServiceLost);
+            assert_eq!(owner.stopped(), Some(OwnerStop::Signal));
+        }
+        owner.close(Close::Shutdown);
+        owner.finish_close();
+        assert!(
+            owner.acceptor.ready().is_none(),
+            "callback survived shutdown purge"
+        );
+        assert!(
+            owner
+                .machine
+                .next_send(&mut [0; ironafs_rx::packet::PACKET_MAX], &mut |_| ())
+                .is_none()
+        );
+        assert!(owner.closing_clean());
+        assert!(owner.links.is_empty());
+        assert_eq!(owner.count, 3);
+        assert_eq!(socket.writes(), [script::request(1, 1)]);
+    }
 }
 
 #[test]

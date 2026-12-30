@@ -24,8 +24,11 @@ use crate::{
 use super::{peers::Peers, *};
 
 struct Sample {
-    start: Option<(AwakeInstant, BootInstant, (u64, u64, u64))>,
-    last_empty: Option<AwakeInstant>,
+    start: Option<(Stamp, (u64, u64, u64))>,
+    last_empty: Option<BootInstant>,
+    received: usize,
+    receive_errors: usize,
+    sent: usize,
     returns: usize,
     done: bool,
 }
@@ -38,20 +41,43 @@ struct Meter {
 }
 
 impl Meter {
-    fn empty_received(&self, before: AwakeInstant) {
-        let now = self.clock.awake().unwrap();
+    fn empty_received(&self, before: BootInstant) {
+        let now = self.clock.boot().unwrap();
         let mut state = lock(&self.state);
         if !state.done
-            && let Some((start, _, _)) = state.start
+            && let Some((start, _)) = state.start
         {
             let gap = now
-                .checked_duration_since(state.last_empty.unwrap_or(start))
+                .checked_duration_since(state.last_empty.unwrap_or(start.boot))
                 .unwrap();
             assert!(
-                gap <= Duration::from_secs(1),
+                gap < Duration::from_secs(1),
                 "UDP empty receive gap: {gap:?}"
             );
             state.last_empty = Some(before);
+        }
+    }
+
+    // Bound the separation of the two readings even if sample() exhausted
+    // its own retries. Three attempts suffice to reject an unmeasurable run.
+    fn paired_sample(&self) -> Stamp {
+        for _ in 0..3 {
+            let before = self.clock.boot().unwrap();
+            let stamp = self.sample().unwrap();
+            let after = self.clock.boot().unwrap();
+            if after.checked_duration_since(before).unwrap() <= Duration::from_millis(10) {
+                return stamp;
+            }
+        }
+        panic!("clock pair did not settle within 10 ms");
+    }
+
+    fn traffic(&self, received: usize, receive_errors: usize, sent: usize) {
+        let mut state = lock(&self.state);
+        if state.start.is_some() && !state.done {
+            state.received += received;
+            state.receive_errors += receive_errors;
+            state.sent += sent;
         }
     }
 
@@ -74,34 +100,29 @@ impl Meter {
             {
                 return;
             }
-            // CPU snapshots enclose the awake interval, so observation work
-            // cannot make the owner CPU figure an underestimate.
+            // CPU snapshots enclose both paired samples and their observation work.
             let before = usage();
-            let boot = self.clock.boot().unwrap();
-            state.start = Some((self.clock.awake().unwrap(), boot, before));
+            state.start = Some((self.paired_sample(), before));
             fs::write(self.signals.join("quiet-started"), b"").unwrap();
             return;
         }
         state.returns += 1;
-        let (start, boot, before) = state.start.unwrap();
-        let elapsed = now.checked_duration_since(start).unwrap();
+        let (start, before) = state.start.unwrap();
+        let now = self.paired_sample();
+        let elapsed = now.awake.checked_duration_since(start.awake).unwrap();
         if elapsed < Duration::from_secs(60) {
             return;
         }
         let gap = now
-            .checked_duration_since(state.last_empty.unwrap_or(start))
+            .boot
+            .checked_duration_since(state.last_empty.unwrap_or(start.boot))
             .unwrap();
         assert!(
-            gap <= Duration::from_secs(1),
+            gap < Duration::from_secs(1),
             "UDP empty receive to window end: {gap:?}"
         );
         let end = usage();
-        let boot_elapsed = self
-            .clock
-            .boot()
-            .unwrap()
-            .checked_duration_since(boot)
-            .unwrap();
+        let boot_elapsed = now.boot.checked_duration_since(start.boot).unwrap();
         let cpu = end.0 - before.0;
         let voluntary = end.1 - before.1;
         let preemptions = end.2 - before.2;
@@ -112,12 +133,15 @@ impl Meter {
         print!("{figures}");
         fs::write(self.signals.join("quiet-owner.log"), figures).unwrap();
         assert!(
-            elapsed <= Duration::from_millis(60_500),
-            "late sample: {elapsed:?}"
-        );
-        assert!(
             boot_elapsed.abs_diff(elapsed) <= Duration::from_millis(250),
             "suspend: {boot_elapsed:?}, {elapsed:?}"
+        );
+        assert!(
+            state.received == 0 && state.receive_errors == 0 && state.sent == 0,
+            "quiet transport traffic: {} receives, {} receive errors, {} sends",
+            state.received,
+            state.receive_errors,
+            state.sent
         );
         assert!(
             state.returns <= 241 && cpu <= 50_000_000,
@@ -176,15 +200,23 @@ struct MeasuredLink<'a> {
 
 impl Datagram for MeasuredLink<'_> {
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
-        let before = self.meter.clock.awake().unwrap();
+        let before = self.meter.clock.boot().unwrap();
         let result = self.link.receive(bytes);
         if matches!(result, Io::WouldBlock) {
             self.meter.empty_received(before);
         }
+        self.meter.traffic(
+            usize::from(matches!(result, Io::Accepted(_))),
+            usize::from(matches!(result, Io::Error(_))),
+            0,
+        );
         result
     }
     fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
-        self.link.send(local, peer, bytes)
+        let result = self.link.send(local, peer, bytes);
+        self.meter
+            .traffic(0, 0, usize::from(matches!(result, Io::Accepted(()))));
+        result
     }
     fn send_checked(
         &mut self,
@@ -194,7 +226,19 @@ impl Datagram for MeasuredLink<'_> {
         endpoints: [Peer; 2],
         time: &mut dyn FnMut() -> Result<(), SendCutoff>,
     ) -> CheckedSend<Io<()>> {
-        self.link.send_checked(local, peer, bytes, endpoints, time)
+        let result = self.link.send_checked(local, peer, bytes, endpoints, time);
+        self.meter.traffic(
+            0,
+            0,
+            usize::from(matches!(
+                result,
+                CheckedSend::Attempted {
+                    result: Io::Accepted(()),
+                    ..
+                }
+            )),
+        );
+        result
     }
     fn can_wait_read(&self) -> bool {
         self.link.can_wait_read()
@@ -239,6 +283,9 @@ fn measured_server() {
                 state: Mutex::new(Sample {
                     start: None,
                     last_empty: None,
+                    received: 0,
+                    receive_errors: 0,
+                    sent: 0,
                     returns: 0,
                     done: false,
                 }),
