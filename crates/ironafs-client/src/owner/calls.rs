@@ -257,7 +257,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return;
         }
         // The machine takes its own bounded copy at Start.
-        let now = self.sample_clock().ok();
+        let now = self.sample_clock_for_bracket().ok();
         if now.is_some() && self.stop_work() {
             active.outcome = Some(Outcome::Failed(Failure::Fenced, false));
             self.active = Some(active);
@@ -488,7 +488,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 .active
                 .as_ref()
                 .is_some_and(|call| call.outcome.is_some())
-            || self.acceptor.ready().is_some()
+            || self.acceptor.ready().is_some() && self.ready_at(arrival)
             || saved_boot.is_some_and(|at| at <= arrival.boot)
             || saved_awake.is_some_and(|at| at <= arrival.awake)
         {
@@ -564,11 +564,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             ClockKind::Awake
         };
         let before = self.count;
-        let deadline = self.deadline_from_arrival(kind, arrival, delay);
-        if let Some(cause) = self.deadline_stop() {
-            return Err(cause);
-        }
-        let Ok(deadline) = deadline else {
+        let Some(deadline) = self.deadline_from_arrival(kind, arrival, delay)? else {
             self.fault();
             return Err(NotSentCause::ClockFailed);
         };

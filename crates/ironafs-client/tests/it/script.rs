@@ -476,6 +476,17 @@ pub(crate) fn owner<'a>(
     owner_with_budget(clock, draw, cell, script, 65_536)
 }
 
+pub(crate) fn idle_owner<'a>(
+    clock: &'a Time,
+    draw: &'a Draw,
+    cell: &'a CellName,
+    script: Script,
+) -> Owner<'a, Script> {
+    owner(clock, draw, cell, script)
+        .with_idle_service(std::sync::Arc::new(ironafs_test_support::Flag::default()))
+        .unwrap()
+}
+
 pub(crate) fn owner_with_budget<'a>(
     clock: &'a Time,
     draw: &'a Draw,

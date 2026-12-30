@@ -409,3 +409,33 @@ fn live_clock_wait_faults_on_awake_regression_during_construction() {
     );
     assert_eq!(owner.stopped(), Some(crate::OwnerStop::ClockFailed));
 }
+
+#[test]
+fn rejected_wait_construction_outranks_the_signal() {
+    let site = Site::new();
+    site.advance(Duration::from_secs(10));
+    let stop = std::sync::Arc::new(Flag::default());
+    let mut owner = site.owner().with_idle_service(stop.clone()).unwrap();
+    let fs = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(fs, Server::File, Duration::from_secs(4)))
+        .unwrap();
+    owner.turn();
+    let arrival = site.clock.sample().unwrap();
+    site.clock
+        .regress(ironafs_time::ClockKind::Awake, Duration::from_secs(1))
+        .unwrap();
+    stop.fire();
+
+    assert_eq!(
+        owner.clock_wait(&Flag::default(), arrival, owner.due()),
+        Err(NotSentCause::ClockFailed)
+    );
+    let cause = owner.stopped().unwrap();
+    assert_eq!(cause, crate::OwnerStop::ClockFailed);
+    assert!(
+        cause.terminal(),
+        "terminal stop discards even an owed device reply"
+    );
+    assert!(owner.mount_refused());
+}

@@ -318,6 +318,29 @@ impl<'a, B: Copy> Acceptor<'a, B> {
             .min_by_key(|live| live.id)
     }
 
+    fn new_doubt(&self, now: Stamp) -> bool {
+        match self.clock {
+            ClockState::Good(last) | ClockState::Waiting(last, _) => {
+                now.doubt.boot != last.doubt.boot || now.boot < last.boot || now.awake < last.awake
+            }
+            ClockState::Failed => true,
+            ClockState::Initial => false,
+        }
+    }
+
+    /// Applies the time step immediately if it starts or restarts clock recovery.
+    ///
+    /// # Errors
+    ///
+    /// A prepared send must be resolved first.
+    pub fn tick_doubt(&mut self, now: Stamp) -> Result<(), DrainRequired> {
+        self.unprepared()?;
+        if self.new_doubt(now) {
+            self.tick(Some(now))?;
+        }
+        Ok(())
+    }
+
     /// Applies a time step. A missing sample ends live calls and starts the wait.
     ///
     /// # Errors
@@ -331,15 +354,11 @@ impl<'a, B: Copy> Acceptor<'a, B> {
             return Ok(());
         };
         self.clock = match self.clock {
-            ClockState::Good(last) | ClockState::Waiting(last, _)
-                if now.doubt.boot != last.doubt.boot
-                    || now.boot < last.boot
-                    || now.awake < last.awake =>
-            {
+            ClockState::Failed => ClockState::Waiting(now, now.boot),
+            _ if self.new_doubt(now) => {
                 self.purge_live();
                 ClockState::Waiting(now, now.boot)
             }
-            ClockState::Failed => ClockState::Waiting(now, now.boot),
             ClockState::Waiting(_, since)
                 if now
                     .boot

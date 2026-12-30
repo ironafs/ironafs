@@ -39,6 +39,13 @@ impl Callbacks<'_> {
         }
     }
 
+    pub(super) fn tick_doubt(&mut self, now: Stamp) -> Result<(), DrainRequired> {
+        match self {
+            Self::Sponsored(rx, _) => rx.tick_doubt(now),
+            Self::Idle(rx) => rx.tick_doubt(now),
+        }
+    }
+
     pub(super) fn purge(&mut self, local: Option<Local>) -> Result<(), DrainRequired> {
         match self {
             Self::Sponsored(rx, _) => rx.purge(local),

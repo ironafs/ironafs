@@ -9,7 +9,7 @@ use ironafs_client::{IdleStep, IdleWaitFailure, MountEvents, OwnerStop, WaitMoun
 use ironafs_test_support::Flag;
 use ironafs_time::Clock;
 
-use super::script::{Draw, PanicCutoff, Script, Time, cell, owner};
+use super::script::{Draw, PanicCutoff, Script, Time, cell, idle_owner, owner};
 
 const MS: Duration = Duration::from_millis(1);
 const READY: MountEvents = MountEvents {
@@ -34,9 +34,7 @@ fn ready(device: MountEvents, udp: MountEvents, stop_byte: bool) -> WaitMount {
 #[test]
 fn f94_unsupported_refuses_before_device_receive() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut mount = owner(&time, &draw, &cell, script)
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script);
     assert_eq!(
         mount.idle_step(false),
         IdleStep::Failed(IdleWaitFailure::Unsupported)
@@ -53,9 +51,7 @@ fn f94_quiet_minute_requests_at_most_250_ms_and_checks_udp() {
         Script::default(),
     );
     script.enable_mount_wait();
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     for _ in 0..240 {
         let clock = time.clone();
         script.during_next_mount_wait(move |ms| clock.advance(MS * u32::try_from(ms).unwrap()));
@@ -78,9 +74,7 @@ fn f94_device_wake_preserves_the_scheduled_receive() {
     script.push_mount_wait(Ok(ready(READY, QUIET, false)));
     let clock = time.clone();
     script.during_next_mount_wait(move |_| clock.advance(120 * MS));
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     assert_eq!(mount.idle_step(false), IdleStep::ReadDevice);
     assert_eq!(script.reads(), 1);
     assert_eq!(mount.idle_step(false), IdleStep::TurnAgain);
@@ -95,9 +89,7 @@ fn f94_device_wake_preserves_the_scheduled_receive() {
 fn f96a_fresh_before_wait_sees_new_doubt() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
     script.enable_mount_wait();
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     assert_eq!(mount.idle_step(false), IdleStep::TurnAgain);
     let mut changed = time.sample().unwrap();
     changed.doubt.awake += 1;
@@ -118,9 +110,7 @@ fn f96a_fault_on_return_outranks_ready_work_and_stop() {
     let clock = time.clone();
     script.push_mount_wait(Ok(ready(READY, READY, true)));
     script.during_next_mount_wait(move |_| clock.samples([None]));
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     assert_eq!(
         mount.idle_step(false),
         IdleStep::Stopped(OwnerStop::ClockFailed)
@@ -194,9 +184,7 @@ fn f97f_device_error_and_hangup_are_hints_and_invalidity_fails() {
     ] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
         script.push_mount_wait(Ok(ready(device, QUIET, false)));
-        let mut mount = owner(&time, &draw, &cell, script)
-            .with_idle_service(Arc::new(Flag::default()))
-            .unwrap();
+        let mut mount = idle_owner(&time, &draw, &cell, script);
         assert_eq!(mount.idle_step(false), expected);
     }
 }
@@ -215,9 +203,7 @@ fn f97f_udp_error_without_readability_takes_one_receive() {
         },
         false,
     )));
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     assert_eq!(mount.idle_step(false), IdleStep::TurnAgain);
     assert_eq!(script.reads(), 2);
     assert_eq!(script.unread(), 1);
@@ -233,9 +219,7 @@ fn f94_bad_datagram_readiness_and_repeated_interruptions_pause() {
     script.push_mount_wait(Ok(ready(QUIET, READY, false)));
     script.push_mount_wait(Ok(WaitMount::Interrupted));
     script.push_mount_wait(Err(ErrorKind::Interrupted));
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     for elapsed in [1_000_000, 2_000_000, 3_000_000] {
         assert_eq!(mount.idle_step(false), IdleStep::TurnAgain);
         assert_eq!(time.sample().unwrap().awake.as_nanos(), elapsed);
@@ -249,9 +233,7 @@ fn f96b_pause_clock_failure_ends_without_another_descriptor_wait() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
     script.push_mount_wait(Ok(WaitMount::Interrupted));
     time.fail_next_wait();
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     assert_eq!(
         mount.idle_step(false),
         IdleStep::Stopped(OwnerStop::ClockFailed)
@@ -274,9 +256,7 @@ fn f94_boot_schedule_uses_boot_time_across_suspend() {
     script.push_mount_wait(Ok(ready(READY, QUIET, false)));
     let clock = time.clone();
     script.during_next_mount_wait(move |_| clock.suspend(120 * MS));
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     assert_eq!(mount.idle_step(false), IdleStep::ReadDevice);
     assert_eq!(mount.idle_step(false), IdleStep::TurnAgain);
     assert_eq!(script.mount_wait_timeouts(), [250, 130]);
@@ -309,9 +289,7 @@ fn f96a_resume_and_late_return_service_overdue_boot_work() {
                 clock.advance(elapsed * MS);
             }
         });
-        let mut mount = owner(&time, &draw, &cell, script.clone())
-            .with_idle_service(Arc::new(Flag::default()))
-            .unwrap();
+        let mut mount = idle_owner(&time, &draw, &cell, script.clone());
         assert_eq!(mount.idle_step(false), IdleStep::ReadDevice);
         assert_eq!(script.reads(), 2);
         assert_eq!(mount.suspect_count(), count);
@@ -331,9 +309,7 @@ fn f96a_suspend_on_interruption_reenters_the_turn_before_pausing() {
     let clock = time.clone();
     script.push_mount_wait(Ok(WaitMount::Interrupted));
     script.during_next_mount_wait(move |_| clock.suspend(Duration::from_secs(2)));
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     assert_eq!(mount.idle_step(false), IdleStep::TurnAgain);
     assert_eq!(time.last_wait_kind(), None);
     assert_eq!(mount.suspect_count(), 2);
@@ -354,9 +330,7 @@ fn f96a_each_clock_fault_stops_at_startup_and_before_the_descriptor_wait() {
             Err(ironafs_rx::NotSentCause::ClockFailed)
         ));
         time.set_failing(kind, false);
-        let mut mount = owner(&time, &draw, &cell, script.clone())
-            .with_idle_service(Arc::new(Flag::default()))
-            .unwrap();
+        let mut mount = idle_owner(&time, &draw, &cell, script.clone());
         time.set_failing(kind, true);
         assert_eq!(
             mount.idle_step(false),
@@ -371,9 +345,7 @@ fn f96a_each_clock_fault_stops_at_startup_and_before_the_descriptor_wait() {
     let mut at_limit = time.sample().unwrap();
     at_limit.boot = ironafs_time::BootInstant::from_nanos(u64::MAX);
     time.scripted((0..3).map(|_| super::script::Sample::Exact(at_limit)));
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     assert_eq!(
         mount.idle_step(false),
         IdleStep::Stopped(OwnerStop::ClockFailed)
@@ -532,9 +504,7 @@ fn f97f_wait_failure_is_named_and_never_retried() {
     ] {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
         script.push_mount_wait(wake);
-        let mut mount = owner(&time, &draw, &cell, script.clone())
-            .with_idle_service(Arc::new(Flag::default()))
-            .unwrap();
+        let mut mount = idle_owner(&time, &draw, &cell, script.clone());
         assert_eq!(mount.idle_step(false), IdleStep::Failed(failure));
         assert_eq!(
             mount.idle_step(false),
@@ -550,9 +520,7 @@ fn f93_withdrawn_device_hint_paces_before_polling_again() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
     script.push_mount_wait(Ok(ready(READY, QUIET, false)));
     script.push_mount_wait(Ok(ready(READY, QUIET, false)));
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     assert_eq!(mount.idle_step(false), IdleStep::ReadDevice);
     assert_eq!(mount.idle_step(true), IdleStep::TurnAgain);
     assert_eq!(script.mount_wait_timeouts(), [250]);
@@ -566,9 +534,7 @@ fn f94_owner_turn_precedes_device_check_and_udp_only_serves_callbacks() {
     use ironafs_client::Server;
 
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut mount, Server::File);
     mount.turn();
     ticket(&mut mount, &script, fs, 1, time.deadline(), None);
@@ -610,9 +576,7 @@ fn f96b_pause_doubt_rise_alone_is_terminal_even_with_a_good_return_sample() {
         assert!(clock.sample().is_err());
         clock.set_failing(ClockKind::Awake, false);
     });
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     assert_eq!(
         mount.idle_step(false),
         IdleStep::Stopped(OwnerStop::ClockFailed)
@@ -632,9 +596,7 @@ fn f94_pre_wait_callback_progress_cannot_spare_post_wait_pause() {
 
     let elapsed = [WaitMount::Interrupted, ready(QUIET, READY, false)].map(|wake| {
         let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-        let mut mount = owner(&time, &draw, &cell, script.clone())
-            .with_idle_service(Arc::new(Flag::default()))
-            .unwrap();
+        let mut mount = idle_owner(&time, &draw, &cell, script.clone());
         let fs = open(&mut mount, Server::File);
         mount.turn();
         ticket(&mut mount, &script, fs, 1, time.deadline(), None);
@@ -667,9 +629,7 @@ fn f97f_udp_error_gets_one_receive_when_a_timer_matures_before_it() {
             cell(),
             Script::default(),
         );
-        let mut mount = owner(&time, &draw, &cell, script.clone())
-            .with_idle_service(Arc::new(Flag::default()))
-            .unwrap();
+        let mut mount = idle_owner(&time, &draw, &cell, script.clone());
         let fs = open(&mut mount, Server::File);
         mount.turn();
         ticket(&mut mount, &script, fs, 1, time.deadline(), None);
@@ -721,9 +681,7 @@ fn f97f_udp_error_can_receive_a_callback_and_answer_before_the_device_hint() {
     use ironafs_client::Server;
 
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut mount, Server::File);
     mount.turn();
     ticket(&mut mount, &script, fs, 1, time.deadline(), None);
@@ -754,9 +712,7 @@ fn f97f_udp_error_retry_bound_withholds_a_ready_device() {
         cell(),
         Script::default(),
     );
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     script.push_mount_wait(Ok(ready(
         READY,
         MountEvents {
@@ -858,9 +814,7 @@ fn f97f_latched_terminal_stop_outranks_an_active_call() {
     use ironafs_client::Server;
 
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut mount, Server::File);
     mount.begin(call(fs, time.deadline(), None)).unwrap();
     mount.request_stop(OwnerStop::Rebind);
@@ -878,9 +832,7 @@ fn f94_interruption_after_short_suspend_skips_the_pause_when_receive_is_due() {
         cell(),
         Script::default(),
     );
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     script.push_mount_wait(Ok(WaitMount::Interrupted));
     let clock = time.clone();
     script.during_next_mount_wait(move |_| {
@@ -909,9 +861,7 @@ fn f94_interruption_skips_the_pause_when_only_the_reply_timer_is_due() {
         cell(),
         Script::default(),
     );
-    let mut mount = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut mount = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut mount, Server::File);
     mount.turn();
     ticket(&mut mount, &script, fs, 1, time.deadline(), None);
@@ -945,9 +895,7 @@ fn boot_doubt_at_wait_return_recovers_before_a_late_next_turn() {
             cell(),
             Script::default(),
         );
-        let mut mount = owner(&time, &draw, &cell, script.clone())
-            .with_idle_service(Arc::new(Flag::default()))
-            .unwrap();
+        let mut mount = idle_owner(&time, &draw, &cell, script.clone());
         let fs = open(&mut mount, Server::File);
         mount.turn();
         ticket(&mut mount, &script, fs, 1, time.deadline(), None);

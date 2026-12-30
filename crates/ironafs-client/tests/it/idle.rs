@@ -10,16 +10,14 @@ use ironafs_rx::{NotSentCause, RpcError};
 use ironafs_test_support::Flag;
 
 use super::script::{
-    Draw, LOCAL, Script, Time, answer, call, callback, cell, completion, feedback, open, owner,
-    peer, reply, request, ticket,
+    Draw, LOCAL, Script, Time, answer, call, callback, cell, completion, feedback, idle_owner,
+    open, owner, peer, reply, request, ticket,
 };
 
 #[test]
 fn read_gate_waits_for_empty_across_full_batches_and_counts_errors() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.begin(call(fs, time.deadline(), None)).unwrap();
     for index in 0..512 {
@@ -58,9 +56,7 @@ fn clock_gap_dates_empty_before_receive_and_rechecks_each_first_guard() {
                 cell(),
                 Script::default(),
             );
-            let mut owner = owner(&time, &draw, &cell, script.clone())
-                .with_idle_service(Arc::new(Flag::default()))
-                .unwrap();
+            let mut owner = idle_owner(&time, &draw, &cell, script.clone());
             let fs = open(&mut owner, Server::File);
             owner.begin(call(fs, time.deadline(), None)).unwrap();
             if blocked {
@@ -97,9 +93,7 @@ fn clock_gap_dates_empty_before_receive_and_rechecks_each_first_guard() {
 #[test]
 fn boot_doubt_clears_evidence_and_restarts_the_reference() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     time.advance(Duration::from_millis(800));
     owner.turn();
@@ -121,9 +115,7 @@ fn boot_doubt_clears_evidence_and_restarts_the_reference() {
 #[test]
 fn change_and_time_count_each_event_once_even_between_periods() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     time.suspend(Duration::from_secs(3));
     open(&mut owner, Server::File);
     assert_eq!(owner.suspect_count(), 2);
@@ -141,9 +133,7 @@ fn change_and_time_count_each_event_once_even_between_periods() {
 #[test]
 fn a33_idle_answers_after_completion_and_retires_the_watermark_with_the_link() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.turn();
     ticket(&mut owner, &script, fs, 1, time.deadline(), None);
@@ -183,9 +173,7 @@ fn a33_full_socket_spends_one_reply_and_samples_before_return() {
             cell(),
             Script::default(),
         );
-        let mut owner = owner(&time, &draw, &cell, script.clone())
-            .with_idle_service(Arc::new(Flag::default()))
-            .unwrap();
+        let mut owner = idle_owner(&time, &draw, &cell, script.clone());
         let fs = open(&mut owner, Server::File);
         owner.turn();
         ticket(&mut owner, &script, fs, 1, time.deadline(), None);
@@ -243,9 +231,7 @@ fn f92_final_drain_checks_loss_time_and_flood_before_grant() {
             cell(),
             Script::default(),
         );
-        let mut owner = owner(&time, &draw, &cell, script.clone())
-            .with_idle_service(Arc::new(Flag::default()))
-            .unwrap();
+        let mut owner = idle_owner(&time, &draw, &cell, script.clone());
         let fs = open(&mut owner, Server::File);
         owner.turn();
         let deadline = time.deadline();
@@ -311,9 +297,7 @@ fn in_flight_first_ticket_survives_post_sample_and_two_resets() {
         cell(),
         Script::default(),
     );
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.turn();
     owner.begin(call(fs, time.deadline(), None)).unwrap();
@@ -347,9 +331,7 @@ fn in_flight_first_ticket_survives_post_sample_and_two_resets() {
 #[test]
 fn blocked_first_send_reads_and_answers_between_retries() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.turn();
     let deadline = time.deadline();
@@ -381,9 +363,7 @@ fn blocked_first_send_reads_and_answers_between_retries() {
 #[test]
 fn a33_guard_refuses_stale_evidence_and_wrong_port_without_spending() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.turn();
     ticket(&mut owner, &script, fs, 1, time.deadline(), None);
@@ -405,9 +385,7 @@ fn a33_guard_refuses_stale_evidence_and_wrong_port_without_spending() {
 #[test]
 fn read_gate_ack_batches_precede_completion_without_waiting_for_empty() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.begin(call(fs, time.deadline(), None)).unwrap();
     owner.turn();
@@ -443,9 +421,7 @@ fn f96a_failed_completion_ack_guard_and_incoming_post_are_terminal() {
             cell(),
             Script::default(),
         );
-        let mut owner = owner(&time, &draw, &cell, script.clone())
-            .with_idle_service(Arc::new(Flag::default()))
-            .unwrap();
+        let mut owner = idle_owner(&time, &draw, &cell, script.clone());
         let fs = open(&mut owner, Server::File);
         owner.begin(call(fs, time.deadline(), None)).unwrap();
         owner.turn();
@@ -495,9 +471,7 @@ fn f97_stop_latch_precedes_wait_failure_and_terminal_rebind_beats_both() {
 #[test]
 fn f96b_live_clock_wait_failure_stops_without_recovery() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     time.fail_next_wait();
     let verdict = owner.fetch(call(fs, time.deadline(), None));
@@ -509,9 +483,7 @@ fn f96b_live_clock_wait_failure_stops_without_recovery() {
 #[test]
 fn f92_request_drain_queues_idle_service_without_sending_at_claim() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.turn();
     let deadline = time.deadline();
@@ -535,9 +507,7 @@ fn read_gate_timer_maturing_during_bad_packet_precedes_the_next_receive() {
         cell(),
         Script::default(),
     );
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.begin(call(fs, time.deadline(), None)).unwrap();
     owner.turn();
@@ -557,9 +527,7 @@ fn read_gate_timer_maturing_during_bad_packet_precedes_the_next_receive() {
 #[test]
 fn read_gate_timer_before_receive_spends_no_receive_budget() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.begin(call(fs, time.deadline(), None)).unwrap();
     owner.turn();
@@ -600,9 +568,7 @@ fn f97_unobserved_signal_beats_an_external_wait_error() {
 #[test]
 fn f95_blocked_first_data_keeps_the_original_deadline() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner
         .begin(call(fs, time.deadline_in(Duration::from_secs(2)), None))
@@ -630,9 +596,7 @@ fn a33_handed_failure_retires_before_pending_answer() {
         cell(),
         Script::default(),
     );
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner
         .begin(call(fs, time.deadline_in(Duration::from_millis(800)), None))
@@ -657,9 +621,7 @@ fn read_gate_empty_returns_to_timer_ack_before_idle_answer() {
         cell(),
         Script::default(),
     );
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.begin(call(fs, time.deadline(), None)).unwrap();
     owner.turn();
@@ -680,9 +642,7 @@ fn in_flight_socket_error_repeat_keeps_the_hand_off_and_its_ticket() {
         cell(),
         Script::default(),
     );
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.turn();
     owner.begin(call(fs, time.deadline(), None)).unwrap();
@@ -711,9 +671,7 @@ fn in_flight_socket_error_repeat_keeps_the_hand_off_and_its_ticket() {
 #[test]
 fn read_gate_ready_turn_ends_after_one_batch() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     owner.turn();
     for _ in 0..65 {
         script.receive_error(ErrorKind::Interrupted);
@@ -726,9 +684,7 @@ fn read_gate_ready_turn_ends_after_one_batch() {
 #[test]
 fn a33_blocked_first_contact_cannot_authorize_a_reply() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.turn();
     owner.begin(call(fs, time.deadline(), None)).unwrap();
@@ -747,9 +703,7 @@ fn a33_blocked_first_contact_cannot_authorize_a_reply() {
 fn change_episode_and_boot_doubt_at_one_sample_count_once() {
     use ironafs_time::Clock;
     let (time, draw, cell) = (Time::new(), Draw::new(), cell());
-    let mut owner = owner(&time, &draw, &cell, Script::default())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, Script::default());
     let mut now = time.sample().unwrap();
     now.doubt.boot += 3;
     now.episodes += 5;
@@ -761,9 +715,7 @@ fn change_episode_and_boot_doubt_at_one_sample_count_once() {
 #[test]
 fn loss_is_separate_from_failure_of_the_receive_return_sample() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     script.receive_error(ErrorKind::Other);
     script.read(callback(2));
     time.samples([Some(Duration::ZERO), Some(Duration::ZERO), None]);
@@ -779,9 +731,7 @@ fn read_gate_yields_after_two_restarts_without_a_receive() {
     use ironafs_time::Clock;
 
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let initial = time.sample().unwrap();
     let mut first = initial;
     first.doubt.boot += 1;
@@ -799,9 +749,7 @@ fn read_gate_yields_after_two_restarts_without_a_receive() {
 #[test]
 fn live_call_paces_after_a_batch_of_only_interruptions() {
     let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
-    let mut owner = owner(&time, &draw, &cell, script.clone())
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = idle_owner(&time, &draw, &cell, script.clone());
     let fs = open(&mut owner, Server::File);
     owner.turn();
     for _ in 0..64 {

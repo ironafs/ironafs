@@ -9,7 +9,7 @@ use ironafs_rx::{
     acceptor::{IdleConnection, IdleConnectionKey, Sponsor, SponsorKey},
     machine::{
         AckResult, Bracket, CallId, Input, Notice, READ_BATCH, RequestResult, Send, SendKind,
-        SendResult, deadline_failure,
+        SendResult,
     },
     packet::{DropReason, PACKET_MAX, Packet},
 };
@@ -137,7 +137,7 @@ impl<D: Datagram> Owner<'_, D> {
 
     /// Applies expiry and drains sends before the next receive batch.
     pub(super) fn start_batch(&mut self, earlier: &[Ticket]) -> Option<(Stamp, bool)> {
-        let now = self.sample().ok()?;
+        let now = self.sample_for_tick().ok()?;
         self.tick(now);
         let ready = self.ready_at(now);
         // An unhanded call has no ACKs and cannot match replies. Its Rx
@@ -199,8 +199,7 @@ impl<D: Datagram> Owner<'_, D> {
 
     fn send(&mut self, action: Send, bytes: &[u8], earlier: &[Ticket]) {
         let fault;
-        let mut refusal = None;
-        let mut repeat_refusal = None;
+        let refusal;
         let mut pre = None;
         let mut post = None;
         let mut ticket = None;
@@ -216,7 +215,6 @@ impl<D: Datagram> Owner<'_, D> {
             });
         let result = match attempted {
             Ok((sent, refused)) => {
-                repeat_refusal = refused;
                 post = self.sample_clock_for_bracket().ok();
                 let bracket = Bracket { pre, post };
                 fault = post.is_none()
@@ -226,6 +224,7 @@ impl<D: Datagram> Owner<'_, D> {
                             .as_ref()
                             .is_some_and(|call| bracket.regressed(call.deadline));
                 if action.kind == SendKind::Ack {
+                    refusal = refused;
                     SendResult::Ack(if matches!(sent, Io::Accepted(())) {
                         AckResult::Accepted
                     } else {
@@ -233,9 +232,10 @@ impl<D: Datagram> Owner<'_, D> {
                     })
                 } else {
                     let request = if sent == Io::WouldBlock {
+                        refusal = refused;
                         RequestResult::Blocked(post.map(|stamp| stamp.awake))
                     } else {
-                        refusal = self.handed(action, ticket, bracket, sent);
+                        refusal = self.handed(action, ticket, bracket, sent).or(refused);
                         if sent == Io::Accepted(()) {
                             RequestResult::Accepted(bracket)
                         } else {
@@ -260,30 +260,29 @@ impl<D: Datagram> Owner<'_, D> {
                 outcome = Some((id, result));
             }
         }) {
-            // The repeat's refusal sets the verdict even if the first
-            // attempt's bracket itself ended the Rx call.
-            if let Some(error) = &repeat_refusal
-                && let Some(call) = &mut self.active
-                && call.id == action.call
-            {
-                call.refusal.get_or_insert_with(|| error.clone());
-            }
-            self.stage(outcome, post.or(pre));
-            if let Some(error) = repeat_refusal.or(refusal)
+            let refused = refusal.is_some();
+            if let Some(error) = refusal
                 && let Some(call) = &mut self.active
                 && call.id == action.call
             {
                 call.refusal.get_or_insert(error);
-                if call.outcome.is_none() && !fault {
-                    if let Some(now) = post.or(pre) {
-                        self.step_machine(Input::Cancel(action.call), Some(now));
-                    } else if let Ok(now) = self.sample() {
-                        self.step(Input::Cancel(action.call), Some(now));
-                    }
+            }
+            self.stage(outcome, post.or(pre));
+            if refused
+                && !fault
+                && self
+                    .active
+                    .as_ref()
+                    .is_some_and(|call| call.id == action.call && call.outcome.is_none())
+            {
+                if let Some(now) = post.or(pre) {
+                    self.step_machine(Input::Cancel(action.call), Some(now));
+                } else if let Ok(now) = self.sample() {
+                    self.step(Input::Cancel(action.call), Some(now));
                 }
             }
         }
-        if self.idle.is_some() && fault {
+        if fault {
             self.fault();
             return;
         }
@@ -293,9 +292,6 @@ impl<D: Datagram> Owner<'_, D> {
         // Resolve the outgoing action and its sponsor before expiring replies.
         for now in pre.into_iter().chain(post) {
             self.tick(now);
-        }
-        if fault {
-            self.fault();
         }
     }
 
@@ -313,10 +309,10 @@ impl<D: Datagram> Owner<'_, D> {
             call.ticket = Some(ticket);
         }
         call.handed = true;
-        if deadline_failure(call.deadline, bracket.post).is_some() {
+        if bracket.failure(call.deadline).is_some() {
             return Some(rpc(NotSentCause::Deadline, true));
         }
-        if sent == Io::Accepted(()) && bracket.failure(call.deadline).is_none() {
+        if sent == Io::Accepted(()) {
             call.accepted = bracket.post.map(|stamp| stamp.awake);
             if call.link.kind == Server::File
                 && let Some(idle) = &mut self.idle
@@ -599,7 +595,9 @@ impl<D: Datagram> Owner<'_, D> {
     }
 
     pub(super) fn answer(&mut self) {
-        let Ok(now) = self.sample() else { return };
+        let Ok(now) = self.sample_for_tick() else {
+            return;
+        };
         self.tick(now);
         let Some(id) = self.acceptor.ready() else {
             return;
@@ -687,21 +685,28 @@ impl<D: Datagram> Owner<'_, D> {
         result: Io<()>,
         cutoff: Option<crate::SendCutoff>,
     ) {
-        let post = self.clock.sample();
+        let post = cutoff.is_none().then(|| self.clock.sample());
         if let Some(idle) = &mut self.idle {
             idle.progress |= result == Io::Accepted(());
         }
         if let Io::Error(kind) = result {
             self.hint(kind);
         }
-        let at = post.map_or(prepared, |stamp| stamp.boot);
+        let at = post
+            .and_then(Result::ok)
+            .map_or(prepared, |stamp| stamp.boot);
         self.veto |= !self.acceptor.sent(id, result == Io::Accepted(()), at);
         if let Some(reason) = cutoff {
             self.stop(reason);
+            return;
         }
+        let Some(post) = post else { return };
         self.check_clock_sample(post);
         match post {
-            Ok(stamp) if self.idle.is_some() && !self.stop_work() => self.tick(stamp),
+            Ok(stamp) if self.idle.is_none() => {
+                let _ = self.acceptor.tick_doubt(stamp);
+            }
+            Ok(stamp) if !self.stop_work() => self.tick(stamp),
             Err(_) => self.fault(),
             Ok(_) => (),
         }
@@ -761,7 +766,7 @@ impl<D: Datagram> Owner<'_, D> {
             **count += 1;
         }
         let post = if let Some(pre) = pre {
-            let sampled = self.sample_clock();
+            let sampled = self.sample_clock_for_bracket();
             // The transport has already reported this loss, even if the
             // return stamp fails and no packet can be classified.
             if let Io::Error(kind) = received
@@ -784,8 +789,11 @@ impl<D: Datagram> Owner<'_, D> {
             {
                 idle.record_empty_receive(pre, now);
             }
-            if !matches!(received, Io::Accepted(_)) && self.stop_work() {
-                return Err(NotSentCause::Closed);
+            if !matches!(received, Io::Accepted(_)) {
+                if self.stop_work() {
+                    return Err(NotSentCause::Closed);
+                }
+                let _ = self.acceptor.tick_doubt(now);
             }
             Some(now)
         } else {

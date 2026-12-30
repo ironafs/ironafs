@@ -13,13 +13,17 @@ use crate::owner::listing::prepared::{
     script,
 };
 
-pub(in crate::owner) fn skips_link(
-    owner: &mut Owner<'_, impl Datagram>,
+pub(in crate::owner) fn link_failure(
+    owner: &Owner<'_, impl Datagram>,
     id: ironafs_rx::ConnId,
-) -> bool {
+) -> Option<KindFailure> {
     let key = owner.links[&id].into();
-    let now = owner.clock.sample().unwrap().boot;
-    owner.kind_records.skips(key, now)
+    owner
+        .kind_records
+        .0
+        .iter()
+        .find(|record| record.key == key)
+        .map(|record| record.failure)
 }
 
 #[test]

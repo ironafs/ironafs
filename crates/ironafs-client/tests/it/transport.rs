@@ -423,9 +423,9 @@ fn regressed_or_missing_send_clock_faults_both_roles() {
                 },
             ]);
             site.turn();
-            let error = match (action, clock) {
-                ("request", None) => RpcError::NoReply(NoReplyCause::Deadline),
-                ("blocked", _) => RpcError::NotSent(NotSentCause::ClockFailed),
+            let error = match action {
+                "request" => RpcError::NoReply(NoReplyCause::Deadline),
+                "blocked" => RpcError::NotSent(NotSentCause::ClockFailed),
                 _ => RpcError::NoReply(NoReplyCause::ClockFailed),
             };
             assert_eq!(

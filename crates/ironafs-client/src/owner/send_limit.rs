@@ -6,13 +6,14 @@
 use core::{
     fmt,
     net::{Ipv4Addr, SocketAddrV4},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 
+use std::sync::OnceLock;
+
 use ironafs_rx::{NotSentCause, Peer};
 use ironafs_time::{
-    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, DeadlineError, Doubt, Stamp,
+    AwakeInstant, BootInstant, Clock, ClockError, ClockKind, Deadline, DeadlineError, Stamp,
     Waited, WallTime, Watch,
 };
 
@@ -129,56 +130,42 @@ impl<D> Owner<'_, D> {
 }
 
 impl<D: crate::Datagram> Owner<'_, D> {
-    /// Builds a deadline and checks the constructor's own sample under the limit.
+    /// Builds a deadline from the recorded arrival, applying the constructor's
+    /// sample and any clock fault before an ordinary stop. Overflow has no deadline.
     pub(super) fn deadline_from_arrival(
         &mut self,
         kind: ClockKind,
         arrival: Stamp,
         duration: Duration,
-    ) -> Result<Deadline, DeadlineError> {
+    ) -> Result<Option<Deadline>, NotSentCause> {
         struct Start {
             arrival: Stamp,
         }
         let start = Start { arrival };
-        if self.send_limit.is_none() && self.idle.is_none() {
-            return deadline_after(self.clock, kind, &start.arrival, duration);
-        }
         let clock = DeadlineClock {
             clock: self.clock,
-            boot: AtomicU64::new(0),
-            doubt: AtomicU64::new(0),
-            awake_doubt: AtomicU64::new(0),
-            episodes: AtomicU64::new(0),
-            sampled: AtomicBool::new(false),
+            observed: OnceLock::new(),
         };
         let deadline = deadline_after(&clock, kind, &start.arrival, duration);
-        let boot = clock.sampled.into_inner().then(|| {
-            (
-                BootInstant::from_nanos(clock.boot.into_inner()),
-                clock.doubt.into_inner(),
-            )
-        });
-        if let Some(limit) = &mut self.send_limit
-            && let Err(reason) = limit.check_boot(boot)
-        {
-            self.stop(reason);
+        let observed = clock.observed.into_inner();
+        if let Some(stamp) = observed {
+            self.check_clock_sample(Ok(stamp));
         }
-        if let Some((boot, doubt)) = boot {
-            self.account_time(
-                boot,
-                Doubt {
-                    boot: doubt,
-                    awake: clock.awake_doubt.into_inner(),
-                },
-                clock.episodes.into_inner(),
-            );
-        } else if self.idle.is_some() {
-            self.fault();
-        }
+        let deadline = match deadline {
+            Ok(deadline) => Some(deadline),
+            Err(DeadlineError::Overflow) => None,
+            Err(DeadlineError::Clock(_) | DeadlineError::FromAfterNow) => {
+                self.fault();
+                return Err(NotSentCause::ClockFailed);
+            }
+        };
         if self.stop_work() {
-            return Err(DeadlineError::Clock(ClockError::new(kind)));
+            return Err(self.deadline_stop().unwrap_or(NotSentCause::Closed));
         }
-        deadline
+        if let Some(stamp) = observed {
+            let _ = self.acceptor.tick_doubt(stamp);
+        }
+        Ok(deadline)
     }
 }
 
@@ -236,16 +223,11 @@ impl<D> Owner<'_, D> {
     }
 }
 
-/// Captures the boot fields and episode count of the constructor's one fresh sample.
-/// The atomics satisfy the clock seam's Sync bound without locking. This
-/// adapter is local to one call on the serving thread.
+/// Captures the constructor's one fresh stamp. This adapter is local to
+/// one call on the serving thread.
 struct DeadlineClock<'a> {
     clock: &'a dyn Clock,
-    boot: AtomicU64,
-    doubt: AtomicU64,
-    awake_doubt: AtomicU64,
-    episodes: AtomicU64,
-    sampled: AtomicBool,
+    observed: OnceLock<Stamp>,
 }
 
 impl Clock for DeadlineClock<'_> {
@@ -264,11 +246,7 @@ impl Clock for DeadlineClock<'_> {
     fn sample(&self) -> Result<Stamp, ClockError> {
         let sample = self.clock.sample();
         if let Ok(now) = sample {
-            self.boot.store(now.boot.as_nanos(), Ordering::Relaxed);
-            self.doubt.store(now.doubt.boot, Ordering::Relaxed);
-            self.awake_doubt.store(now.doubt.awake, Ordering::Relaxed);
-            self.episodes.store(now.episodes, Ordering::Relaxed);
-            self.sampled.store(true, Ordering::Relaxed);
+            let _ = self.observed.set(now);
         }
         sample
     }

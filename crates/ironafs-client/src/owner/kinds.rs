@@ -11,7 +11,7 @@ use ironafs_rx::{
     NoReplyCause, NotSentCause, Peer, RpcError,
     machine::{CallId, Failure, Outcome},
 };
-use ironafs_time::{BootInstant, ClockKind, Deadline, DeadlineError, Stamp, WatchRef};
+use ironafs_time::{BootInstant, ClockKind, Deadline, Stamp, WatchRef};
 use ironafs_vfs::NodeKind;
 
 use super::{
@@ -23,7 +23,7 @@ use crate::{Context, Datagram, Server};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(super) use tests::skips_link;
+pub(super) use tests::link_failure;
 
 const MIN_INTERVAL: Duration = Duration::from_millis(500);
 const RECORD_TTL: Duration = Duration::from_secs(3_600);
@@ -232,12 +232,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let Ok(ticks) = u64::try_from(interval.as_nanos()) else {
             return Ok(None);
         };
-        let deadline = match self.deadline_from_arrival(ClockKind::Boot, now, interval) {
-            Ok(deadline) => deadline,
-            Err(DeadlineError::Overflow) => return Ok(None),
-            Err(_) => return Err(self.deadline_stop().unwrap_or(NotSentCause::ClockFailed)),
-        };
-        Ok(Some(KindWindow {
+        let deadline = self.deadline_from_arrival(ClockKind::Boot, now, interval)?;
+        Ok(deadline.map(|deadline| KindWindow {
             deadline,
             half: Duration::from_nanos(ticks.div_ceil(2)),
         }))

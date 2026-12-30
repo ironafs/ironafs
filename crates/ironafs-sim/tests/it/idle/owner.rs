@@ -814,6 +814,8 @@ impl Owner {
             return;
         }
         let wake = if left < MS || no_progress {
+            // With a request in hand this models the active call's short paced
+            // wait. An idle owner has no request or ticket at its pause.
             self.short_pause(boot, rx_awake);
             MountWake::Timeout
         } else {
@@ -868,8 +870,7 @@ impl Owner {
             self.fault();
             return;
         };
-        if let Some(end) = self.wire.stop.take() {
-            self.shutdown(end);
+        if self.wire.stop.is_some() {
             return;
         }
         let (kind, interval) = interval(now, boot, awake, MS);
@@ -1049,4 +1050,17 @@ fn pause_counts_changes_at_the_owner_return_sample() {
         assert_eq!(owner.count, count + 1);
         assert_eq!(owner.stop, None);
     }
+}
+
+#[test]
+fn pause_signal_yields_to_fault_at_the_owner_return_sample() {
+    let mut owner = Owner::new(66);
+    owner.turn();
+    owner.wire.action = Some((Site::Pause, Inject::Stop(End::Signal)));
+    owner.short_pause(None, None);
+    owner.wire.action = Some((Site::AfterWait, Inject::ClockFault(ClockKind::Awake)));
+
+    assert!(owner.sample(Site::AfterWait).is_none());
+    assert!(owner.events.contains(&Event::At(Site::AfterWait)));
+    assert_eq!(owner.stop, Some(End::Clock));
 }

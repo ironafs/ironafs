@@ -255,7 +255,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         service: ServiceId,
         class: &dyn SecurityObject,
     ) -> Result<ConnId, OpenRefusal> {
-        let now = self.sample().map_err(RpcError::NotSent)?;
+        let now = self.sample_for_tick().map_err(RpcError::NotSent)?;
         if let Admission::Closing(entry) = self.admission
             && !closing_within_bound(entry, now)
         {
@@ -585,25 +585,29 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     .unwrap_or_default(),
             )
         });
-        let deadline = self
-            .deadline_from_arrival(ironafs_time::ClockKind::Boot, ingress.arrival, length)
-            .map_err(|_| {
-                if let Some(cause) = self.deadline_stop() {
-                    return cause;
-                }
-                if self.send_limit.is_some() {
-                    self.stop(crate::SendCutoff::Clock);
-                }
-                NotSentCause::ClockFailed
-            })?;
+        let Some(deadline) =
+            self.deadline_from_arrival(ironafs_time::ClockKind::Boot, ingress.arrival, length)?
+        else {
+            if self.send_limit.is_some() {
+                self.stop(crate::SendCutoff::Clock);
+            }
+            return Err(NotSentCause::ClockFailed);
+        };
         Ok((ingress, deadline))
     }
 
     fn sample(&mut self) -> Result<Stamp, NotSentCause> {
+        let now = self.sample_for_tick()?;
+        let _ = self.acceptor.tick_doubt(now);
+        Ok(now)
+    }
+
+    /// Samples before a caller's stamped Rx step, which applies doubt itself.
+    fn sample_for_tick(&mut self) -> Result<Stamp, NotSentCause> {
         if self.idle.as_ref().is_some_and(|idle| idle.cause.is_some()) {
             return Err(NotSentCause::Closed);
         }
-        let now = self.sample_clock().map_err(|_| {
+        let now = self.sample_clock_for_bracket().map_err(|_| {
             self.fault();
             NotSentCause::ClockFailed
         })?;
@@ -624,11 +628,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Samples without reporting a clock fault and applies new boot doubt
     /// at this boundary. No outgoing bracket or reply is outstanding.
     fn sample_clock(&mut self) -> Result<Stamp, ironafs_time::ClockError> {
-        let previous = self.idle.as_ref().map(|idle| idle.doubt.boot);
         let now = self.sample_clock_for_bracket()?;
-        if previous.is_some_and(|doubt| now.doubt.boot > doubt) {
-            let _ = self.acceptor.tick(Some(now));
-        }
+        let _ = self.acceptor.tick_doubt(now);
         Ok(now)
     }
 
@@ -641,7 +642,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     /// Samples the clock and then runs due work for both Rx roles.
     fn observe(&mut self) -> Result<Stamp, NotSentCause> {
-        let now = self.sample()?;
+        let now = self.sample_for_tick()?;
         self.step(Input::Tick, Some(now));
         Ok(now)
     }
