@@ -75,7 +75,10 @@ Writer `gemini:gemini-4-neon-high`, high. Verifier `claude-code:claude-opus-5-6`
 
 ## Consistency pass
 
-Commit: b50a2ce41ff172d8614430969527b9e68f8f8bf5
+Commit: d9eb089beddc30c83766b21430d655807ce86d9e
+
+The seats checked the lines at `b50a2ce4`. The joins with `main` after it leave
+every identity and every added or removed line of this change the same.
 
 - [extends] crates/ironafs-client/src/mount/error.rs:71 - not_sent	fn	3013..3457 | Extends `not_sent` to map `NotSentCause::SocketGap` to `VfsError::Stale` alongside `NotSentCause::Closed`, leaving `lasting_refusal` at `crates/ironafs-client/src/mount/error.rs:82` unchanged. Top candidate: `not_sent` at `crates/ironafs-rx/src/rpc.rs:275` (score 49), which returns display strings rather than `VfsError`.
 - [reuses] crates/ironafs-client/src/mount/error/tests.rs:11 - socket_gap_is_stale_without_a_lasting_refusal	fn	207..562 | Calls `listing_error` and `lasting_refusal` at `crates/ironafs-client/src/mount/error.rs:12,82` to check that `NotSentCause::SocketGap` maps to `VfsError::Stale` without marking a lasting refusal. No report candidates; compared with `not_sent` at `crates/ironafs-client/src/mount/error.rs:71` and `socket_gap_stays_unsent_on_a_startup_repeat` at `crates/ironafs-client/src/owner/calls/tests.rs:272`.
