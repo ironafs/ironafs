@@ -65,7 +65,14 @@ mod linux {
         let times = RunTimes::parse(start, mark, end)?;
         let startup = start_timed_child(ids, mode, times);
         if std::env::var_os("IRONAFS_WATCHER_LIMIT").is_some() {
-            record_watchers(Path::new(signals))?;
+            if let Err(error) = record_watchers(Path::new(signals)) {
+                if let Err(startup_error) = &startup {
+                    eprintln!("socket fixture child failed: {startup_error}");
+                }
+                return Err(io::Error::other(format!(
+                    "watcher observation failed: {error}"
+                )));
+            }
             if startup.is_ok() {
                 return Err(io::Error::other("watcher control: both started"));
             }

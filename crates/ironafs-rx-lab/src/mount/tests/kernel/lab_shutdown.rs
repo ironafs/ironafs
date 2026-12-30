@@ -53,76 +53,94 @@ fn mount_lab_watcher_failure_serves_nothing() {
     ] {
         // No request is launched, and serve_lab (which starts the helper) is
         // never entered. The two successful watchers remain on their waits.
-        let parent = launch_socket(&fixture, &peers, action);
-        let output = output_for(parent, WITNESS_WAIT);
-        assert_eq!(output.status.code(), Some(2), "{action}: {output:?}");
-        let diagnostic = String::from_utf8_lossy(&output.stderr);
-        let tasks = fs::read_to_string(fixture.signals.join("watcher-tasks")).unwrap();
-        assert_eq!(tasks.lines().count(), watchers + 1, "{action}: {tasks}");
-        assert_eq!(
-            tasks.lines().any(|s| s == "mount-parent"),
-            watchers >= 1,
-            "{action}: {tasks}"
-        );
-        assert_eq!(
-            tasks.lines().any(|s| s == "mount-mark"),
-            watchers == 2,
-            "{action}: {tasks}"
-        );
-        let status = fs::read_to_string(fixture.signals.join("watcher-status")).unwrap();
-        assert!(
-            status.lines().any(|line| line
-                .strip_prefix("Uid:")
-                .is_some_and(|ids| ids.split_whitespace().all(|id| id == UID.to_string()))),
-            "{status}"
-        );
-        let pid: u32 = status
-            .lines()
-            .find_map(|line| line.strip_prefix("Pid:"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert!(
-            read_proc_status(pid).is_none(),
-            "watcher parent returned with child {pid} present"
-        );
-        assert_no_detach_complaints(
-            &diagnostic,
-            &[
-                "clock sample failed during detach",
-                "failed to start:",
-                "wait failed:",
-                "kill failed:",
-            ],
-            format_args!("{action}: {output:?}"),
-        );
-        println!("{action}: {tasks}{status}");
-        if watchers < 2 {
-            assert!(
-                diagnostic.contains("socket fixture child failed:")
-                    && diagnostic.contains("(os error 11)"),
-                "{action}: {diagnostic}"
+        let mut parent = Some(launch_socket(&fixture, &peers, action));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let output = retained_output(&mut parent, PARENT_WAIT);
+            assert_eq!(output.status.code(), Some(2), "{action}: {output:?}");
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            let tasks =
+                fs::read_to_string(fixture.signals.join("watcher-tasks")).unwrap_or_else(|error| {
+                    panic!("{action}: watcher-tasks: {error}; stderr:\n{diagnostic}")
+                });
+            assert_eq!(
+                tasks.lines().count(),
+                watchers + 1,
+                "{action}: watcher-tasks: {tasks}; stderr:\n{diagnostic}"
             );
-        } else {
-            assert!(
-                diagnostic.contains("watcher control: both started"),
-                "{diagnostic}"
+            assert_eq!(
+                tasks.lines().any(|s| s == "mount-parent"),
+                watchers >= 1,
+                "{action}: watcher-tasks: {tasks}; stderr:\n{diagnostic}"
             );
+            assert_eq!(
+                tasks.lines().any(|s| s == "mount-mark"),
+                watchers == 2,
+                "{action}: watcher-tasks: {tasks}; stderr:\n{diagnostic}"
+            );
+            let status = fs::read_to_string(fixture.signals.join("watcher-status")).unwrap_or_else(
+                |error| panic!("{action}: watcher-status: {error}; stderr:\n{diagnostic}"),
+            );
+            assert!(
+                status.lines().any(|line| line
+                    .strip_prefix("Uid:")
+                    .is_some_and(|ids| ids.split_whitespace().collect::<Vec<_>>()
+                        == vec![UID.to_string(); 4])),
+                "{action}: watcher-status: {status}; stderr:\n{diagnostic}"
+            );
+            let pid: u32 = status
+                .lines()
+                .find_map(|line| line.strip_prefix("Pid:"))
+                .and_then(|pid| pid.trim().parse().ok())
+                .filter(|pid| *pid != 0)
+                .unwrap_or_else(|| {
+                    panic!("{action}: malformed watcher PID: {status}; stderr:\n{diagnostic}")
+                });
+            assert!(
+                read_proc_status(pid).is_none(),
+                "{action}: watcher parent returned with child {pid} present; stderr:\n{diagnostic}"
+            );
+            assert_no_detach_complaints(
+                &diagnostic,
+                &[
+                    "clock sample failed during detach",
+                    "failed to start:",
+                    "wait failed:",
+                    "kill failed:",
+                ],
+                format_args!("{action}: {output:?}"),
+            );
+            println!("{action}: {tasks}{status}");
+            if watchers < 2 {
+                assert!(
+                    diagnostic.contains("socket fixture child failed:")
+                        && diagnostic.contains("(os error 11)"),
+                    "{action}: {diagnostic}"
+                );
+            } else {
+                assert!(
+                    diagnostic.contains("watcher control: both started"),
+                    "{action}: {diagnostic}"
+                );
+            }
+            assert!(
+                !fixture.signals.join("child-pid").exists(),
+                "{action}: startup returned"
+            );
+            assert_eq!(
+                peers.packet_count(),
+                0,
+                "{action}: peer traffic during refused startup"
+            );
+            assert!(
+                !is_mounted(&fixture.mount).unwrap(),
+                "{action}: mount still present after failed startup"
+            );
+        }));
+        fixture.cleanup([parent]);
+        if let Err(failure) = result {
+            eprintln!("{action}: watcher run failed");
+            std::panic::resume_unwind(failure);
         }
-        assert!(
-            !fixture.signals.join("child-pid").exists(),
-            "{action}: startup returned"
-        );
-        assert_eq!(
-            peers.packet_count(),
-            0,
-            "{action}: peer traffic during refused startup"
-        );
-        assert!(
-            !is_mounted(&fixture.mount).unwrap(),
-            "{action}: mount still present after failed startup"
-        );
     }
 }
 
