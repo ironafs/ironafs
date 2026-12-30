@@ -17,6 +17,33 @@
       "expect_failure_substring": "mount still present after past-end wake",
       "find": "    fn authorize_detach(&mut self, outcome: &mut DetachOutcome) -> bool {\n        match self.check_mount() {",
       "replace": "    fn authorize_detach(&mut self, outcome: &mut DetachOutcome) -> bool {\n        if self\n            .end\n            .is_some_and(|end| self.clock.boot().is_ok_and(|now| end.has_passed(now)))\n        {\n            return false;\n        }\n        match self.check_mount() {"
+    },
+    {
+      "id": "suspend-ends-run",
+      "rule": "F59 / first-read-only-mount.md §5.11 point 5: a suspend that ends before the mark lets the run go on",
+      "file": "crates/ironafs-rx-lab/src/mount/limit.rs",
+      "case": "short",
+      "expect_failure_substring": "serving child exited during short sleep",
+      "find": "    if stamp.doubt.boot != 0 {",
+      "replace": "    if stamp.doubt.boot != 0 || stamp.episodes != 0 {"
+    },
+    {
+      "id": "mark-at-end-idle",
+      "rule": "F59 / first-read-only-mount.md §5.11 point 5: an idle run that wakes after the mark is cut off at the mark, not at the run end",
+      "file": "crates/ironafs-rx-lab/src/mount/limit.rs",
+      "case": "past_mark_idle",
+      "expect_failure_substring": "detach was not observed before the run end",
+      "find": "    pub(super) fn mark(self) -> BootDeadline {\n        BootDeadline::at(self.mark)\n    }",
+      "replace": "    pub(super) fn mark(self) -> BootDeadline {\n        BootDeadline::at(self.end)\n    }"
+    },
+    {
+      "id": "mark-at-end-busy",
+      "rule": "F59 / first-read-only-mount.md §5.11 point 5: a run frozen across the mark with a held client command is cut off at the mark, not at the run end",
+      "file": "crates/ironafs-rx-lab/src/mount/limit.rs",
+      "case": "freeze_across_mark_busy",
+      "expect_failure_substring": "detach was not observed before the run end",
+      "find": "    pub(super) fn mark(self) -> BootDeadline {\n        BootDeadline::at(self.mark)\n    }",
+      "replace": "    pub(super) fn mark(self) -> BootDeadline {\n        BootDeadline::at(self.end)\n    }"
     }
   ]
 }

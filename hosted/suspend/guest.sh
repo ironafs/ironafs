@@ -246,7 +246,7 @@ printf '[guest] suspend_stats after: success=%s fail=%s\n' \
 
 printf '[guest] kernel PM/freezer dmesg lines:\n'
 : > /tmp/results/dmesg_pm.txt
-dmesg | grep -E 'PM:|Freezing|freezing|refusing to freeze|ACPI|rtc|fuse' | tail -n 80 | tee /tmp/results/dmesg_pm.txt || true
+dmesg | grep -E 'PM:|Freezing|freezing|refusing to freeze|ACPI|rtc' | grep -vE '\+0x' | tail -n 80 | tee /tmp/results/dmesg_pm.txt || true
 
 rm -rf --one-file-system -- "$FIXTURE_DIR"
 FIXTURE_DIR=""

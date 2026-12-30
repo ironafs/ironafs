@@ -82,8 +82,8 @@ import sys
 
 data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 plants = data.get("plants")
-if not isinstance(plants, list) or len(plants) != 2:
-    raise SystemExit("plants.json must define exactly two plants")
+if not isinstance(plants, list) or len(plants) != 5:
+    raise SystemExit("plants.json must define exactly five plants")
 seen = set()
 for item in plants:
     pid = item["id"]
@@ -264,7 +264,7 @@ curl --proto '=https' --proto-redir '=https' --fail --show-error --silent --loca
   printf 'verified_initrd_sha256: %s\n' "$(sha256sum "$img_dir/${INITRD_NAME}")"
 } | tee "$logs/cloud-image.txt"
 
-# 6. Build the ordered list of eight fresh-guest runs.
+# 6. Build the ordered list of eleven fresh-guest runs.
 # Columns: run_id, bin_label, case_name, expect_mode, expect_success, expect_fail, expect_substr
 {
   printf '01-untouched-clock_control\tuntouched\tclock_control\tpass\t1\t0\t\n'
@@ -278,8 +278,13 @@ curl --proto '=https' --proto-redir '=https' --fail --show-error --silent --loca
     if [ -z "$plant_id" ]; then
       continue
     fi
-    printf '%02d-%s-%s\t%s\t%s\tfail\t1\t0\t%s\n' \
-      "$idx" "$plant_id" "$plant_case" "$plant_id" "$plant_case" "$expect_substr"
+    # The kernel refuses to sleep in the busy case, with a planted fault too.
+    counters=$'1\t0'
+    if [ "$plant_case" = "freeze_across_mark_busy" ]; then
+      counters=$'0\t1'
+    fi
+    printf '%02d-%s-%s\t%s\t%s\tfail\t%s\t%s\n' \
+      "$idx" "$plant_id" "$plant_case" "$plant_id" "$plant_case" "$counters" "$expect_substr"
     idx=$((idx + 1))
   done 4< "$work/controls.tsv"
 } > "$work/runs.tsv"
@@ -458,7 +463,11 @@ if not jsonl_path.exists():
     reasons.append("missing results.jsonl")
 else:
     lines = [line.strip() for line in jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
-    if len(lines) != 1:
+    if not lines and expect_mode == "fail" and case_name == "short":
+        # This fault fails the test before it prints its record; the kernel's
+        # counters above still prove the sleep.
+        pass
+    elif len(lines) != 1:
         reasons.append(f"expected 1 JSON line, found {len(lines)}")
     else:
         try:
@@ -553,7 +562,7 @@ PY
   fi
 }
 
-# 7. Run all eight fresh-guest cases sequentially; stop early on clock_control failure.
+# 7. Run all eleven fresh-guest cases sequentially; stop early on clock_control failure.
 failures=0
 completed=0
 while IFS=$'\t' read -r -u 3 run_id bin_label case_name expect_mode expect_success expect_fail expect_substr; do
@@ -573,8 +582,8 @@ done 3< "$work/runs.tsv"
 
 print_summary
 
-if [ "$completed" -ne 8 ] || [ "$failures" -ne 0 ]; then
-  printf 'FAIL: %s failed out of %s runs (expected 8)\n' "$failures" "$completed" | tee "$logs/verdict.txt" >&2
+if [ "$completed" -ne 11 ] || [ "$failures" -ne 0 ]; then
+  printf 'FAIL: %s failed out of %s runs (expected 11)\n' "$failures" "$completed" | tee "$logs/verdict.txt" >&2
   exit 1
 fi
 

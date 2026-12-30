@@ -64,7 +64,7 @@ jobs:
             genisoimage
           qemu-system-x86_64 --version
 
-      - name: Build binaries and run eight disposable KVM suspend guests
+      - name: Build binaries and run eleven disposable KVM suspend guests
         timeout-minutes: 30
         run: bash hosted/suspend/run.sh "$RUNNER_TEMP/measure-66-suspend"
 
