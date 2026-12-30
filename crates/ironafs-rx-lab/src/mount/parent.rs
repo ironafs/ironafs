@@ -441,18 +441,22 @@ impl<C: MonotonicClock> ClockMark<C> {
 
 /// Awake wait budget shared by both detach paths.
 ///
-/// Each clock keeps a mark holding its last good reading and the elapsed time
+/// Each clock keeps a mark holding its last good reading and an elapsed figure
 /// at that reading, starting at zero for each clock read before the launch.
-/// Each observation forms a candidate `mark.elapsed + (now - mark.reading)`
-/// when a marked clock moved forward, uses the awake candidate if present else
-/// the boot candidate, raises `elapsed` to at least that candidate, and sets
-/// each read clock's mark to `(now, elapsed)` while leaving an unread clock's
-/// mark alone. A sleep adds its step and `elapsed` never falls. Boot counts a
-/// suspend, so falling back to it can only end an attempt earlier.
+/// Each observation computes each marked clock's candidate
+/// `mark.elapsed + (now - mark.reading)` when it moved forward, raises
+/// `elapsed` to at least the awake candidate if present else the boot
+/// candidate, and updates each read clock's mark to `(now, its own candidate)`
+/// or `(now, elapsed)` if it had no candidate. An unread clock keeps its mark.
+/// A sleep adds its step and `elapsed` never falls. Boot's own figure may
+/// include a suspend, so falling back to it can only end an attempt earlier.
 ///
-/// Two limits remain. Time between two readings that no single clock spans is
-/// not measured, so only sleeps count. An awake clock that goes back and has
-/// already passed its old reading again hides the time it lost.
+/// Three limits remain. Time between two readings that no single clock spans
+/// is not measured, so only sleeps count. A clock that supplies the
+/// measurement, goes back and has already passed its old reading again hides
+/// the time it lost. A clock that recovers takes over the shared figure, so
+/// the time between the readings of one sample (at most the clock driver's
+/// accepted skew) can be counted twice or not at all at that turn.
 #[derive(Clone, Copy, Debug)]
 struct WaitBudget {
     limit: Duration,
@@ -472,13 +476,13 @@ impl WaitBudget {
     }
 
     fn observe(&mut self, now: ClockReadings) {
-        if let Some(candidate) = ClockMark::candidate(self.awake, now.awake)
-            .or_else(|| ClockMark::candidate(self.boot, now.boot))
-        {
+        let awake = ClockMark::candidate(self.awake, now.awake);
+        let boot = ClockMark::candidate(self.boot, now.boot);
+        if let Some(candidate) = awake.or(boot) {
             self.elapsed = self.elapsed.max(candidate);
         }
-        ClockMark::advance(&mut self.awake, now.awake, self.elapsed);
-        ClockMark::advance(&mut self.boot, now.boot, self.elapsed);
+        ClockMark::advance(&mut self.awake, now.awake, awake.unwrap_or(self.elapsed));
+        ClockMark::advance(&mut self.boot, now.boot, boot.unwrap_or(self.elapsed));
     }
 
     fn left(self) -> Duration {

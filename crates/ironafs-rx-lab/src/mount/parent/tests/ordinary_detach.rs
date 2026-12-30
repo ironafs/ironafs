@@ -1150,3 +1150,84 @@ fn f98c_after_awake_regression_later_awake_time_counts_again() {
     );
     assert_single_ordinary_clock_error(&detach);
 }
+
+#[test]
+fn f98c_staggered_sample_keeps_boot_elapsed_when_awake_later_fails() {
+    let base = new_clock();
+    let end = BootDeadline::after(base.boot().unwrap(), Duration::from_secs(30)).unwrap();
+    // Sample 1: start before launch (0 ms);
+    // Sample 2: turn 1 after 9,981 ms launch, staggered so awake=9,981 ms and boot=9,990 ms;
+    // Sleep 1 (10 ms) advances boot to 10,000 ms and fails awake -> no further sleep.
+    let clock = FailSampleClock::new(&base, 0).with_boot_skew(2, Duration::from_millis(9));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut ops = StubOps::new(&base, Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ordinary = CommandSpec::hung(DetachKind::Ordinary, 3610);
+    ordinary.spawn_cost = Duration::from_millis(9_981);
+    ops.push_command(ordinary);
+    ops.push_command(CommandSpec::exits(DetachKind::Lazy, Duration::ZERO, true));
+    ops.on_sleep(|count, step, clock, _, _| {
+        clock.advance(step).unwrap();
+        if count == 1 {
+            clock.set_failing(ClockKind::Awake, true);
+        }
+    });
+
+    let detach = run_ordinary_detach(
+        Path::new(TARGET),
+        MOUNT_ID,
+        end,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut ops,
+    );
+
+    assert_eq!(detach.status, DetachStatus::Confirmed);
+    assert!(detach.timed_out);
+    assert!(!detach.timely);
+    assert_eq!(
+        sleeps_since_spawn(&log, DetachKind::Ordinary, true),
+        [Duration::from_millis(10)],
+        "boot reading at 9,990 ms plus 10 ms sleep reaches 10,000 ms with no further sleep"
+    );
+    assert_single_ordinary_clock_error(&detach);
+}
+
+#[test]
+fn f98c_suspend_not_charged_while_awake_works_then_boot_bounds_after_awake_fails() {
+    let clock = new_clock();
+    let end = BootDeadline::after(clock.boot().unwrap(), Duration::from_secs(30)).unwrap();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    ops.push_command(CommandSpec::hung(DetachKind::Ordinary, 3611));
+    ops.push_command(CommandSpec::exits(DetachKind::Lazy, Duration::ZERO, true));
+    ops.on_sleep(|count, step, clock, _, _| {
+        if count == 1 {
+            clock.suspend(Duration::from_secs(125)).unwrap();
+        }
+        clock.advance(step).unwrap();
+        if count == 2 {
+            clock.set_failing(ClockKind::Awake, true);
+        }
+    });
+
+    let detach = run_ordinary_detach(
+        Path::new(TARGET),
+        MOUNT_ID,
+        end,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut ops,
+    );
+
+    assert_eq!(detach.status, DetachStatus::Confirmed);
+    assert!(detach.timed_out);
+    assert!(!detach.timely);
+    assert_eq!(
+        sleeps_since_spawn(&log, DetachKind::Ordinary, true),
+        [Duration::from_millis(10), Duration::from_millis(10)],
+        "suspend must not be charged while awake works, and boot's figure ends the wait once awake fails"
+    );
+    assert_single_ordinary_clock_error(&detach);
+}
