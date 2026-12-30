@@ -4,18 +4,17 @@
 //! Exit and detach of the idle-service Lab mount on a real device.
 
 use super::{
-    acceptance::launch,
     cutoff::{
-        INCONCLUSIVE_PARENT_LOSS, assert_cut_off, assert_detached_before_end, assert_parent_loss,
-        process_ended, witnessed_pid,
+        INCONCLUSIVE_PARENT_LOSS, assert_cut_off_with, assert_parent_loss,
+        observe_detached_before_end, process_ended, witnessed_pid,
     },
-    lab::{prove_socket_parent_loss, start_socket},
+    lab::{assert_failed_socket_run, prove_socket_parent_loss, start_socket},
     peers::Peers,
     *,
 };
 
-const EXIT_WAIT: Duration = Duration::from_secs(12);
-const NEAR_MARK: Duration = Duration::from_millis(750);
+const EXIT_WAIT: Duration = Duration::from_secs(30);
+const IDLE_PROBE_WINDOW: Duration = Duration::from_secs(3);
 const PARENT_LOSS: &str = "mount::tests::kernel::lab_shutdown::parent_loss_inside_namespace";
 
 #[test]
@@ -27,31 +26,24 @@ fn mount_lab_sigterm_is_a_failed_run_and_detaches() {
     let pid = witnessed_pid(&fixture, "child-pid");
     let mut command = Command::new("/usr/bin/kill");
     command.args(["-TERM", &pid.to_string()]);
+    assert!(
+        !process_ended(pid),
+        "serving child {pid} exited before SIGTERM"
+    );
     let signal = fixture.spawn(&mut command, false, true);
     assert!(bounded_output(signal).status.success());
-    let output = output_for(parent, EXIT_WAIT);
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(process_ended(pid));
-    assert_detached_before_end(&fixture);
+    assert_failed_socket_run(&fixture, &output_for(parent, EXIT_WAIT), pid);
     peers.assert_quiet(None);
 }
 
 #[test]
 #[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
-fn mount_lab_rejected_device_write_is_a_failed_run_and_detaches() {
+fn mount_lab_rejected_device_write_fails_after_outside_unmount() {
     let fixture = Fixture::new();
     let peers = Peers::start();
     let parent = start_socket(&fixture, &peers, "lab-parent");
     let pid = witnessed_pid(&fixture, "child-pid");
-    let before = peers.silence_file();
-    let request = launch(
-        &fixture,
-        UID,
-        GID,
-        "/usr/bin/cat",
-        &[fixture.mount.join("one").as_os_str()],
-    );
-    let request = peers.wait_for_file_call(&fixture, before, pid, request);
+    let request = peers.hold_file_read(&fixture, pid);
 
     // The peer holds the RPC reply until the forced unmount has aborted the
     // kernel request. The Lab child then attempts the real device write.
@@ -64,55 +56,71 @@ fn mount_lab_rejected_device_write_is_a_failed_run_and_detaches() {
     peers.resume_file();
 
     let output = output_for(parent, EXIT_WAIT);
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_failed_socket_run(&fixture, &output, pid);
     let diagnostic = String::from_utf8_lossy(&output.stderr);
     assert!(
-        diagnostic.contains("UnacceptedWrite") && diagnostic.contains("writes accepted: false"),
+        diagnostic.contains("UnacceptedWrite, closing clean: true, writes accepted: false"),
         "{diagnostic}"
     );
-    assert!(process_ended(pid));
-    assert_detached_before_end(&fixture);
     peers.assert_quiet(None);
 }
 
 fn check_mark(after_answer: bool) {
     let fixture = Fixture::new();
     let mut peers = Peers::start();
-    let parent = start_socket(&fixture, &peers, "lab-parent-short");
+    let mut parent = start_socket(&fixture, &peers, "lab-parent-short");
     let pid = witnessed_pid(&fixture, "child-pid");
     let mark = fixture.sending_mark().unwrap();
     let deadline = BootDeadline::at(mark);
     let clock = SystemClock::polling();
-    assert!(poll_awake(EXIT_WAIT, || deadline
-        .remaining(clock.boot().unwrap())
-        <= NEAR_MARK));
-    let idle = after_answer.then(|| peers.witness_idle_callback_answer());
-    assert!(!process_ended(pid), "child already exited before the mark");
+    let idle = after_answer.then(|| {
+        assert!(poll_awake(EXIT_WAIT, || deadline
+            .remaining(clock.boot().unwrap())
+            <= IDLE_PROBE_WINDOW));
+        let idle = peers.witness_idle_callback_answer(Some(deadline));
+        let left = deadline.remaining(clock.boot().unwrap());
+        assert!(
+            !left.is_zero(),
+            "idle answer was not witnessed before the mark"
+        );
+        println!("idle callback answer witnessed with {left:?} left to the mark");
+        idle
+    });
+    peers.fence_before_mark(mark);
+    assert!(
+        !process_ended(pid),
+        "serving child {pid} exited by the post-fence check"
+    );
+    let parent_status = parent.child.try_wait().unwrap();
+    assert!(
+        parent_status.is_none(),
+        "parent exited by the post-fence check: {parent_status:?}"
+    );
     let before = clock.sample().unwrap();
     assert!(
-        before.boot < mark,
-        "no live child witnessed just before the mark"
+        before.boot < mark && before.doubt.boot == 0,
+        "could not prove child and parent liveness after the fence and before the mark"
     );
     let until = before
         .awake
         .checked_add(deadline.remaining(before.boot) + EXIT_WAIT)
         .unwrap();
 
-    peers.fence_before_mark(mark);
     let output = output_until(parent, &clock, until);
     assert!(
         clock.boot().unwrap() >= mark,
         "parent exited before the mark"
     );
-    assert_cut_off(&fixture, &output, pid);
+    let detach_proof = observe_detached_before_end(&fixture);
     let detached = clock.awake().unwrap();
     assert!(detached < until, "detach proof exceeded the fixture budget");
+    assert_cut_off_with(detach_proof, &output, pid);
     let last_packet = peers.assert_quiet(Some(mark));
     if let Some(idle) = idle {
         peers.assert_callback_exchange(idle);
     }
     println!(
-        "mark boot ns {}, last live observation awake ns {}, exit and detach proved awake ns {}, last peer packet awake ns {}",
+        "mark boot ns {}, last live observation awake ns {}, detach proved awake ns {}, last peer packet awake ns {}",
         mark.as_nanos(),
         before.awake.as_nanos(),
         detached.as_nanos(),
@@ -143,7 +151,7 @@ fn parent_loss_inside_namespace() {
     let peers = Peers::start();
     let mut parent = start_socket(&fixture, &peers, "lab-parent");
     let pid = witnessed_pid(&fixture, "child-pid");
-    let idle = after_answer.then(|| peers.witness_idle_callback_answer());
+    let idle = after_answer.then(|| peers.witness_idle_callback_answer(None));
     let (timely, kill_started, parent_exit, child_exit) =
         assert_parent_loss(&fixture, &mut parent, pid, "Lab mount");
     let last_packet = peers.assert_quiet(None);

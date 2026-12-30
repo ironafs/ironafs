@@ -603,7 +603,7 @@ jobs:
             lab::mount_lab_crosses_to_the_second_model_over_loopback
             lab::sending_mark_ends_a_pending_crossing_and_detaches
             lab_shutdown::mount_lab_sigterm_is_a_failed_run_and_detaches
-            lab_shutdown::mount_lab_rejected_device_write_is_a_failed_run_and_detaches
+            lab_shutdown::mount_lab_rejected_device_write_fails_after_outside_unmount
             lab_shutdown::mount_lab_mark_ends_idle_child_and_detaches
             lab_shutdown::mount_lab_mark_ends_child_after_idle_answer_and_detaches
             lab_shutdown::mount_lab_parent_death_ends_idle_child_and_releases_namespace

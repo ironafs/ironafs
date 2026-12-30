@@ -111,7 +111,7 @@ fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut 
     }
 }
 
-fn observe_detached_before_end(fixture: &Fixture) -> Result<(), String> {
+pub(super) fn observe_detached_before_end(fixture: &Fixture) -> Result<(), String> {
     let end = BootDeadline::at(fixture.run_end().expect("missing fixture run end"));
     let clock = SystemClock::polling();
     verify_detached_before_end(|| is_mounted(&fixture.mount), &clock, end)
@@ -144,7 +144,7 @@ pub(super) fn assert_cut_off(fixture: &Fixture, output: &Output, pid: u32) {
 }
 
 #[track_caller]
-fn assert_cut_off_with(detached: Result<(), String>, output: &Output, pid: u32) {
+pub(super) fn assert_cut_off_with(detached: Result<(), String>, output: &Output, pid: u32) {
     detached.unwrap_or_else(|reason| panic!("{reason}"));
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let diagnostic = String::from_utf8_lossy(&output.stderr);

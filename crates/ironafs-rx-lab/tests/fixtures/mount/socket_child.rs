@@ -46,7 +46,7 @@ fn main() -> ExitCode {
             early = start
                 .to_str()
                 .and_then(|word| word.parse::<u64>().ok())
-                .and_then(|start| start.checked_add(6_000_000_000))
+                .and_then(|start| start.checked_add(14_000_000_000))
                 .ok_or(io::ErrorKind::InvalidInput)?
                 .to_string();
             OsStr::new(&early)

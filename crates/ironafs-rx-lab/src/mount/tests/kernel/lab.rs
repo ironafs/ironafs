@@ -172,7 +172,7 @@ fn mount_lab_answers_a_fileserver_call_while_idle() {
         format!("{} 644\n", SOCKET_BYTES.len()).as_bytes()
     );
 
-    let idle = peers.witness_idle_callback_answer();
+    let idle = peers.witness_idle_callback_answer(None);
     let data = client(&fixture, "/usr/bin/cat", &[one.as_os_str()]);
     assert_success(&data);
     assert_eq!(data.stdout, SOCKET_BYTES);
@@ -200,31 +200,10 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
         let parent = start_short(&fixture, &peers, None);
         let pid = witnessed_pid(&fixture, "child-pid");
         let mark = fixture.sending_mark().unwrap();
-        let pending = (action != "idle").then(|| {
-            let before = peers.silence_file();
-            let request = launch(
-                &fixture,
-                UID,
-                GID,
-                "/usr/bin/cat",
-                &[fixture.mount.join("one").as_os_str()],
-            );
-            peers.wait_for_file_call(&fixture, before, pid, request)
-        });
+        let pending = (action != "idle").then(|| peers.hold_file_read(&fixture, pid));
         if action == "killed" {
             kill_serving_process(&fixture);
-            let output = output_for(parent, WITNESS_WAIT);
-            assert_detached_before_end(&fixture);
-            assert_eq!(output.status.code(), Some(2), "{output:?}");
-            let diagnostic = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                !diagnostic.contains("detach was not proved")
-                    && !diagnostic.contains("unconfirmed")
-                    && !diagnostic.contains("detach timed out")
-                    && !diagnostic.contains("unreaped process"),
-                "{output:?}"
-            );
-            assert!(process_ended(pid));
+            assert_failed_socket_run(&fixture, &output_for(parent, WITNESS_WAIT), pid);
         } else {
             peers.fence_before_mark(mark);
             assert_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid);
@@ -240,6 +219,26 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
     }
 }
 
+#[track_caller]
+pub(super) fn assert_failed_socket_run(fixture: &Fixture, output: &Output, pid: u32) {
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_detached_before_end(fixture);
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    for complaint in [
+        "detach was not proved",
+        "unconfirmed",
+        "detach timed out",
+        "unreaped process",
+        "clock sample failed during detach",
+        "failed to start:",
+        "wait failed:",
+        "kill failed:",
+    ] {
+        assert!(!diagnostic.contains(complaint), "{output:?}");
+    }
+    assert!(process_ended(pid), "serving child {pid} is still running");
+}
+
 #[test]
 fn socket_parent_loss_inside_namespace() {
     if env::var(ACTION).as_deref() != Ok("socket-parent-loss") {
@@ -249,15 +248,7 @@ fn socket_parent_loss_inside_namespace() {
     let peers = Peers::start();
     let mut parent = start_short(&fixture, &peers, None);
     let pid = witnessed_pid(&fixture, "child-pid");
-    let before = peers.silence_file();
-    let request = launch(
-        &fixture,
-        UID,
-        GID,
-        "/usr/bin/cat",
-        &[fixture.mount.join("one").as_os_str()],
-    );
-    let request = peers.wait_for_file_call(&fixture, before, pid, request);
+    let request = peers.hold_file_read(&fixture, pid);
     let (timely, kill_started, parent_exit, child_exit) =
         assert_parent_loss(&fixture, &mut parent, pid, "busy socket mount");
     assert_client_failed(&request_output(request));
