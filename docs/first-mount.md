@@ -40,6 +40,7 @@ ironafs-rx-mount mount-lab MOUNTPOINT OUTER-MOUNT-NAMESPACE UID GID CELL VOLUME 
 
 Use a base read/write volume name and two individual IPv4 endpoints with
 nonzero ports. The serving child binds one IPv4 socket on callback port 7001.
+It can answer eligible fileserver callbacks while idle.
 Standard error identifies the real endpoints and warns that the contents are
 unauthenticated. The sending mark is 90 seconds after the parent starts its
 boot-clock budget. The run's outer limit is 120 seconds, including detach.
