@@ -442,3 +442,43 @@ fn f98b_failed_sample_after_last_permitted_sleep_latches_timeout() {
         "{diag}"
     );
 }
+
+#[test]
+fn f98b_failed_sample_after_slow_launch_observes_boot_and_latches_timeout() {
+    let clock = new_clock();
+    let times = custom_times(&clock, Duration::from_millis(10), Duration::from_secs(30));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let elapsed = Rc::new(RefCell::new(Duration::ZERO));
+    let mut child = StubProcess::unreapable_child(Rc::clone(&log), Rc::clone(&elapsed));
+    let mut ops = StubOps::new(&clock, Rc::clone(&log), Rc::clone(&elapsed));
+    let mut forced = CommandSpec::hung(DetachKind::ForcedLazy, 2010);
+    forced.spawn_cost = Duration::from_millis(9_990);
+    forced.fail_clock_on_spawn = Some(ClockKind::Awake);
+    forced.advance_on_try_wait = Some((1, Duration::from_millis(10)));
+    ops.push_command(forced);
+
+    let report = supervise_timed_parent(
+        Path::new(TARGET),
+        MOUNT_ID,
+        times,
+        RunMode::Lab.detach_wait(),
+        &clock,
+        &mut child,
+        &mut ops,
+    );
+
+    assert_eq!(report.verdict, RunVerdict::CutOff);
+    assert_eq!(exit_status(&report), 1);
+    assert_eq!(ops.sleeps, 1, "must not sleep after failed cutoff sample");
+    assert!(
+        report.detach.timed_out,
+        "expired budget observed via boot on failed cutoff sample must report timed out"
+    );
+    assert!(!report.detach.timely);
+    let diag = diagnostics(&report.detach);
+    assert!(diag.contains("detach timed out"), "{diag}");
+    assert!(
+        diag.contains("clock sample failed during detach:"),
+        "{diag}"
+    );
+}

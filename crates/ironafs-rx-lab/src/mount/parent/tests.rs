@@ -317,6 +317,7 @@ struct CommandSpec {
     fail_try_wait_at_call: Option<usize>,
     advance_on_try_wait: Option<(usize, Duration)>,
     spawn_cost: Duration,
+    fail_clock_on_spawn: Option<ClockKind>,
 }
 
 impl CommandSpec {
@@ -335,6 +336,7 @@ impl CommandSpec {
             fail_try_wait_at_call: None,
             advance_on_try_wait: None,
             spawn_cost: Duration::ZERO,
+            fail_clock_on_spawn: None,
         }
     }
 
@@ -349,6 +351,7 @@ impl CommandSpec {
             fail_try_wait_at_call: None,
             advance_on_try_wait: None,
             spawn_cost: Duration::ZERO,
+            fail_clock_on_spawn: None,
         }
     }
 }
@@ -439,6 +442,9 @@ impl<'a> ParentOps for StubOps<'a> {
         if !spec.spawn_cost.is_zero() {
             self.clock.advance(spec.spawn_cost).unwrap();
             *self.elapsed.borrow_mut() += spec.spawn_cost;
+        }
+        if let Some(clock_kind) = spec.fail_clock_on_spawn {
+            self.clock.set_failing(clock_kind, true);
         }
         if spec.fail_spawn {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "spawn failed"));
