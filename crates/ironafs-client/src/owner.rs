@@ -82,6 +82,7 @@ enum Admission {
 enum OpenRefusal {
     Rpc(RpcError),
     IdentityExhausted,
+    Allocation,
 }
 
 impl From<RpcError> for OpenRefusal {
@@ -129,6 +130,8 @@ pub struct Owner<'a, D> {
     closing_permit: Option<Context<'a>>,
     sequence: u64,
     used: bool,
+    #[cfg(test)]
+    link_limit: usize,
     pending_read: Option<u64>,
     deferred_file_retirement: Option<ConnId>,
     kind_records: kinds::KindRecords<'a>,
@@ -183,6 +186,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
             closing_permit: None,
             sequence: 0,
             used: false,
+            #[cfg(test)]
+            link_limit: IDENTITIES,
             pending_read: None,
             deferred_file_retirement: None,
             kind_records: kinds::KindRecords::default(),
@@ -225,7 +230,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
         'a: 'account,
     {
         let mut owner: Owner<'account, D> = self;
-        if owner.sequence != 0 || owner.kind_charge.is_some() {
+        if owner.used
+            || owner.sequence != 0
+            || owner.count != 0
+            || owner.shutdown
+            || owner.service_lost
+            || owner.veto
+            || owner.stopped().is_some()
+            || owner.kind_charge.is_some()
+        {
             return Err(ReserveError::Busy);
         }
         owner.machine = owner.machine.with_safety(account)?;
@@ -287,7 +300,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// # Errors
     ///
     /// Refuses an unavailable policy, unsupported class, unusable time or
-    /// endpoint, or exhaustion of the reserved identity table.
+    /// endpoint, unavailable storage, or exhaustion of the reserved identity table.
     pub fn open(
         &mut self,
         kind: Server,
@@ -299,7 +312,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.open_link(kind, peer, service, class)
             .map_err(|refusal| match refusal {
                 OpenRefusal::Rpc(error) => error,
-                OpenRefusal::IdentityExhausted => RpcError::NotSent(NotSentCause::Admission),
+                OpenRefusal::IdentityExhausted | OpenRefusal::Allocation => {
+                    RpcError::NotSent(NotSentCause::Admission)
+                }
             })
     }
 
@@ -365,9 +380,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
         // A full live table implies that Rx has already used every identity.
         // Let Rx record the bound refusal in its original place.
         if self.links.len() < IDENTITIES {
+            let limit = IDENTITIES;
+            #[cfg(test)]
+            let limit = limit.min(self.link_limit);
             self.links
-                .reserve_bounded(IDENTITIES)
-                .map_err(|_| OpenRefusal::IdentityExhausted)?;
+                .reserve_bounded(limit)
+                .map_err(|_| OpenRefusal::Allocation)?;
         }
         let mut opened = None;
         let mut outcome = None;
@@ -390,6 +408,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             Some(Err(OpenError::Bound | OpenError::Redraws)) => {
                 return Err(OpenRefusal::IdentityExhausted);
             }
+            Some(Err(OpenError::Allocation)) => return Err(OpenRefusal::Allocation),
             _ => return Err(refused.into()),
         }
         Ok(Connection {

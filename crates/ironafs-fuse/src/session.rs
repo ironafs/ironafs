@@ -12,7 +12,9 @@
 //! owed.
 
 use core::sync::atomic::{AtomicU64, Ordering};
-use ironafs_vfs::{Account, Allocation, ReserveError, SortedMap};
+use ironafs_vfs::SortedMap;
+#[cfg(any(test, feature = "direct-mount"))]
+use ironafs_vfs::{Account, Allocation, ReserveError};
 
 use crate::reply::Reply;
 use crate::request::{self, DecodeError, Header, Malformed, Phase, Request, RequestError};
@@ -46,6 +48,7 @@ pub struct Session {
     /// [`MAX_PENDING`].
     pending: SortedMap<u64, ()>,
     serial_safety: bool,
+    #[cfg(any(test, feature = "direct-mount"))]
     terminal: Option<Vec<[u8; crate::reply::HEADER_SIZE]>>,
     /// The id of the INIT whose reply token is outstanding, if any,
     /// whether the INIT was decoded or refused: one at a time, so one INIT
@@ -54,12 +57,14 @@ pub struct Session {
 }
 
 /// The serial codec state and the receipts for its fixed storage.
+#[cfg(any(test, feature = "direct-mount"))]
 #[derive(Debug)]
 pub(crate) struct DirectSession<'a> {
     session: Session,
     _charges: [Allocation<'a>; 2],
 }
 
+#[cfg(any(test, feature = "direct-mount"))]
 impl<'a> DirectSession<'a> {
     /// The last pending slot serves local terminal replies and malformed
     /// requests owed an error. The loop finishes each reply before receiving
@@ -153,6 +158,7 @@ impl Session {
             phase: Phase::AwaitingInit,
             pending: SortedMap::new(),
             serial_safety: false,
+            #[cfg(any(test, feature = "direct-mount"))]
             terminal: None,
             init: None,
         }
@@ -246,6 +252,7 @@ impl Session {
         self.accept(reply).map(Reply::into_bytes)
     }
 
+    #[cfg(any(test, feature = "direct-mount"))]
     fn finish_with<T>(
         &mut self,
         reply: Reply,

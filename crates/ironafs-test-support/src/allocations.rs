@@ -33,6 +33,7 @@
 //! }
 //!
 //! observe ironafs-rx-lab mount::adapter::tests::safety
+//! observe ironafs-rx-lab mount::helper::tests::arm_burst_does_not_wait_for_helper
 //! observe ironafs-rx creating_and_draining_ack_at_queue_limit_allocates_nothing
 //! observe ironafs-fuse direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot
 //! observe ironafs-client lab_refusal_after_an_indeterminate_send_preserves_possible_handoff

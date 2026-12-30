@@ -24,7 +24,7 @@ use ironafs_fuse::driver::Device;
 use crate::{SystemRandom, model::ModelLink};
 
 use super::{
-    DETACH_WAIT, HELPER_INTERVAL, adapter, close_owner,
+    DETACH_WAIT, HELPER_INTERVAL, ServeError, adapter, close_owner,
     nonblocking::{LINUX_O_NONBLOCK, fdinfo_has_nonblocking},
     number, serve,
 };
@@ -223,8 +223,8 @@ fn run_mount(
         |owner, device| {
             check();
             let mut runner =
-                adapter::start(owner, config, second, &SystemRandom).map_err(io::Error::other)?;
-            adapter::run_prepared(device, &mut runner, storage).map_err(io::Error::other)
+                adapter::start(owner, config, second, &SystemRandom).map_err(ServeError::Setup)?;
+            Ok(adapter::run_prepared(device, &mut runner, storage)?)
         },
         |owner| {
             check();

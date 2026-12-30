@@ -8,6 +8,10 @@ use ironafs_budget::PROCESS_BYTES;
 use ironafs_test_support::allocations::AllocationProbe;
 
 use super::*;
+use crate::mount::{
+    ServeError, close_owner, serve, serve_idle,
+    tests::{bounded_output, test_command},
+};
 
 const OBSERVED: u64 = 11;
 const DONE: u64 = 12;
@@ -450,4 +454,166 @@ fn running_call_cancel_at_ceiling_allocates_nothing() {
 #[test]
 fn shutdown_with_queued_reply_at_ceiling_allocates_nothing() {
     wire_safety(NetworkCase::Shutdown, StopCause::Signal, -4, false);
+}
+
+struct ExitDevice<'a> {
+    closed: &'a AtomicUsize,
+    frames: Mutex<VecDeque<io::Result<Vec<u8>>>>,
+    receive_number: AtomicUsize,
+    first_observed: usize,
+    before: Mutex<Option<usize>>,
+    fail_write: bool,
+}
+
+impl Device for ExitDevice<'_> {
+    fn receive(&self, out: &mut [u8]) -> io::Result<usize> {
+        if self.receive_number.fetch_add(1, Ordering::Relaxed) == self.first_observed {
+            let mut before = lock(&self.before);
+            *before = Some(AllocationProbe::count());
+        }
+        let Some(bytes) = lock(&self.frames).pop_front().transpose()? else {
+            return Ok(0);
+        };
+        out[..bytes.len()].copy_from_slice(&bytes);
+        Ok(bytes.len())
+    }
+
+    fn send(&self, reply: &[u8]) -> io::Result<usize> {
+        if self.fail_write && reply[8..16] == 2_u64.to_le_bytes() {
+            return Err(io::Error::from_raw_os_error(13));
+        }
+        Ok(reply.len())
+    }
+}
+
+impl Drop for ExitDevice<'_> {
+    fn drop(&mut self) {
+        use std::io::Write as _;
+
+        AllocationProbe::unchanged(lock(&self.before).unwrap());
+        assert_eq!(self.closed.load(Ordering::Relaxed), 1);
+        writeln!(io::stdout().lock(), "device dropped").unwrap();
+    }
+}
+
+const EXIT_CASE: &str = "IRONAFS_MOUNT_EXIT_CASE";
+
+#[test]
+fn observed_exit_child() {
+    let Ok(case) = std::env::var(EXIT_CASE) else {
+        return;
+    };
+    let (mode, ending) = case.split_once('/').unwrap();
+    let mut frames = VecDeque::from([Ok(init(7, 23))]);
+    match ending {
+        "eof" => {}
+        "read" => frames.push_back(Err(io::Error::from_raw_os_error(13))),
+        "write" => frames.push_back(Ok(frame(25, 2, 1, &[0; 24]))),
+        "init" => frames[0] = Ok(init(7, 22)),
+        _ => panic!("unknown exit case"),
+    }
+    let closed = AtomicUsize::new(0);
+    let device = ExitDevice {
+        closed: &closed,
+        frames: Mutex::new(frames),
+        receive_number: AtomicUsize::new(0),
+        first_observed: usize::from(ending != "init"),
+        before: Mutex::new(None),
+        fail_write: ending == "write",
+    };
+    drop(lock(&device.frames));
+    AllocationProbe::verify();
+    let account = Account::new(PROCESS_BYTES);
+    let clock = SeededClock::from_seed(4);
+    let random = SeededRng::new(9);
+    let cell = CellName::new(b"model.invalid").unwrap();
+    let link = IdleLink {
+        models: Some(ModelLink::new(Models::new().unwrap())),
+        clock: &clock,
+        waits: VecDeque::from([(Duration::ZERO, device_hint(DEVICE_HINT)); 4]),
+        closed: &closed,
+        advance_on_close: Duration::ZERO,
+        late_read: None,
+        claim_input: None,
+    };
+    let interval = Duration::from_secs(5);
+    with_owner(link, &cell, &clock, &random, |owner| -> io::Result<()> {
+        let owner = owner.with_allowed_endpoints(&ENDPOINTS);
+        if mode == "idle" {
+            let owner = owner.with_idle_service(Arc::new(Flag::default())).unwrap();
+            let (mut owner, storage) = prepare(owner, &account).unwrap();
+            let _ordinary = account
+                .reserve(account.ceiling() - account.reserved())
+                .unwrap();
+            serve_idle(device, interval, |device| {
+                let runner = start(&mut owner, model_config(UID), None, &random)
+                    .map_err(ServeError::Setup)?;
+                Ok(run_idle_prepared(device, runner, IdleLink::close, storage)?)
+            });
+        }
+        let (mut owner, storage) = prepare(owner, &account).unwrap();
+        let _ordinary = account
+            .reserve(account.ceiling() - account.reserved())
+            .unwrap();
+        serve(
+            device,
+            interval,
+            &mut owner,
+            |owner, device| {
+                let mut runner =
+                    start(owner, model_config(UID), None, &random).map_err(ServeError::Setup)?;
+                Ok(run_prepared(device, &mut runner, storage)?)
+            },
+            |owner| {
+                close_owner(owner);
+                closed.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn guarded_wrappers_exit_without_allocating() {
+    use std::process::Stdio;
+
+    for mode in ["blocking", "idle"] {
+        for ending in ["eof", "read", "write", "init"] {
+            let case = format!("{mode}/{ending}");
+            let output = bounded_output(
+                test_command("mount::adapter::tests::safety::observed_exit_child")
+                    .env(EXIT_CASE, &case)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.code(),
+                Some(i32::from(ending != "eof")),
+                "{case}: {stderr}"
+            );
+            assert!(output.stdout.ends_with(b"device dropped\n"), "{case}");
+            let detail = match (mode, ending) {
+                (_, "eof") => "",
+                ("blocking", "read") => "fuse device receive failed: ",
+                ("blocking", "write") => "fuse device send failed: ",
+                ("blocking", "init") => "fuse init refused: ",
+                (_, "read") => "ReceiveError, closing clean: true, writes accepted: true",
+                (_, "write") => "UnacceptedWrite, closing clean: true, writes accepted: false",
+                (_, "init") => "RefusedInit, closing clean: true, writes accepted: true",
+                _ => panic!("unknown exit case"),
+            };
+            if detail.is_empty() {
+                assert!(stderr.is_empty(), "{case}: {stderr}");
+            } else {
+                assert!(
+                    stderr.starts_with("mount service failed: "),
+                    "{case}: {stderr}"
+                );
+                assert!(stderr.contains(detail), "{case}: {stderr}");
+            }
+        }
+    }
 }

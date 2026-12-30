@@ -325,9 +325,9 @@ fn serving_case() {
             fixture.mark("starting");
             if action == "failed-start" {
                 fixture.wait_for("refuse-start");
-                return Err(io::ErrorKind::TimedOut.into());
+                return Err(io::Error::from(io::ErrorKind::TimedOut).into());
             }
-            serve_direct_blocking(device, core, BINDING).map_err(io::Error::other)
+            Ok(serve_direct_blocking(device, core, BINDING)?)
         },
         |_| fixture.mark("closed"),
     );

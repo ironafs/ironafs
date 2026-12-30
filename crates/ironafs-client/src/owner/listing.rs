@@ -968,6 +968,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     ListingError::call(procedure, &super::CallError::Rpc(error))
                 }
                 OpenRefusal::IdentityExhausted => ListingError::IdentityExhausted(procedure),
+                OpenRefusal::Allocation => ListingError::Allocation,
             })?;
         if let Some(uuid) = identity {
             self.file_connection = Some((connection, uuid));

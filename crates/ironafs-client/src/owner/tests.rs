@@ -792,6 +792,41 @@ fn funded_owner_keeps_charges_when_moved() {
 }
 
 #[test]
+fn safety_funding_refuses_used_closed_and_stopped_owners() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let site = Site::new();
+    let watch = Arc::new(Flag::default());
+    let idle = site.owner().with_idle_service(watch.clone()).unwrap();
+    assert!(idle.with_safety(&account).is_ok());
+
+    for (state, close) in [
+        ("sampled", None),
+        ("closed", Some(Close::Shutdown)),
+        ("lost", Some(Close::ServiceLost)),
+    ] {
+        let mut owner = site.owner();
+        if let Some(close) = close {
+            owner.close(close);
+        } else {
+            owner.sample().unwrap();
+        }
+        assert_eq!(
+            owner.with_safety(&account).unwrap_err(),
+            ironafs_budget::ReserveError::Busy,
+            "{state}"
+        );
+        assert_eq!(account.reserved(), 0);
+    }
+    let stopped = site.owner().with_idle_service(watch.clone()).unwrap();
+    watch.fire();
+    assert_eq!(
+        stopped.with_safety(&account).unwrap_err(),
+        ironafs_budget::ReserveError::Busy
+    );
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
 fn funded_owner_refuses_to_replace_its_callback_storage() {
     let account = Account::new(ironafs_budget::PROCESS_BYTES);
     let site = Site::new();

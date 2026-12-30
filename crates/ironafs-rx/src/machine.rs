@@ -133,6 +133,8 @@ pub struct Machine<'a> {
     reads: usize,
     counts: Counts,
     safety: Option<Allocation<'a>>,
+    #[cfg(test)]
+    open_limits: Option<[usize; 3]>,
 }
 
 impl<'a> Machine<'a> {
@@ -310,12 +312,15 @@ impl<'a> Machine<'a> {
                 && !self.live.contains_key(&id)
                 && !self.pairs.contains_key(&(epoch, id))
             {
-                if self.live.reserve_bounded(IDENTITIES).is_err()
-                    || self.handles.reserve_bounded(IDENTITIES).is_err()
-                    || self.pairs.reserve_bounded(IDENTITIES).is_err()
+                let limits = [IDENTITIES; 3];
+                #[cfg(test)]
+                let limits = self.open_limits.unwrap_or(limits);
+                let [live_limit, handles_limit, pairs_limit] = limits;
+                if self.live.reserve_bounded(live_limit).is_err()
+                    || self.handles.reserve_bounded(handles_limit).is_err()
+                    || self.pairs.reserve_bounded(pairs_limit).is_err()
                 {
-                    self.counts.bound = self.counts.bound.saturating_add(1);
-                    return Err(OpenError::Bound);
+                    return Err(OpenError::Allocation);
                 }
                 self.pairs.insert((epoch, id), ());
                 self.handles.insert(open.handle, id);

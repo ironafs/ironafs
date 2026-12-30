@@ -26,7 +26,7 @@ use ironafs_fuse::driver::Device;
 use ironafs_time::{AwakeDeadline, BootDeadline, Clock};
 
 use crate::mount::{
-    HELPER_INTERVAL, LabMount, RunMode, RunTimes, RunVerdict, adapter, close_owner,
+    HELPER_INTERVAL, LabMount, RunMode, RunTimes, RunVerdict, ServeError, adapter, close_owner,
     limit::{
         self, ChildEnd, STEP, SampleFault, TimedDevice, clean_sample, detach_step, watch_mark,
         watch_parent, with_dumps_disabled,
@@ -179,29 +179,29 @@ pub fn serve_lab(
         let _writer = writer;
         let link = MountLink::new(link, poll_device.as_fd(), &reader)?;
         adapter::with_owner(link, lab.cell(), &limit.clock, &SystemRandom, |owner| {
-            let owner = owner
-                .with_send_limit(send_limit)
-                .with_idle_service(reader.watch())
-                .map_err(|reason| {
-                    io::Error::other(format!("idle service startup refused: {reason:?}"))
-                })?;
-            let (mut owner, storage) =
-                adapter::prepare(owner, &account).map_err(io::Error::other)?;
-            let served = adapter::start(&mut owner, config, lab.second_volume(), &SystemRandom)
-                .map(|runner| {
-                    adapter::run_idle_prepared(device, runner, MountLink::close, storage)
-                });
-            let result = match served {
-                Ok(ended) => ended.map_err(io::Error::other),
-                Err(error) => {
-                    device.stopping();
-                    close_owner(&mut owner);
-                    Err(io::Error::other(error))
-                }
-            };
-            limit.check();
-            result
-        })
+            Ok((|| {
+                let owner = owner
+                    .with_send_limit(send_limit)
+                    .with_idle_service(reader.watch())
+                    .map_err(ServeError::IdleSetup)?;
+                let (mut owner, storage) =
+                    adapter::prepare(owner, &account).map_err(ServeError::Setup)?;
+                let served = adapter::start(&mut owner, config, lab.second_volume(), &SystemRandom)
+                    .map(|runner| {
+                        adapter::run_idle_prepared(device, runner, MountLink::close, storage)
+                    });
+                let result = match served {
+                    Ok(ended) => ended.map_err(ServeError::from),
+                    Err(error) => {
+                        device.stopping();
+                        close_owner(&mut owner);
+                        Err(ServeError::Setup(error))
+                    }
+                };
+                limit.check();
+                result
+            })())
+        })?
     })
 }
 

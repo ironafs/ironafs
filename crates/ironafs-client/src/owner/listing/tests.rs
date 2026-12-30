@@ -20,6 +20,26 @@ use crate::{
 
 pub(in crate::owner) mod prepared;
 
+#[test]
+fn link_reservation_refusal_is_listing_allocation_with_identities_left() {
+    let site = TestSite::new();
+    let mut owner = site.owner();
+    owner.link_limit = 0;
+    let procedure = Procedure::FetchStatus;
+    assert_eq!(
+        owner.listing_connection(procedure, Ipv4Addr::LOCALHOST, None),
+        Err(ListingError::Allocation)
+    );
+    assert_eq!(owner.outgoing_counts().bound, 0);
+    assert!(owner.links.is_empty());
+    owner.link_limit = ironafs_rx::machine::IDENTITIES;
+    assert!(
+        owner
+            .listing_connection(procedure, Ipv4Addr::LOCALHOST, None)
+            .is_ok()
+    );
+}
+
 fn accepted_ticket(owner: &mut Owner<'_, Socket>, call: Call<'_>) -> Ticket {
     owner.begin(call).unwrap();
     owner.turn();

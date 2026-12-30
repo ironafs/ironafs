@@ -344,7 +344,7 @@ fn run_script(
     let writes = device.writes.clone();
     if case == "idle-closing" {
         super::serve_idle(device, interval, |device| {
-            serve_direct(device, core, BINDING).map_err(io::Error::other)
+            Ok(serve_direct(device, core, BINDING)?)
         });
     }
     serve(
@@ -353,12 +353,12 @@ fn run_script(
         core,
         |core, device| {
             if case == "start-refused" {
-                return Err(io::ErrorKind::TimedOut.into());
+                return Err(io::Error::from(io::ErrorKind::TimedOut).into());
             }
             if case == "start-hangs" {
                 thread::sleep(Duration::from_secs(3));
             }
-            serve_direct_blocking(device, core, BINDING).map_err(io::Error::other)
+            Ok(serve_direct_blocking(device, core, BINDING)?)
         },
         |_| {
             thread::sleep(closing);
@@ -368,14 +368,14 @@ fn run_script(
     );
 }
 
-fn test_command(name: &str) -> Command {
+pub(super) fn test_command(name: &str) -> Command {
     let mut command = Command::new(env::current_exe().unwrap());
     command.args(["--exact", name, "--nocapture"]);
     command
 }
 
 #[track_caller]
-fn bounded_output(child: Child) -> Output {
+pub(super) fn bounded_output(child: Child) -> Output {
     let mut polls = 0..2_000;
     bounded_output_while(child, || polls.next().is_some())
 }

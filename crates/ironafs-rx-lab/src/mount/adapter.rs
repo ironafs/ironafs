@@ -11,7 +11,7 @@ use ironafs_client::{
     MountRequest, MountRunner, Owner, OwnerStop, Policy, SettledReply,
 };
 use ironafs_config::{CellName, Protocol};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 use ironafs_fuse::driver::serve_direct_blocking_prepared;
 use ironafs_fuse::driver::{
     Device, Direct, DirectCore, DirectEnded, DirectStorage, DriverError, Ended, HandleKind, Held,
@@ -153,7 +153,7 @@ pub(super) fn run(
     ironafs_fuse::driver::serve_direct_blocking(device, runner, BINDING)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn run_prepared(
     device: &dyn Device,
     runner: &mut Runner<'_, '_, impl Datagram>,

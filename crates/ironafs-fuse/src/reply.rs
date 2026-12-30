@@ -393,6 +393,7 @@ impl Reply {
     }
 
     /// Uses the serial driver's workspace to submit terminal replies.
+    #[cfg(any(test, feature = "direct-mount"))]
     pub(crate) fn with_bytes<T>(
         &self,
         workspace: Option<&mut [u8; HEADER_SIZE]>,

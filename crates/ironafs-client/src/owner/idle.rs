@@ -235,6 +235,8 @@ impl<D: Datagram> Owner<'_, D> {
             Acceptor::new_idle(ServiceId(1), procedures).map_err(|_| NotSentCause::Admission)?,
         );
         let now = self.observe()?;
+        // The first sample establishes the idle baseline during setup.
+        self.used = false;
         self.idle = Some(Idle {
             doubt: now.doubt,
             episodes: now.episodes,

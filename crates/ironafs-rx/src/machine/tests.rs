@@ -22,6 +22,29 @@ const NOW: Stamp = Stamp {
     episodes: 0,
 };
 
+#[test]
+fn each_open_reservation_can_fail_without_spending_an_identity() {
+    let (opened, _) = open_and_args();
+    let open = opened.live.get(&4).unwrap().open;
+    for refused in 0..3 {
+        let mut machine = Machine::new();
+        let mut limits = [IDENTITIES; 3];
+        limits[refused] = 0;
+        machine.open_limits = Some(limits);
+        let mut draw = |out: &mut [u8; 8]| {
+            *out = [0, 0, 0, 1, 0, 0, 0, 1];
+            true
+        };
+        assert_eq!(machine.open(open, &mut draw), Err(OpenError::Allocation));
+        assert_eq!(machine.counts().bound, 0, "reservation {refused}");
+        assert!(machine.pairs.is_empty());
+        assert!(machine.live.is_empty());
+        assert!(machine.handles.is_empty());
+        machine.open_limits = None;
+        assert_eq!(machine.open(open, &mut draw), Ok(()));
+    }
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "rule 7: the test supplies its clock"
