@@ -17,8 +17,6 @@ use ironafs_test_support::mount_journal::{
     Datagram as JournalPacket, Observation, Receive, ResultCode, check,
 };
 
-const FETCH_STATUS: u32 = 132;
-const FETCH_DATA: u32 = 65_537;
 const READ: u64 = 4;
 const FILE: u32 = 4;
 
@@ -266,16 +264,7 @@ impl Datagram for JournalLink<'_> {
             // The planning status is complete. Queue the break while DATA is
             // waiting for a retry, before the request reaches the server.
             journal.break_queued = true;
-            let head = SendHeader {
-                epoch: 0x8000_0180,
-                connection: 4,
-                call: 1,
-                serial: 1,
-                service: ServiceId(1),
-            };
-            let mut reset = [0; 48];
-            reset[..4].copy_from_slice(&213_u32.to_be_bytes());
-            let bytes = crate::model::packet(head, 1, 1, 5, &reset);
+            let bytes = claim_break_packet();
             journal
                 .trace
                 .push(Observation::Queued(packet(peer, &bytes, false)));
