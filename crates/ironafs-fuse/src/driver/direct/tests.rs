@@ -22,7 +22,8 @@ use crate::driver::driver_support::{
     reply_header, statfs_frame, statx_frame,
 };
 
-use crate::request::FrameError;
+use crate::reply::HEADER_SIZE;
+use crate::request::{FrameError, Request};
 
 const UID: u32 = 1_000;
 const FILE: u64 = 8;
@@ -60,6 +61,7 @@ enum WriteFault {
 }
 
 struct TestDevice {
+    terminal_address: Option<usize>,
     pending: Mutex<VecDeque<io::Result<Vec<u8>>>>,
     replies: Mutex<Vec<Vec<u8>>>,
     fault: Option<(u64, WriteFault)>,
@@ -86,6 +88,11 @@ impl Device for TestDevice {
     }
 
     fn send(&self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some(address) = self.terminal_address
+            && bytes.len() == HEADER_SIZE
+        {
+            assert_eq!(bytes.as_ptr().addr(), address);
+        }
         let (_, _, id) = reply_header(bytes);
         lock(&self.events).push(Event::Write(id));
         if let Some((expected, cause)) = self.stop_on_write
@@ -327,6 +334,7 @@ fn pair(requests: impl IntoIterator<Item = Vec<u8>>) -> (TestDevice, TestCore) {
     let binding = mint.attach();
     (
         TestDevice {
+            terminal_address: None,
             pending: Mutex::new(requests.into_iter().map(Ok).collect()),
             replies: Mutex::default(),
             fault: None,
@@ -361,10 +369,6 @@ fn pair(requests: impl IntoIterator<Item = Vec<u8>>) -> (TestDevice, TestCore) {
 
 fn serve_pair(device: &TestDevice, core: &mut TestCore) -> Result<Ended, DriverError> {
     serve_direct_blocking(device, core, core.binding)
-}
-
-fn direct_state(core: &TestCore) -> DirectState {
-    DirectState::new(core.root(), core.binding, false).unwrap()
 }
 
 fn headers(device: &TestDevice) -> Vec<(u32, i32, u64)> {
@@ -436,6 +440,26 @@ fn late_interrupt_ignored() {
             Receive
         ]
     );
+}
+
+struct DirectStateFixture<'a> {
+    state: DirectState<'a>,
+    _buffer: Vec<u8>,
+    _charges: [Allocation<'a>; 2],
+}
+
+fn direct_state<'a>(core: &TestCore, account: &'a Account) -> DirectStateFixture<'a> {
+    let DirectStorage {
+        _charges: charges,
+        buffer,
+        session,
+        handles,
+    } = DirectStorage::new(account).unwrap();
+    DirectStateFixture {
+        state: DirectState::new(core.root(), core.binding, false, session, handles).unwrap(),
+        _buffer: buffer,
+        _charges: charges,
+    }
 }
 
 #[test]
@@ -510,7 +534,9 @@ fn unclear_write_ends_mount() {
 
     let (mut device, mut core) = pair([]);
     device.fault = Some((3, WriteFault::Short));
-    let mut state = direct_state(&core);
+    let account = Account::new(PROCESS_BYTES);
+    let mut fixture = direct_state(&core, &account);
+    let state = &mut fixture.state;
     state
         .serve_frame(&device, &mut core, &default_init_frame())
         .unwrap();
@@ -1396,7 +1422,9 @@ fn handle_number_of_a_refused_open_is_not_given_again() {
 #[test]
 fn exhausted_handle_numbers_refuse_open_after_release() {
     let (device, mut core) = pair([]);
-    let mut state = direct_state(&core);
+    let account = Account::new(PROCESS_BYTES);
+    let mut fixture = direct_state(&core, &account);
+    let state = &mut fixture.state;
     state.handles.next = Some(u64::MAX);
     for request in [
         default_init_frame(),
@@ -1840,4 +1868,184 @@ fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
             Receive,
         ]
     );
+}
+
+fn saturated_direct_storage(account: &Account) -> DirectStorage<'_> {
+    let mut storage = DirectStorage::new(account).unwrap();
+    let session = &mut storage.session;
+    let init = default_init_frame();
+    let (_, Request::Init { reply }) = session.decode(&init).unwrap() else {
+        panic!("init refused");
+    };
+    let config = crate::init::InitConfig::new(4096, 131_072, 12, 9, 1).unwrap();
+    session.finish(reply.answer(&config).0).unwrap();
+    for unique in 2..=4096 {
+        session
+            .decode(&getattr_frame(unique, FILE, UID, None))
+            .unwrap();
+    }
+    storage
+}
+
+#[test]
+fn direct_ingress_keeps_a_token_for_release() {
+    let account = Account::new(PROCESS_BYTES);
+    let mut storage = saturated_direct_storage(&account);
+    let session = &mut storage.session;
+    assert!(matches!(
+        session.decode(&getattr_frame(4097, FILE, UID, None)),
+        Err(DecodeError::Request(error)) if error.malformed == Malformed::Overloaded
+    ));
+    let bytes = frame(18, 4098, FILE, UID, &[0; 24]);
+    assert!(matches!(
+        session.decode(&bytes),
+        Ok((_, Request::Release { .. }))
+    ));
+    assert_eq!(session.pending(), 4096);
+    assert!(matches!(
+        session.decode(&getattr_frame(2, FILE, UID, None)),
+        Err(DecodeError::Request(error)) if error.malformed == Malformed::DuplicateUnique
+    ));
+}
+
+#[test]
+fn startup_refuses_each_driver_reservation_and_returns_prior_charges() {
+    let mut required = 0;
+    for bytes in [
+        1_052_672,
+        32_768,
+        16,
+        1_024 * core::mem::size_of::<(u64, HandleKind, HandleCap)>(),
+    ] {
+        required += bytes;
+        let account = Account::new(required - 1);
+        assert_eq!(
+            DirectStorage::new(&account).unwrap_err(),
+            ReserveError::Busy
+        );
+        assert_eq!(account.reserved(), 0);
+        assert_eq!(account.faults(), 0);
+    }
+    let account = Account::new(required);
+    let storage = DirectStorage::new(&account).unwrap();
+    assert_eq!(account.reserved(), required);
+    drop(storage);
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn direct_loop_writes_terminal_success_and_refusal_from_the_startup_workspace() {
+    let account = Account::new(PROCESS_BYTES);
+    let storage = DirectStorage::new(&account).unwrap();
+    let (mut device, mut core) = pair([
+        default_init_frame(),
+        open_frame(2, FILE, UID, 0),
+        release_frame(3, FILE, 1),
+        opendir_frame(4, DIR, UID, 0),
+        releasedir_frame(5, DIR, 2),
+        frame(4095, 6, FILE, UID, &[]),
+        destroy_frame(7),
+    ]);
+    device.terminal_address = storage.session.terminal_address();
+    assert!(device.terminal_address.is_some());
+    let binding = core.binding;
+    let ordinary = account
+        .reserve(account.ceiling() - account.reserved())
+        .unwrap();
+    let ended = serve_direct_prepared(&device, &mut core, binding, storage).unwrap();
+    assert_eq!(ended.stopped.cause, StopCause::Destroy);
+    assert!(ended.writes_accepted);
+    assert_eq!(
+        headers(&device),
+        [
+            (80, 0, 1),
+            (32, 0, 2),
+            (16, 0, 3),
+            (32, 0, 4),
+            (16, 0, 5),
+            (16, -95, 6),
+            (16, 0, 7),
+        ]
+    );
+    assert!(lock(&device.events).contains(&Event::Release(HandleKind::File, NodeId(FILE))));
+    assert!(lock(&device.events).contains(&Event::Release(HandleKind::Directory, NodeId(DIR))));
+    assert_eq!(account.reserved(), ordinary.bytes());
+    drop(ordinary);
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot() {
+    let account = Account::new(PROCESS_BYTES);
+    let mut storage = saturated_direct_storage(&account);
+    let session = &mut storage.session;
+    let occupied = session.occupied_storage();
+    let address = session.terminal_address().unwrap();
+    let write = |bytes: &[u8]| {
+        assert_eq!(bytes.as_ptr().addr(), address);
+        reply_header(bytes)
+    };
+    let ordinary = account
+        .reserve(account.ceiling() - account.reserved())
+        .unwrap();
+    let flush = frame(25, 4097, FILE, UID, &[0; 24]);
+    let (_, Request::Flush { reply, .. }) = session.decode(&flush).unwrap() else {
+        panic!("flush refused");
+    };
+    let written = session.finish_with(reply.ok(), write).unwrap();
+    assert_eq!(written, (16, 0, 4097));
+
+    let statfs = frame(17, 4098, FILE, UID, &[]);
+    let (_, Request::Statfs { reply }) = session.decode(&statfs).unwrap() else {
+        panic!("statfs refused");
+    };
+    let written = session
+        .finish_with(reply.error(Errno::EOPNOTSUPP), write)
+        .unwrap();
+    assert_eq!(written, (16, -95, 4098));
+
+    let lookup = frame(1, 4099, FILE, UID, b"one\0");
+    let refused = session.decode(&lookup);
+    assert!(matches!(
+        refused,
+        Err(DecodeError::Request(error))
+            if error.malformed == Malformed::Overloaded && error.errno().is_none()
+    ));
+
+    let malformed_lookup = frame(1, 4100, FILE, UID, b"bad/name\0");
+    let Err(DecodeError::Request(error)) = session.decode(&malformed_lookup) else {
+        panic!("malformed lookup was admitted");
+    };
+    assert_eq!(
+        error.malformed,
+        Malformed::Name(ironafs_vfs::NameError::Slash)
+    );
+    let written = session
+        .finish_with(error.into_reply().unwrap(), write)
+        .unwrap();
+    assert_eq!(written, (16, -22, 4100));
+    assert_eq!(session.pending(), 4095);
+    assert_eq!(session.occupied_storage(), occupied);
+    assert_eq!(account.reserved(), account.ceiling());
+    drop(storage);
+    assert_eq!(account.reserved(), ordinary.bytes());
+    drop(ordinary);
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn direct_session_keeps_its_charges_when_moved_out_of_the_driver_storage() {
+    let account = Account::new(PROCESS_BYTES);
+    let DirectStorage {
+        buffer,
+        session,
+        handles,
+        _charges: charges,
+    } = DirectStorage::new(&account).unwrap();
+    drop(buffer);
+    drop(handles);
+    drop(charges);
+    assert_eq!(account.reserved(), 32_768 + 16);
+    drop(session);
+    assert_eq!(account.reserved(), 0);
 }

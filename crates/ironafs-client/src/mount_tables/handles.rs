@@ -3,6 +3,7 @@
 
 //! Handle authority, location evidence and release.
 
+use ironafs_budget::SortedMap;
 use ironafs_proto::{DataVersion, FileId, ServerUuid, VolumeId, directory::Directory};
 use ironafs_vfs::{
     BindingId, Cookie, HandleCap, HandleId, Listing, ListingBudget, Mint, NodeId, VfsError,
@@ -13,7 +14,6 @@ use super::{
     chains::{ChainId, Chains, Edge, Identity, VolumeSlot},
     check_slot, count_fault,
     listing::{Marks, PageUpdate, Snapshot},
-    sorted_map::SortedMap,
 };
 
 const MAX_HANDLES: usize = 1_024;

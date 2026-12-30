@@ -6,7 +6,7 @@
 use ironafs_proto::FileId;
 use ironafs_vfs::VfsError;
 
-use super::sorted_map::{SortedMap, reserve_bounded};
+use ironafs_budget::{SortedMap, reserve_bounded};
 
 #[cfg(test)]
 mod tests;

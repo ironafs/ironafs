@@ -563,3 +563,17 @@ fn an_init_replacement_keeps_its_session_and_request() {
         Ok((_, Request::Init { .. }))
     ));
 }
+
+impl super::DirectSession<'_> {
+    pub(crate) fn occupied_storage(&self) -> [(usize, usize); 2] {
+        let pending = &self.session.pending;
+        let terminal = self.session.terminal.as_ref().unwrap();
+        [
+            (
+                pending.capacity(),
+                core::ptr::from_ref(pending.iter().next().unwrap()).addr(),
+            ),
+            (terminal.capacity(), terminal.as_ptr().addr()),
+        ]
+    }
+}

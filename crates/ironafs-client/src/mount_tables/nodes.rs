@@ -3,13 +3,13 @@
 
 //! Node identities and lookup references owned by the binding.
 
+use ironafs_budget::SortedMap;
 use ironafs_proto::{FileId, VolumeId};
 use ironafs_vfs::{NodeId, VfsError};
 
 use super::{
     Authority,
     chains::{ChainId, Identity, file_key},
-    sorted_map::SortedMap,
 };
 
 const MAX_NODES: usize = 65_536;

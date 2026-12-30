@@ -353,8 +353,10 @@ fn run_script(
 ) -> ! {
     let writes = device.writes.clone();
     if case == "idle-closing" {
-        super::serve_idle(device, interval, |device| {
-            serve_direct(device, core, BINDING).map_err(io::Error::other)
+        let account = ironafs_budget::Account::new(ironafs_budget::PROCESS_BYTES);
+        let watchdog = super::WatchdogStorage::new(&account).unwrap();
+        super::serve_idle(device, interval, &watchdog, |device| {
+            Ok(serve_direct(device, core, BINDING)?)
         });
     }
     serve(
@@ -363,12 +365,12 @@ fn run_script(
         core,
         |core, device| {
             if case == "start-refused" {
-                return Err(io::ErrorKind::TimedOut.into());
+                return Err(io::Error::from(io::ErrorKind::TimedOut).into());
             }
             if case == "start-hangs" {
                 thread::sleep(Duration::from_secs(3));
             }
-            serve_direct_blocking(device, core, BINDING).map_err(io::Error::other)
+            Ok(serve_direct_blocking(device, core, BINDING)?)
         },
         |_| {
             thread::sleep(closing);
@@ -378,7 +380,7 @@ fn run_script(
     );
 }
 
-fn test_command(name: &str) -> Command {
+pub(super) fn test_command(name: &str) -> Command {
     let mut command = Command::new(env::current_exe().unwrap());
     command.args(["--exact", name, "--nocapture"]);
     command
@@ -588,7 +590,7 @@ pub(super) fn validate_cut_off_diagnostic(diagnostic: &str) -> Result<(), String
 }
 
 #[track_caller]
-fn bounded_output(child: CapturedChild) -> Output {
+pub(super) fn bounded_output(child: CapturedChild) -> Output {
     let mut polls = 0..2_000;
     bounded_output_while(child, || polls.next().is_some())
 }

@@ -16,6 +16,7 @@ use std::{
     process::{ExitStatus, Stdio},
 };
 
+use ironafs_budget::{Account, PROCESS_BYTES};
 use ironafs_client::{Datagram, MountConfig, Owner};
 use ironafs_clock::SystemClock;
 use ironafs_fuse::driver::Device;
@@ -27,14 +28,14 @@ pub(super) use super::parent::mount_entries_at;
 #[cfg(test)]
 use super::parent::{MountCheck, MountEntry, inspect_mount_table};
 use super::{
-    DETACH_WAIT, HELPER_INTERVAL, adapter, close_owner,
+    DETACH_WAIT, HELPER_INTERVAL, WatchdogStorage, adapter, close_owner,
     nonblocking::{LINUX_O_NONBLOCK, fdinfo_has_nonblocking},
     number,
     parent::{
         MountAt, check_sigchld_not_ignored, finish_untimed_mount, identify_new_mount, mount_at_in,
         mount_entries, run_ordinary_detach,
     },
-    serve,
+    serve_prepared,
 };
 
 mod timed;
@@ -201,29 +202,36 @@ fn run_models(
     clock: &SystemClock,
     check: impl Fn(),
 ) -> io::Result<Infallible> {
+    let account = Account::new(PROCESS_BYTES);
     let second = link.second_volume()?;
     adapter::with_model_owner(link, clock, &SystemRandom, |owner| {
-        run_mount(device, owner, adapter::model_config(ids.uid), second, check)
+        run_mount(
+            device,
+            owner,
+            &account,
+            adapter::model_config(ids.uid),
+            second,
+            check,
+        )
     })
 }
 
 fn run_mount(
     device: impl Device,
-    owner: &mut Owner<'_, impl Datagram>,
+    owner: Owner<'_, impl Datagram>,
+    account: &Account,
     config: MountConfig<'_>,
     second: Option<&[u8]>,
     check: impl Fn(),
 ) -> io::Result<Infallible> {
-    serve(
+    let watchdog = WatchdogStorage::new(account).map_err(io::Error::other)?;
+    let (mut owner, storage) = adapter::prepare(owner, account).map_err(io::Error::other)?;
+    serve_prepared(
         device,
         HELPER_INTERVAL,
-        owner,
-        |owner, device| {
-            check();
-            let mut runner =
-                adapter::start(owner, config, second, &SystemRandom).map_err(io::Error::other)?;
-            adapter::run(device, &mut runner).map_err(io::Error::other)
-        },
+        &watchdog,
+        &mut owner,
+        adapter::blocking_run(config, second, &SystemRandom, storage, &check),
         |owner| {
             check();
             close_owner(owner);

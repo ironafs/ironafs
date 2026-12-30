@@ -27,8 +27,15 @@
 
 extern crate alloc;
 
-use alloc::rc::Rc;
-use core::{cell::Cell, error::Error, fmt, marker::PhantomData};
+use alloc::{
+    collections::{TryReserveError, VecDeque},
+    rc::Rc,
+    vec::Vec,
+};
+use core::{alloc::Layout, cell::Cell, error::Error, fmt, marker::PhantomData};
+
+mod sorted_map;
+pub use sorted_map::{SortedMap, reserve_bounded};
 
 #[cfg(test)]
 mod tests;
@@ -92,6 +99,72 @@ impl Account {
         })
     }
 
+    /// Allocates an empty vector with funded capacity for at least `slots`.
+    /// Store the receipt after the vector in its owner so the storage drops
+    /// first. The collection type does not enforce the funded capacity.
+    ///
+    /// # Errors
+    ///
+    /// Returns Overflow for an invalid layout or Busy if funding or allocation fails.
+    #[must_use = "keep the receipt with its funded storage"]
+    pub fn fixed_vec<T>(&self, slots: usize) -> Result<(Vec<T>, Allocation<'_>), ReserveError> {
+        self.allocate::<T, _>(slots, |slots| {
+            let mut storage = Vec::new();
+            storage.try_reserve_exact(slots)?;
+            let capacity = storage.capacity();
+            Ok((storage, capacity))
+        })
+    }
+
+    /// Allocates an empty queue with funded capacity for at least `slots`.
+    /// Store the receipt after the queue in its owner so the storage drops
+    /// first. The collection type does not enforce the funded capacity.
+    ///
+    /// # Errors
+    ///
+    /// Returns Overflow for an invalid layout or Busy if funding or allocation fails.
+    #[must_use = "keep the receipt with its funded storage"]
+    pub fn fixed_queue<T>(
+        &self,
+        slots: usize,
+    ) -> Result<(VecDeque<T>, Allocation<'_>), ReserveError> {
+        self.allocate::<T, _>(slots, |slots| {
+            let mut storage = VecDeque::new();
+            storage.try_reserve_exact(slots)?;
+            let capacity = storage.capacity();
+            Ok((storage, capacity))
+        })
+    }
+
+    fn allocate<T, S>(
+        &self,
+        slots: usize,
+        exact: impl FnOnce(usize) -> Result<(S, usize), TryReserveError>,
+    ) -> Result<(S, Allocation<'_>), ReserveError> {
+        let bytes = |count| {
+            Layout::array::<T>(count)
+                .map(|layout| layout.size())
+                .map_err(|_| ReserveError::Overflow)
+        };
+        let requested = self.reserve(bytes(slots)?)?;
+        let (storage, capacity) = exact(slots).map_err(|_| ReserveError::Busy)?;
+        let extra = bytes(capacity)?
+            .checked_sub(requested.bytes())
+            .ok_or(ReserveError::Overflow)?;
+        let excess = if extra == 0 {
+            None
+        } else {
+            Some(self.reserve(extra)?)
+        };
+        Ok((
+            storage,
+            Allocation {
+                _requested: requested,
+                _excess: excess,
+            },
+        ))
+    }
+
     /// Returns the fixed ceiling in bytes.
     #[must_use]
     pub const fn ceiling(&self) -> usize {
@@ -117,6 +190,14 @@ impl Account {
             self.faults.set(self.faults.get().saturating_add(1));
         }
     }
+}
+
+/// Receipts for the requested and any additional usable allocation capacity.
+#[derive(Debug)]
+#[must_use = "keep the receipts until their storage is freed"]
+pub struct Allocation<'a> {
+    _requested: Reservation<'a>,
+    _excess: Option<Reservation<'a>>,
 }
 
 /// The owner of one byte charge.

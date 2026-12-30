@@ -7,12 +7,16 @@
 use ironafs_vfs::NameError;
 
 use super::{
-    DecodeError, Forget, FrameError, Header, Malformed, Open, Phase, Read, Release, Request, decode,
+    DecodeError, Forget, FrameError, Header, Malformed, Open, Phase, Read, Release, Request,
 };
 use crate::init::{INIT_EXT, InitFlags, InitRequest, NO_EXPORT_SUPPORT};
 use crate::opcode::NOT_DECODED;
 use crate::reply::{InitReply, ReplyTo};
 use crate::{Errno, NotDecodedOpcode, errno};
+
+fn decode(bytes: &[u8], phase: Phase, session: u64) -> Result<(Header, Request<'_>), DecodeError> {
+    super::decode(bytes, phase, session, false)
+}
 
 /// The reply token the decoder gives a request of [`request`]'s unique.
 fn to<S>() -> ReplyTo<S> {

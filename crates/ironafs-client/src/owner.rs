@@ -4,13 +4,17 @@
 //! The connection owner and the order of its state transitions.
 
 use core::{fmt, time::Duration};
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
+
+use ironafs_budget::{Account, Allocation, ReserveError, SortedMap};
 
 use ironafs_proto::ServerUuid;
 use ironafs_rx::{
     AddrFamily, ConnId, NotSentCause, Peer, RpcError, SecurityFailure, SecurityObject, ServiceId,
     acceptor::{Acceptor, BadService, Procedure},
-    machine::{CallId, Failure, Input, Local, Machine, Notice, Open, OpenError, Outcome},
+    machine::{
+        CallId, Failure, IDENTITIES, Input, Local, Machine, Notice, Open, OpenError, Outcome,
+    },
 };
 use ironafs_time::{Clock, Rng, Stamp};
 
@@ -78,6 +82,7 @@ enum Admission {
 enum OpenRefusal {
     Rpc(RpcError),
     IdentityExhausted,
+    Allocation,
 }
 
 impl From<RpcError> for OpenRefusal {
@@ -112,10 +117,10 @@ pub struct Owner<'a, D> {
     clock: &'a dyn Clock,
     random: &'a dyn Rng,
     local: Local,
-    machine: Machine,
+    machine: Machine<'a>,
     acceptor: Callbacks<'a>,
     idle: Option<Idle>,
-    links: BTreeMap<ConnId, Connection<'a>>,
+    links: SortedMap<ConnId, Connection<'a>>,
     policy: Option<Policy<'a>>,
     allowed_endpoints: Option<&'a [Peer]>,
     send_limit: Option<SendLimit<'a>>,
@@ -125,6 +130,8 @@ pub struct Owner<'a, D> {
     closing_permit: Option<Context<'a>>,
     sequence: u64,
     used: bool,
+    #[cfg(test)]
+    link_limit: usize,
     pending_read: Option<u64>,
     deferred_file_retirement: Option<ConnId>,
     kind_records: kinds::KindRecords<'a>,
@@ -139,6 +146,8 @@ pub struct Owner<'a, D> {
     active: Option<Active<'a>>,
     hints: u64,
     read_wait: ReadWait,
+    // Returned after the kind records are freed.
+    kind_charge: Option<Allocation<'a>>,
 }
 
 impl<'a, D: Datagram> Owner<'a, D> {
@@ -168,7 +177,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             machine: Machine::new(),
             acceptor: Callbacks::Sponsored(Acceptor::new(ServiceId(1), procedures)?, procedures),
             idle: None,
-            links: BTreeMap::new(),
+            links: SortedMap::new(),
             allowed_endpoints: None,
             send_limit: None,
             location_connection: None,
@@ -177,6 +186,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
             closing_permit: None,
             sequence: 0,
             used: false,
+            #[cfg(test)]
+            link_limit: IDENTITIES,
             pending_read: None,
             deferred_file_retirement: None,
             kind_records: kinds::KindRecords::default(),
@@ -189,7 +200,58 @@ impl<'a, D: Datagram> Owner<'a, D> {
             active: None,
             hints: 0,
             read_wait: ReadWait::default(),
+            kind_charge: None,
         })
+    }
+
+    /// Funds all network-owner safety storage before the first open or call.
+    /// Choose the callback binding before preparing storage.
+    ///
+    /// A funded owner cannot outlive its account.
+    ///
+    /// ```compile_fail,E0515
+    /// use ironafs_budget::Account;
+    /// use ironafs_client::{Datagram, Owner};
+    ///
+    /// fn escape<'a, D: Datagram>(owner: Owner<'a, D>) -> Owner<'a, D> {
+    ///     let account = Account::new(2_000_000);
+    ///     owner.with_safety(&account).unwrap()
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Refuses an already used owner or one whose safety storage cannot be funded.
+    pub fn with_safety<'account>(
+        self,
+        account: &'account Account,
+    ) -> Result<Owner<'account, D>, ReserveError>
+    where
+        'a: 'account,
+    {
+        let mut owner: Owner<'account, D> = self;
+        if owner.used
+            || owner.sequence != 0
+            || owner.count != 0
+            || owner.shutdown
+            || owner.service_lost
+            || owner.veto
+            || owner.stopped().is_some()
+            || owner.kind_charge.is_some()
+        {
+            return Err(ReserveError::Busy);
+        }
+        owner.machine = owner.machine.with_safety(account)?;
+        let records = kinds::KindRecords::fixed(account)?;
+        owner.acceptor = match owner.acceptor {
+            Callbacks::Sponsored(rx, procedures) => {
+                Callbacks::Sponsored(rx.with_safety(account)?, procedures)
+            }
+            Callbacks::Idle(rx) => Callbacks::Idle(rx.with_safety(account)?),
+        };
+        owner.kind_records = records.0;
+        owner.kind_charge = Some(records.1);
+        Ok(owner)
     }
 
     /// Whether an active call has been handed to the transport and has not
@@ -216,8 +278,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub fn with_send_limit(mut self, limit: SendLimit<'a>) -> Self {
         self.pending_read = None;
         self.send_limit = Some(limit);
-        if self.idle.is_some() {
-            let _ = self.sample_clock();
+        let used = self.used;
+        if self.idle.is_some() && self.sample_clock().is_ok() {
+            self.used = used;
         }
         self
     }
@@ -238,7 +301,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// # Errors
     ///
     /// Refuses an unavailable policy, unsupported class, unusable time or
-    /// endpoint, or exhaustion of the reserved identity table.
+    /// endpoint, unavailable storage, or exhaustion of the reserved identity table.
     pub fn open(
         &mut self,
         kind: Server,
@@ -250,7 +313,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.open_link(kind, peer, service, class)
             .map_err(|refusal| match refusal {
                 OpenRefusal::Rpc(error) => error,
-                OpenRefusal::IdentityExhausted => RpcError::NotSent(NotSentCause::Admission),
+                OpenRefusal::IdentityExhausted | OpenRefusal::Allocation => {
+                    RpcError::NotSent(NotSentCause::Admission)
+                }
             })
     }
 
@@ -313,6 +378,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
             service,
             permit: handle.0,
         };
+        // Rx records identity exhaustion even when link storage cannot grow.
+        if !self.machine.identities_spent() {
+            let limit = IDENTITIES;
+            #[cfg(test)]
+            let limit = limit.min(self.link_limit);
+            self.links
+                .reserve_bounded(limit)
+                .map_err(|_| OpenRefusal::Allocation)?;
+        }
         let mut opened = None;
         let mut outcome = None;
         let random = self.random;
@@ -334,6 +408,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             Some(Err(OpenError::Bound | OpenError::Redraws)) => {
                 return Err(OpenRefusal::IdentityExhausted);
             }
+            Some(Err(OpenError::Allocation)) => return Err(OpenRefusal::Allocation),
             _ => return Err(refused.into()),
         }
         Ok(Connection {

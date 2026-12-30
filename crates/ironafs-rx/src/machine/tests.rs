@@ -21,11 +21,34 @@ const NOW: Stamp = Stamp {
     episodes: 0,
 };
 
+#[test]
+fn each_open_reservation_can_fail_without_spending_an_identity() {
+    let (opened, _) = open_and_args();
+    let open = opened.live.get(&4).unwrap().open;
+    for refused in 0..3 {
+        let mut machine = Machine::new();
+        let mut limits = [IDENTITIES; 3];
+        limits[refused] = 0;
+        machine.open_limits = Some(limits);
+        let mut draw = |out: &mut [u8; 8]| {
+            *out = [0, 0, 0, 1, 0, 0, 0, 1];
+            true
+        };
+        assert_eq!(machine.open(open, &mut draw), Err(OpenError::Allocation));
+        assert_eq!(machine.counts().bound, 0, "reservation {refused}");
+        assert!(machine.pairs.is_empty());
+        assert!(machine.live.is_empty());
+        assert!(machine.handles.is_empty());
+        machine.open_limits = None;
+        assert_eq!(machine.open(open, &mut draw), Ok(()));
+    }
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "rule 7: the test supplies its clock"
 )]
-fn open_and_args() -> (Machine, Start<'static>) {
+fn open_and_args() -> (Machine<'static>, Start<'static>) {
     let mut machine = Machine::new();
     let open = Open {
         handle: HANDLE,
@@ -56,7 +79,7 @@ fn open_and_args() -> (Machine, Start<'static>) {
 }
 
 /// Hands off the request and returns a one-octet DATA reply to it.
-fn hand_off(machine: &mut Machine) -> Vec<u8> {
+fn hand_off(machine: &mut Machine<'_>) -> Vec<u8> {
     let mut bytes = [0; PACKET_MAX];
     let send = machine
         .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
@@ -106,7 +129,7 @@ fn call_number_stops_at_signed_limit_and_serial_wraps_to_one() {
     );
     assert!(machine.live.is_empty());
     assert!(!machine.handles.contains_key(&HANDLE));
-    assert!(machine.pairs.contains(&(1, 4)));
+    assert!(machine.pairs.contains_key(&(1, 4)));
 }
 
 #[test]
@@ -190,7 +213,9 @@ fn one_octet_data_grows_reply_geometrically_up_to_cap() {
 
 #[test]
 fn full_ack_queue_ends_the_call_instead_of_growing() {
-    let (mut machine, args) = open_and_args();
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let (machine, args) = open_and_args();
+    let mut machine = machine.with_safety(&account).unwrap();
     assert_eq!(
         machine.start(
             Some(NOW),
@@ -213,6 +238,11 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
         bytes: [0; PLAIN_ACK_SIZE],
         completion: false,
     }));
+    let capacity = machine.acks.capacity();
+    let address = machine.acks.as_slices().0.as_ptr();
+    let ordinary = account
+        .reserve(account.ceiling() - account.reserved())
+        .unwrap();
     let mut notices = Vec::new();
     for (sequence, ended, queued) in [(1, 0, limit), (2, 1, limit - 1)] {
         packet[15] = sequence;
@@ -234,6 +264,8 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
             )
             .unwrap();
         assert_eq!((notices.len(), machine.acks.len()), (ended, queued));
+        assert_eq!(machine.acks.capacity(), capacity);
+        assert_eq!(machine.acks.as_slices().0.as_ptr(), address);
         if sequence == 1 {
             let ack = machine.acks.back().unwrap();
             assert_eq!(ack.call, CALL);
@@ -252,7 +284,11 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
     );
     assert!(machine.acks.iter().all(|ack| ack.call == CallId(2)));
     let mut bytes = [0; PACKET_MAX];
-    for _ in 1..limit {
+    for index in 0..limit - 1 {
+        assert_eq!(
+            core::ptr::from_ref(machine.acks.front().unwrap()),
+            address.wrapping_add(index)
+        );
         let send = machine
             .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
             .unwrap();
@@ -268,6 +304,12 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
             .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
             .is_none()
     );
+    assert_eq!(machine.acks.capacity(), capacity);
+    assert_eq!(account.reserved(), account.ceiling());
+    drop(machine);
+    assert_eq!(account.reserved(), ordinary.bytes());
+    drop(ordinary);
+    assert_eq!(account.reserved(), 0);
 }
 
 #[test]
@@ -279,7 +321,7 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
     let (mut machine, args) = open_and_args();
     let other = Open {
         handle: ConnId(2),
-        ..machine.live[&4].open
+        ..machine.live.get(&4).unwrap().open
     };
     assert_eq!(
         machine.open(other, &mut |out| {
@@ -342,4 +384,28 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
         machine.due().1,
         Some(AwakeInstant::from_nanos(10_000_000_000))
     );
+}
+
+#[test]
+fn moved_machine_keeps_its_safety_charge() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let mut machine = Machine::new().with_safety(&account).unwrap();
+    let bytes = account.reserved();
+    assert!(bytes > 0);
+    let moved = mem::take(&mut machine);
+    drop(machine);
+    assert_eq!(account.reserved(), bytes);
+    drop(moved);
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn machine_refuses_second_safety_installation() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let machine = Machine::new().with_safety(&account).unwrap();
+    assert_eq!(
+        machine.with_safety(&account).unwrap_err(),
+        ReserveError::Busy
+    );
+    assert_eq!(account.reserved(), 0);
 }

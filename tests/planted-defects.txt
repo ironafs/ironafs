@@ -356,8 +356,8 @@ test: session::tests::a_notify_reply_takes_no_reply_and_no_id
 
 guard: a request with a pending id is refused, whatever its opcode
 file: crates/ironafs-fuse/src/session.rs
-anchor: if self.pending.contains(&header.unique) {
-change: if header.opcode != 41 && self.pending.contains(&header.unique) {
+anchor: if self.pending.contains_key(&header.unique) {
+change: if header.opcode != 41 && self.pending.contains_key(&header.unique) {
 package: ironafs-fuse
 test: session::tests::a_no_reply_request_with_a_pending_id_is_refused
 

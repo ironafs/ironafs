@@ -455,6 +455,8 @@ pub enum DecodeError {
 
 /// Decodes one request: all the bytes one read of `/dev/fuse` returned
 /// (fuse-codec.md 5.4, in its order).
+/// When ordinary admission is closed, validate enough to preserve an owed
+/// error, without materializing an owned LOOKUP name.
 ///
 /// # Errors
 ///
@@ -465,6 +467,7 @@ pub(crate) fn decode(
     bytes: &[u8],
     phase: Phase,
     session: u64,
+    refuse_ordinary: bool,
 ) -> Result<(Header, Request<'_>), DecodeError> {
     let (header, extlen, body) = decode_header(bytes)?;
     let opcode = Opcode::from_u32(header.opcode);
@@ -473,7 +476,8 @@ pub(crate) fn decode(
         DecodeError::Request(RequestError {
             header,
             malformed,
-            reply: replies.then(|| ReplyTo::new(session, header.unique, 0)),
+            reply: (replies && malformed != Malformed::Overloaded)
+                .then(|| ReplyTo::new(session, header.unique, 0)),
         })
     };
     let minor = match (phase, opcode) {
@@ -498,9 +502,12 @@ pub(crate) fn decode(
             },
         ));
     };
-    decode_body(opcode, body, session, header.unique, minor)
-        .map(|request| (header, request))
-        .map_err(refuse)
+    let request = decode_body(opcode, body, session, header.unique, minor, refuse_ordinary)
+        .map_err(refuse)?;
+    if refuse_ordinary {
+        return Err(refuse(Malformed::Overloaded));
+    }
+    Ok((header, request))
 }
 
 /// The header of a request whose frame is sound, or `None`.
@@ -565,6 +572,7 @@ fn decode_body(
     session: u64,
     unique: u64,
     minor: u32,
+    refuse_ordinary: bool,
 ) -> Result<Request<'_>, Malformed> {
     let not_decoded = |opcode| Request::NotDecoded {
         opcode,
@@ -599,10 +607,17 @@ fn decode_body(
                 reply: ReplyTo::new(session, unique, 0),
             }
         }
-        Opcode::Lookup => Request::Lookup {
-            name: decode_name(body)?,
-            reply: ReplyTo::new(session, unique, 0),
-        },
+        Opcode::Lookup => {
+            let name = name_bytes(body)?;
+            if refuse_ordinary {
+                Name::check(name).map_err(Malformed::Name)?;
+                return Err(Malformed::Overloaded);
+            }
+            Request::Lookup {
+                name: linux::decode(name).map_err(Malformed::Name)?,
+                reply: ReplyTo::new(session, unique, 0),
+            }
+        }
         Opcode::Forget => {
             let mut reader = exact(body, 8)?;
             Request::Forget {
@@ -733,12 +748,12 @@ fn decode_getattr(body: &[u8], size: usize) -> Result<(Option<u64>, Reader<'_>),
 }
 
 /// A name and its terminating NUL, with no other NUL (5.4, point 5).
-fn decode_name(body: &[u8]) -> Result<Name, Malformed> {
+fn name_bytes(body: &[u8]) -> Result<&[u8], Malformed> {
     let (last, name) = body.split_last().ok_or(Malformed::NameUnterminated)?;
     if *last != 0 || name.contains(&0) {
         return Err(Malformed::NameUnterminated);
     }
-    linux::decode(name).map_err(Malformed::Name)
+    Ok(name)
 }
 
 fn decode_batch_forget(body: &[u8]) -> Result<ForgetBatch<'_>, Malformed> {

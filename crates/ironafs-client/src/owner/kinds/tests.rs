@@ -17,7 +17,7 @@ pub(in crate::owner) fn link_failure(
     owner: &Owner<'_, impl Datagram>,
     id: ironafs_rx::ConnId,
 ) -> Option<KindFailure> {
-    let key = owner.links[&id].into();
+    let key = (*owner.links.get(&id).unwrap()).into();
     owner
         .kind_records
         .0
@@ -214,7 +214,7 @@ fn f74_completed_bad_frames_send_ack_before_deferred_retirement() {
             "{fault}"
         );
         assert_eq!(owner.deferred_file_retirement, Some(connection), "{fault}");
-        let key = owner.links[&connection].into();
+        let key = owner.links.get(&connection).copied().unwrap().into();
         assert!(
             owner
                 .kind_records
@@ -231,7 +231,7 @@ fn f74_completed_bad_frames_send_ack_before_deferred_retirement() {
 fn f77_silence_records_expire_are_keyed_and_use_lru() {
     let site = Site::new();
     let (owner, connection) = setup(&site);
-    let key = RecordKey::from(owner.links[&connection]);
+    let key = RecordKey::from(owner.links.get(&connection).copied().unwrap());
     let mut other = key;
     other.peer.0.set_port(7001);
     let mut records = KindRecords::default();
@@ -261,7 +261,7 @@ fn f78_late_completion_checks_framing_without_taking_hints() {
     for fault in [None, Some(3), Some(91), Some(127)] {
         let site = Site::new();
         let (mut owner, connection) = setup(&site);
-        let key = owner.links[&connection].into();
+        let key = owner.links.get(&connection).copied().unwrap().into();
         queue_kind(&mut owner, &site, connection, Arc::new(Flag::default()));
         owner.turn();
         site.advance(Duration::from_millis(999));
@@ -415,7 +415,7 @@ fn f74_f77_internal_kind_cancel_records_the_refusal() {
             Some(connection),
             "{cause:?}"
         );
-        let key = owner.links[&connection].into();
+        let key = owner.links.get(&connection).copied().unwrap().into();
         assert_eq!(owner.kind_records.0.len(), 1);
         assert_eq!(owner.kind_records.skips(key, now.boot), skip);
         assert!(matches!(take(&mut owner), Batch::Stop));
@@ -446,7 +446,7 @@ fn f84_f90_child_packet_in_last_drain_crosses_the_page_ticket() {
         let site = Site::new();
         let (mut owner, connection) = setup(&site);
         let cancel = Arc::new(Flag::default());
-        let wire = owner.links[&connection].wire;
+        let wire = owner.links.get(&connection).copied().unwrap().wire;
         let mut incoming = [0; PACKET_MAX];
         let len = encode_request(
             SendHeader {
@@ -541,7 +541,7 @@ fn f74_f78_deferred_retirement_refuses_ready_completion_ack() {
         Some(Outcome::Completed(_))
     ));
     let now = site.clock.sample().unwrap();
-    let link = owner.links[&connection];
+    let link = owner.links.get(&connection).copied().unwrap();
     owner.defer_kind_failure(link, KindFailure::Silence, Some(now));
     owner.drain_sends(&[]);
     assert_eq!(owner.io.0.len(), 1);
@@ -580,7 +580,7 @@ fn f78_noncompletion_ack_at_kind_deadline_records_silence() {
     let (mut owner, connection) = setup(&site);
     queue_kind(&mut owner, &site, connection, Arc::new(Flag::default()));
     owner.turn();
-    let wire = owner.links[&connection].wire;
+    let wire = owner.links.get(&connection).copied().unwrap().wire;
     let mut partial = owner.io.0[0][..HEADER_SIZE].to_vec();
     partial[15] = 1;
     partial[19] = 9;
@@ -600,7 +600,7 @@ fn f78_noncompletion_ack_at_kind_deadline_records_silence() {
     owner.drain_sends(&[]);
     assert_eq!(owner.io.0.len(), 1, "deadline ACK must not be handed off");
     assert_eq!(owner.deferred_file_retirement, Some(connection));
-    let key = owner.links[&connection].into();
+    let key = owner.links.get(&connection).copied().unwrap().into();
     let record = owner
         .kind_records
         .take_live(key, site.clock.sample().unwrap().boot)
@@ -657,7 +657,7 @@ fn f77_f78_matched_abort_keeps_record_and_next_page_tries_again() {
         for silence in [false, true] {
             scripted_page(|time, owner, connection, ticket| {
                 let now = time.sample().unwrap().boot;
-                let key = owner.links[&connection].into();
+                let key = owner.links.get(&connection).copied().unwrap().into();
                 if silence {
                     owner.kind_records.record(key, KindFailure::Silence, now);
                 }
@@ -739,7 +739,7 @@ fn f88_page_kinds_returns_clock_failure_from_each_source() {
 fn f77_a_skip_in_use_outlives_older_records_and_a_policy_change_clears() {
     let site = Site::new();
     let (mut owner, connection) = setup(&site);
-    let key = RecordKey::from(owner.links[&connection]);
+    let key = RecordKey::from(owner.links.get(&connection).copied().unwrap());
     let mut other = key;
     let now = BootInstant::from_nanos(1);
     owner.kind_records.record(key, KindFailure::Skip, now);
@@ -766,7 +766,7 @@ fn f77_kind_records_distinguish_each_context_field() {
     let cell = ironafs_config::CellName::new(b"another.example").unwrap();
     let site = Site::new();
     let (mut owner, connection) = setup(&site);
-    let key = RecordKey::from(owner.links[&connection]);
+    let key = RecordKey::from(owner.links.get(&connection).copied().unwrap());
     let (context, generation) = key.context.credential;
     let now = BootInstant::from_nanos(1);
     owner.kind_records.record(key, KindFailure::Skip, now);
@@ -815,7 +815,7 @@ fn queue_first_batch_with_silence(
     connection: ConnId,
 ) -> (script::Script, BootInstant) {
     let now = time.sample().unwrap().boot;
-    let key = owner.links[&connection].into();
+    let key = owner.links.get(&connection).copied().unwrap().into();
     owner.kind_records.record(key, KindFailure::Silence, now);
     let io = owner.io.clone();
     io.would_block();
@@ -1002,7 +1002,7 @@ fn clock_gap_at_optional_hand_off_is_a_local_refusal() {
     let cancel: WatchRef = Arc::new(Flag::default());
     time.samples([Some(Duration::ZERO); 3]);
     time.samples([Some(Duration::from_millis(100))]);
-    let link = owner.links[&connection];
+    let link = owner.links.get(&connection).copied().unwrap();
     assert!(matches!(
         owner.kind_batch(link, &[FID], window, &cancel, &[]),
         Batch::Local(NotSentCause::SocketGap)
