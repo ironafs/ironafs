@@ -84,9 +84,8 @@ enum MountWake {
 impl End {
     fn rank(self) -> u8 {
         match self {
-            Self::Cutoff => 3,
-            Self::Clock | Self::Exhausted | Self::Rebind => 2,
-            Self::Signal | Self::Policy => 1,
+            Self::Cutoff => 2,
+            Self::Clock | Self::Exhausted | Self::Rebind => 1,
             _ => 0,
         }
     }

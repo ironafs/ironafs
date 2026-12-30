@@ -784,6 +784,26 @@ fn helper_gets_full_stop_interval_with_a_request_in_hand() {
     assert_helper_exits_after(&mut owner, Duration::from_secs(30));
 }
 
+#[test]
+fn first_ordinary_stop_is_kept_until_a_terminal_one() {
+    case();
+    for first in [End::NoDevice, End::Zero, End::DeviceError] {
+        for later in [End::Signal, End::Policy] {
+            let mut owner = start(SEED);
+            owner.closing_held = true;
+            owner.shutdown(first);
+            owner.shutdown(later);
+            assert_eq!(owner.stop, Some(first), "{later:?} after {first:?}");
+            owner.shutdown(End::Clock);
+            assert_eq!(owner.stop, Some(End::Clock));
+        }
+    }
+    let mut owner = start(SEED);
+    owner.wire.inject(Inject::Stop(End::NoDevice));
+    owner.wire.inject(Inject::Stop(End::Signal));
+    assert_eq!(owner.wire.stop, Some(End::NoDevice));
+}
+
 fn assert_helper_exits_after(owner: &mut Owner, remaining: Duration) {
     owner.wire.advance(remaining.checked_sub(MS).unwrap());
     owner.closing_timeout();
