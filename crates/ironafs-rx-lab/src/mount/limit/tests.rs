@@ -10,7 +10,7 @@ use std::{
 };
 
 use ironafs_test_support::SeededClock;
-use ironafs_time::{AwakeDeadline, AwakeInstant, ClockKind, WallTime};
+use ironafs_time::{AwakeInstant, ClockKind, WallTime};
 
 use super::*;
 
@@ -342,24 +342,4 @@ fn parent_verdict_requires_both_timely_observations_and_success() {
             want
         );
     }
-}
-
-#[test]
-fn detach_poll_uses_the_earliest_bound() {
-    let clock = clock(0);
-    let boot = BootDeadline::at(BootInstant::from_nanos(25_000_000));
-    let awake = AwakeDeadline::at(AwakeInstant::from_nanos(15_000_000));
-    let step = || detach_step(clock.sample().unwrap(), boot, awake);
-    assert_eq!(step(), Duration::from_millis(10));
-    clock.suspend(Duration::from_millis(22)).unwrap();
-    assert_eq!(step(), Duration::from_millis(3));
-    clock.advance(Duration::from_millis(3)).unwrap();
-    assert_eq!(step(), Duration::ZERO);
-
-    let clock = self::clock(0);
-    clock.advance(Duration::from_millis(14)).unwrap();
-    assert_eq!(
-        detach_step(clock.sample().unwrap(), boot, awake),
-        Duration::from_millis(1)
-    );
 }

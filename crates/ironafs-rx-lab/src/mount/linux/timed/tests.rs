@@ -1,65 +1,55 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Detach supervision of a harmless single process on a seeded clock.
-
-use std::io::{BufRead as _, BufReader, Read as _};
-
-use ironafs_test_support::SeededClock;
+//! Linux adapter checks for nonblocking process control and null detach stdio.
 
 use super::*;
 
+const SIGKILL: i32 = 9;
+
 #[test]
-fn detach_attempt_kills_and_reaps_at_attempt_or_run_deadline() {
-    for crossed_end in [false, true] {
-        let clock = SeededClock::from_seed(7);
-        let (input, keep_open) = io::pipe().unwrap();
-        let (output, writer) = io::pipe().unwrap();
-        let mut command = Command::new("/usr/bin/bash");
-        command
-            .args([
-                "-c",
-                r#"printf '%s\n' "$$"; read -r -t 5 || printf 'survived\n'"#,
-            ])
-            .stdin(Stdio::from(input))
-            .stdout(Stdio::from(writer));
-        let end = BootDeadline::after(clock.boot().unwrap(), 2 * STEP).unwrap();
-        let mut output = BufReader::new(output);
-        let mut pid = String::new();
-        let timely = detach_attempt(
-            &clock,
-            end,
-            STEP,
-            &mut command,
-            Path::new("/"),
-            &[],
-            |step| {
-                if pid.is_empty() {
-                    assert_eq!(step, STEP);
-                    output.read_line(&mut pid).unwrap();
-                    assert!(pid.trim().parse::<u32>().is_ok());
-                    if crossed_end {
-                        clock.suspend(2 * STEP).unwrap();
-                    } else {
-                        clock.advance(step).unwrap();
-                    }
-                } else {
-                    pause(step);
-                }
-            },
-        );
-        drop(command);
-        assert_eq!(timely, !crossed_end);
-        assert_eq!(
-            std::fs::metadata(format!("/proc/{}", pid.trim()))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::NotFound,
-            "detach returned without reaping the command",
-        );
-        let mut rest = String::new();
-        output.read_to_string(&mut rest).unwrap();
-        assert_eq!(rest, "", "detach did not kill the command");
-        drop(keep_open);
+fn os_process_observes_live_process_kills_and_redirects_detach_stdio() {
+    let mut command = Command::new("/usr/bin/bash");
+    command.args(["-c", "exec sleep 30", "ignored"]);
+    let child = detach_command(&mut command, Path::new("/tmp/ignored"), &[])
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut process = OsProcess {
+        label: DetachKind::ForcedLazy.label(),
+        child,
+    };
+    assert_eq!(process.name(), format!("umount --force --lazy (pid {pid})"));
+    assert_eq!(
+        fs::read_link(format!("/proc/{pid}/fd/1")).unwrap(),
+        Path::new("/dev/null")
+    );
+    assert_eq!(
+        fs::read_link(format!("/proc/{pid}/fd/2")).unwrap(),
+        Path::new("/dev/null")
+    );
+    assert!(
+        process.try_wait().unwrap().is_none(),
+        "live process must be observed unfinished without blocking"
+    );
+
+    process.kill().unwrap();
+    let mut ended = None;
+    for _ in 0..500 {
+        ended = process.try_wait().unwrap();
+        if ended.is_some() {
+            break;
+        }
+        pause(Duration::from_millis(1));
     }
+    assert!(
+        matches!(ended, Some(ChildEnd::Failure)),
+        "killed process must be observed finished: {ended:?}"
+    );
+    let status = process.child.try_wait().unwrap().unwrap();
+    assert_eq!(
+        status.signal(),
+        Some(SIGKILL),
+        "killed process must end with SIGKILL: {status:?}"
+    );
 }

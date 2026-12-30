@@ -32,9 +32,7 @@ fn lab_command(fixture: &Fixture, peers: &Peers, ids: ChildIds, second: Option<&
         .args([CELL, VOLUME])
         .args(second)
         .args(peers.endpoints())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stdin(Stdio::null());
     command
 }
 
@@ -49,7 +47,12 @@ fn lab_notice_follows_validation() {
         (IDS, "mountpoint is already mounted"),
     ] {
         let output = output_for(
-            lab_command(&fixture, &peers, ids, None).spawn().unwrap(),
+            CapturedChild::spawn_in(
+                fixture.root(),
+                &mut lab_command(&fixture, &peers, ids, None),
+                true,
+                true,
+            ),
             WITNESS_WAIT,
         );
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -62,28 +65,23 @@ fn lab_notice_follows_validation() {
 
     // When neither startup diagnostic can be written, the mount must fail.
     let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
-    let parent = lab_command(&fixture, &peers, IDS, None)
-        .stderr(Stdio::from(full))
-        .spawn()
-        .unwrap();
+    let mut command = lab_command(&fixture, &peers, IDS, None);
+    command.stderr(Stdio::from(full));
+    let parent = CapturedChild::spawn_in(fixture.root(), &mut command, true, false);
     assert_eq!(output_for(parent, WITNESS_WAIT).status.code(), Some(1));
     assert!(!is_mounted(&fixture.mount).unwrap());
 }
 
-fn start_short(fixture: &Fixture, peers: &Peers, second: Option<&str>) -> Child {
+fn start_short(fixture: &Fixture, peers: &Peers, second: Option<&str>) -> CapturedChild {
     fs::write(fixture.signals.join("peers"), peers.endpoints().join("\n")).unwrap();
     let action = if second.is_some() {
         "socket-parent-crossing"
     } else {
         "socket-parent"
     };
-    let mut parent = test_command(SHORT_PARENT)
-        .env(ACTION, action)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut command = test_command(SHORT_PARENT);
+    command.env(ACTION, action).stdin(Stdio::null());
+    let mut parent = CapturedChild::spawn_in(fixture.root(), &mut command, true, true);
     fixture.wait_until_mounted();
     let output = request_output(fixture.stat());
     assert!(
@@ -141,7 +139,12 @@ fn short_parent() {
 fn mount_lab_lists_stats_reads_without_answering_an_idle_call() {
     let fixture = Fixture::new();
     let peers = Peers::start();
-    let parent = lab_command(&fixture, &peers, IDS, None).spawn().unwrap();
+    let parent = CapturedChild::spawn_in(
+        fixture.root(),
+        &mut lab_command(&fixture, &peers, IDS, None),
+        true,
+        true,
+    );
     fixture.wait_until_mounted();
     let actual = names(&fixture, &fixture.mount);
     assert_eq!(
@@ -213,15 +216,19 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
             kill_serving_process(&fixture);
             let output = output_for(parent, WITNESS_WAIT);
             assert_eq!(output.status.code(), Some(2), "{output:?}");
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
             assert!(
-                !String::from_utf8_lossy(&output.stderr).contains("detach was not proved"),
+                !diagnostic.contains("detach was not proved")
+                    && !diagnostic.contains("unconfirmed")
+                    && !diagnostic.contains("detach timed out")
+                    && !diagnostic.contains("unreaped process"),
                 "{output:?}"
             );
+            assert!(process_ended(pid));
         } else {
             peers.fence_before_mark(mark);
-            assert_cut_off(&output_for(parent, TIMED_WAIT));
+            assert_cut_off(&output_for(parent, TIMED_WAIT), pid);
         }
-        assert!(process_ended(pid));
         assert!(!is_mounted(&fixture.mount).unwrap(), "{action}");
         if let Some(request) = pending {
             assert_client_failed(&request_output(request));
@@ -305,9 +312,12 @@ fn killed_socket_parent_ends_the_child_and_the_namespace_releases_the_mount() {
 fn mount_lab_crosses_to_the_second_model_over_loopback() {
     let fixture = Fixture::new();
     let peers = Peers::start_crossing();
-    let parent = lab_command(&fixture, &peers, IDS, Some(SECOND_VOLUME))
-        .spawn()
-        .unwrap();
+    let parent = CapturedChild::spawn_in(
+        fixture.root(),
+        &mut lab_command(&fixture, &peers, IDS, Some(SECOND_VOLUME)),
+        true,
+        true,
+    );
     fixture.wait_until_mounted();
     let crossed = fixture.mount.join("left/enter");
     assert_eq!(
@@ -348,8 +358,7 @@ fn sending_mark_ends_a_pending_crossing_and_detaches() {
     let request = launch(UID, GID, "/usr/bin/cat", &[crossed.as_os_str()]);
     let request = peers.wait_for_second_entry(&fixture, before, pid, request);
     peers.fence_before_mark(mark);
-    assert_cut_off(&output_for(parent, TIMED_WAIT));
-    assert!(process_ended(pid));
+    assert_cut_off(&output_for(parent, TIMED_WAIT), pid);
     assert!(!is_mounted(&fixture.mount).unwrap());
     assert_client_failed(&request_output(request));
     peers.assert_quiet(Some(mark));

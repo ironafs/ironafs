@@ -277,8 +277,8 @@ fn model_child() {
     match result.unwrap() {}
 }
 
-pub(super) fn boot(fixture: &Fixture, action: &str) -> Child {
-    let mut parent = Fixture::parent(action);
+pub(super) fn boot(fixture: &Fixture, action: &str) -> CapturedChild {
+    let mut parent = fixture.parent(action);
     // A permitted operation on the mounted filesystem prompts deferred INIT.
     fixture.wait_until_mounted();
     let clock = SystemClock::polling();
@@ -346,7 +346,7 @@ pub(super) fn wait_for_releases(fixture: &Fixture, action: &str) {
 }
 
 #[track_caller]
-pub(super) fn shutdown(fixture: &Fixture, parent: Child, action: &str) {
+pub(super) fn shutdown(fixture: &Fixture, parent: CapturedChild, action: &str) {
     wait_for_releases(fixture, action);
     fixture.unmount(&[]);
     assert_eq!(parent_status(parent), 0);

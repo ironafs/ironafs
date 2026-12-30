@@ -595,18 +595,18 @@ package: ironafs-rx-lab
 test: mount::limit::tests::pipe_retries_only_an_interrupted_read
 
 guard: detach poll ends at the boot limit
-file: crates/ironafs-rx-lab/src/mount/limit.rs
-anchor: STEP.min(end.remaining(now.boot))
-change: STEP.min(end.remaining(now.boot).max(STEP))
+file: crates/ironafs-rx-lab/src/mount/parent.rs
+anchor: Some(boot_left) => step.min(boot_left),
+change: Some(boot_left) => step.min(boot_left.max(STEP)),
 package: ironafs-rx-lab
-test: mount::limit::tests::detach_poll_uses_the_earliest_bound
+test: mount::parent::tests::f98b_hung_force_command_stops_at_each_bound_and_names_unreaped
 
 guard: detach poll keeps its ordinary awake bound
-file: crates/ironafs-rx-lab/src/mount/limit.rs
-anchor: .min(attempt.remaining(now.awake))
-change: .min(attempt.remaining(now.awake).max(STEP))
+file: crates/ironafs-rx-lab/src/mount/parent.rs
+anchor: self.limit.saturating_sub(self.spent())
+change: self.limit.saturating_sub(self.spent()).max(STEP)
 package: ironafs-rx-lab
-test: mount::limit::tests::detach_poll_uses_the_earliest_bound
+test: mount::parent::tests::f98c_ordinary_umount_timeout_fails_and_names_unreaped_even_if_lazy_succeeds
 
 guard: abort is a failed run with a cutoff verdict
 file: crates/ironafs-rx-lab/src/mount/limit.rs

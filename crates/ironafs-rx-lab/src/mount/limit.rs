@@ -287,14 +287,15 @@ pub(super) enum ChildEnd {
     Failure,
 }
 
-/// The parent's verdict for a reaped child and a completed detach.
+/// The parent's verdict for a timed mount run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunVerdict {
-    /// Successful child exit and timely proof of detach.
+    /// Successful child exit before the mark and timely detach without a timeout.
     Good,
-    /// The child ended on the abort signal.
+    /// The child ended on the abort signal, or the parent ran forced cutoff
+    /// (possibly leaving the child or detach command unreaped for the fixture).
     CutOff,
-    /// A late observation, unsuccessful exit or missing timely detach proof.
+    /// A late observation, unsuccessful exit, detach timeout, or missing timely detach proof.
     Failed,
 }
 
@@ -306,14 +307,4 @@ impl RunVerdict {
             _ => Self::Failed,
         }
     }
-}
-
-/// Caps one detach poll by the two clock budgets.
-pub(super) fn detach_step(
-    now: Stamp,
-    end: BootDeadline,
-    attempt: ironafs_time::AwakeDeadline,
-) -> Duration {
-    STEP.min(end.remaining(now.boot))
-        .min(attempt.remaining(now.awake))
 }

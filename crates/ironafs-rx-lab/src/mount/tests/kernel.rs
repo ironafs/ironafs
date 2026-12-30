@@ -20,8 +20,8 @@ use crate::mount::linux::{
 };
 
 use super::{
-    BINDING, Command, Core, Device, Duration, GID, Stdio, UID, bounded_output,
-    bounded_output_while, env, io, serve, test_command, thread,
+    BINDING, CapturedChild, Command, Core, Device, Duration, GID, Stdio, UID, bounded_output,
+    bounded_output_while, env, io, serve, test_command, thread, validate_cut_off_diagnostic,
 };
 
 mod acceptance;
@@ -116,19 +116,21 @@ impl Fixture {
         );
     }
 
-    fn parent(action: &str) -> std::process::Child {
-        let stderr = if action == "warning-unwritable" {
-            Stdio::from(OpenOptions::new().write(true).open("/dev/full").unwrap())
+    fn root(&self) -> &Path {
+        self.mount.parent().unwrap()
+    }
+
+    fn parent(&self, action: &str) -> CapturedChild {
+        let mut command = test_command("mount::tests::kernel::parent_case");
+        command.env(ACTION, action).stdin(Stdio::null());
+        if action == "warning-unwritable" {
+            command.stdout(Stdio::null()).stderr(Stdio::from(
+                OpenOptions::new().write(true).open("/dev/full").unwrap(),
+            ));
+            CapturedChild::spawn_in(self.root(), &mut command, false, false)
         } else {
-            Stdio::piped()
-        };
-        test_command("mount::tests::kernel::parent_case")
-            .env(ACTION, action)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(stderr)
-            .spawn()
-            .unwrap()
+            CapturedChild::spawn_in(self.root(), &mut command, true, true)
+        }
     }
 
     fn stat(&self) -> std::process::Child {
@@ -364,12 +366,16 @@ fn awake_until(clock: &SystemClock, bound: Duration) -> AwakeInstant {
 }
 
 #[track_caller]
-fn output_until(child: Child, clock: &SystemClock, until: AwakeInstant) -> Output {
+fn output_until(
+    child: impl Into<CapturedChild>,
+    clock: &SystemClock,
+    until: AwakeInstant,
+) -> Output {
     bounded_output_while(child, || clock.awake().unwrap() < until)
 }
 
 #[track_caller]
-fn output_for(child: Child, bound: Duration) -> Output {
+fn output_for(child: impl Into<CapturedChild>, bound: Duration) -> Output {
     let clock = SystemClock::polling();
     output_until(child, &clock, awake_until(&clock, bound))
 }
@@ -388,7 +394,7 @@ fn assert_client_failed(output: &Output) {
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
-fn parent_status(parent: Child) -> i32 {
+fn parent_status(parent: CapturedChild) -> i32 {
     let out = output_for(parent, PARENT_WAIT);
     out.status.code().unwrap_or_else(|| {
         panic!(
@@ -399,12 +405,12 @@ fn parent_status(parent: Child) -> i32 {
 }
 
 #[track_caller]
-fn assert_no_device_in_parent(parent: &mut Child, bound: Duration) {
-    let directory = format!("/proc/{}/fd", parent.id());
+fn assert_no_device_in_parent(parent: &mut CapturedChild, bound: Duration) {
+    let directory = format!("/proc/{}/fd", parent.child.id());
     assert!(
         poll_awake(bound, || {
             assert!(
-                parent.try_wait().unwrap().is_none(),
+                parent.child.try_wait().unwrap().is_none(),
                 "mount parent already exited"
             );
             let mut targets = fs::read_dir(&directory)
@@ -413,7 +419,7 @@ fn assert_no_device_in_parent(parent: &mut Child, bound: Duration) {
                 .peekable();
             targets.peek().is_some()
                 && targets.all(|target| target.is_ok_and(|path| path != Path::new("/dev/fuse")))
-                && parent.try_wait().unwrap().is_none()
+                && parent.child.try_wait().unwrap().is_none()
         }),
         "mount parent retained /dev/fuse"
     );
@@ -466,7 +472,7 @@ fn kill_serving_process(fixture: &Fixture) {
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
 fn helper_ends_self_open() {
     let fixture = Fixture::new();
-    let parent = Fixture::parent("self-open");
+    let parent = fixture.parent("self-open");
     fixture.wait_for("starting");
     let pid = cutoff::witnessed_pid(&fixture, "child-pid");
     let reader = fixture.stat();
@@ -487,7 +493,7 @@ fn outside_unmount() {
         for name in ["starting", "answering", "closed"] {
             let _ = fs::remove_file(fixture.signals.join(name));
         }
-        let parent = Fixture::parent(action);
+        let parent = fixture.parent(action);
         fixture.wait_for("starting");
         let reader = fixture.stat();
         if action == "busy" {
@@ -518,7 +524,7 @@ fn dead_child_leaves_no_mount() {
         for name in ["starting", "answering", "writing"] {
             let _ = fs::remove_file(fixture.signals.join(name));
         }
-        let mut parent = Fixture::parent(action);
+        let mut parent = fixture.parent(action);
         fixture.wait_for("starting");
         let mut reader = fixture.stat();
         fixture.wait_for(witness);
@@ -558,10 +564,10 @@ fn isolation_is_checked() {
     assert!(bounded_output(status).status.success());
     assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     assert!(!is_mounted(&fixture.mount).unwrap());
-    assert_eq!(parent_status(Fixture::parent("privileged")), 77);
-    assert_eq!(parent_status(Fixture::parent("wrong-id")), 77);
+    assert_eq!(parent_status(fixture.parent("privileged")), 77);
+    assert_eq!(parent_status(fixture.parent("wrong-id")), 77);
     assert!(!fixture.signals.join("starting").exists());
-    let parent = Fixture::parent("idle");
+    let parent = fixture.parent("idle");
     fixture.wait_for("starting");
     assert_client_failed(&request_output(fixture.stat()));
     fixture.unmount(&[]);
@@ -588,7 +594,7 @@ fn mount_ends_before_accounts() {
         for name in ["starting", "session-live", "session-ended", "end-session"] {
             let _ = fs::remove_file(fixture.signals.join(name));
         }
-        let parent = Fixture::parent(action);
+        let parent = fixture.parent(action);
         fixture.wait_for("starting");
         if action == "idle" {
             assert_client_failed(&request_output(fixture.stat()));
@@ -624,7 +630,7 @@ fn mount_ends_before_accounts() {
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
 fn mount_warning_is_required() {
     let fixture = Fixture::new();
-    let parent = Fixture::parent("idle");
+    let parent = fixture.parent("idle");
     fixture.wait_for("starting");
     assert_client_failed(&request_output(fixture.stat()));
     fixture.unmount(&[]);
@@ -637,7 +643,7 @@ fn mount_warning_is_required() {
             .any(|line| line == warning)
     );
 
-    assert_eq!(parent_status(Fixture::parent("warning-unwritable")), 0);
+    assert_eq!(parent_status(fixture.parent("warning-unwritable")), 0);
     assert!(!is_mounted(&fixture.mount).unwrap());
 }
 
@@ -645,7 +651,7 @@ fn mount_warning_is_required() {
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
 fn child_spawn_failure_detaches_mount() {
     let fixture = Fixture::new();
-    let output = output_for(Fixture::parent("spawn-failure"), PARENT_WAIT);
+    let output = output_for(fixture.parent("spawn-failure"), PARENT_WAIT);
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("not authenticated"));
     assert!(!is_mounted(&fixture.mount).unwrap());
@@ -671,7 +677,7 @@ fn already_mounted_target_is_refused() {
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
 fn replacement_mount_is_left_alone() {
     let fixture = Fixture::new();
-    let parent = Fixture::parent("replaced");
+    let parent = fixture.parent("replaced");
     fixture.wait_for("starting");
     let reader = fixture.stat();
     fixture.wait_for("answering");

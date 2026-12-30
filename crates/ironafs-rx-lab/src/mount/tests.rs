@@ -6,9 +6,14 @@
 use std::{
     collections::VecDeque,
     env,
-    io::{self, Write},
-    process::{Child, Output, Stdio},
-    sync::{Arc, Mutex},
+    fs::{self, File, OpenOptions},
+    io::{self, Read as _, Seek as _, SeekFrom, Write},
+    path::{Path, PathBuf},
+    process::{Child, ExitStatus, Output, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -40,6 +45,7 @@ type Command = std::process::Command;
 pub(super) const UID: u32 = 12_345;
 const GID: u32 = 23_456;
 const CASE: &str = "IRONAFS_MOUNT_PROCESS_CASE";
+const HOLD_DIR: &str = "IRONAFS_MOUNT_HOLD_DIR";
 const INTERVAL: Duration = Duration::from_millis(200);
 
 struct Core {
@@ -374,33 +380,319 @@ fn test_command(name: &str) -> Command {
     command
 }
 
+static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_scratch_path(dir: &Path, label: &str, seq: &AtomicU64) -> PathBuf {
+    let id = seq.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!(
+        "ironafs-rx-lab-{label}-{}-{id}",
+        std::process::id()
+    ))
+}
+
+fn create_scratch_dir(dir: &Path, label: &str) -> PathBuf {
+    loop {
+        let path = next_scratch_path(dir, label, &CAPTURE_SEQ);
+        match fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("create scratch dir {}: {error}", path.display()),
+        }
+    }
+}
+
+struct CaptureFile {
+    file: File,
+    path: PathBuf,
+}
+
+impl CaptureFile {
+    fn create_in(dir: &Path, label: &str, seq: &AtomicU64) -> Self {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        loop {
+            let path = next_scratch_path(dir, label, seq);
+            match options.open(&path) {
+                Ok(file) => return Self { file, path },
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("create capture file {}: {error}", path.display()),
+            }
+        }
+    }
+
+    fn read_all(&mut self) -> Vec<u8> {
+        self.file.seek(SeekFrom::Start(0)).unwrap();
+        let mut bytes = Vec::new();
+        self.file.read_to_end(&mut bytes).unwrap();
+        bytes
+    }
+}
+
+/// Child process whose stdout and stderr are captured into temporary files so a
+/// held descendant cannot block output collection waiting for pipe EOF.
+pub(super) struct CapturedChild {
+    pub(super) child: Child,
+    stdout: Option<CaptureFile>,
+    stderr: Option<CaptureFile>,
+}
+
+impl Drop for CapturedChild {
+    fn drop(&mut self) {
+        if let Some(file) = self.stdout.take() {
+            let _ = fs::remove_file(file.path);
+        }
+        if let Some(file) = self.stderr.take() {
+            let _ = fs::remove_file(file.path);
+        }
+    }
+}
+
+impl From<Child> for CapturedChild {
+    fn from(child: Child) -> Self {
+        Self {
+            child,
+            stdout: None,
+            stderr: None,
+        }
+    }
+}
+
+impl CapturedChild {
+    pub(super) fn spawn(command: &mut Command) -> Self {
+        Self::spawn_in(&env::temp_dir(), command, true, true)
+    }
+
+    pub(super) fn spawn_in(
+        dir: &Path,
+        command: &mut Command,
+        capture_stdout: bool,
+        capture_stderr: bool,
+    ) -> Self {
+        let stdout = capture_stdout.then(|| {
+            let file = CaptureFile::create_in(dir, "stdout", &CAPTURE_SEQ);
+            command.stdout(Stdio::from(file.file.try_clone().unwrap()));
+            file
+        });
+        let stderr = capture_stderr.then(|| {
+            let file = CaptureFile::create_in(dir, "stderr", &CAPTURE_SEQ);
+            command.stderr(Stdio::from(file.file.try_clone().unwrap()));
+            file
+        });
+        let child = command.spawn().unwrap();
+        Self {
+            child,
+            stdout,
+            stderr,
+        }
+    }
+
+    fn finish(mut self, status: ExitStatus) -> Output {
+        let read_pipe = |pipe: Option<Box<dyn io::Read>>| {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                pipe.read_to_end(&mut bytes).unwrap();
+            }
+            bytes
+        };
+        let stdout = self.stdout.as_mut().map_or_else(
+            || read_pipe(self.child.stdout.take().map(|p| Box::new(p) as _)),
+            CaptureFile::read_all,
+        );
+        let stderr = self.stderr.as_mut().map_or_else(
+            || read_pipe(self.child.stderr.take().map(|p| Box::new(p) as _)),
+            CaptureFile::read_all,
+        );
+        Output {
+            status,
+            stdout,
+            stderr,
+        }
+    }
+}
+
+/// Validates stderr from a cut-off timed parent: accepts the serving child
+/// named as unreaped at parent exit, but refuses any other unreaped process or
+/// unconfirmed/timed-out detach.
+pub(super) fn validate_cut_off_diagnostic(diagnostic: &str) -> Result<(), String> {
+    if !diagnostic.contains("mount failed: cut off\n") {
+        return Err(format!("missing cut off line: {diagnostic}"));
+    }
+    for forbidden in [
+        "detach failed",
+        "detach is unconfirmed",
+        "detach refused",
+        "detach timed out",
+        "detach was not proved",
+    ] {
+        if diagnostic.contains(forbidden) {
+            return Err(format!(
+                "unexpected {forbidden:?} in diagnostic: {diagnostic}"
+            ));
+        }
+    }
+    for line in diagnostic.lines() {
+        if let Some(rest) = line.strip_prefix("unreaped process left for fixture: ")
+            && !rest.starts_with("serving child (pid ")
+        {
+            return Err(format!(
+                "unexpected unreaped process in cutoff diagnostic: {diagnostic}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[track_caller]
-fn bounded_output(child: Child) -> Output {
+fn bounded_output(child: impl Into<CapturedChild>) -> Output {
     let mut polls = 0..2_000;
     bounded_output_while(child, || polls.next().is_some())
 }
 
 #[track_caller]
-fn bounded_output_while(mut child: Child, mut may_wait: impl FnMut() -> bool) -> Output {
+fn bounded_output_while(
+    child: impl Into<CapturedChild>,
+    mut may_wait: impl FnMut() -> bool,
+) -> Output {
+    let mut child = child.into();
     while may_wait() {
-        if child.try_wait().unwrap().is_some() {
-            return child.wait_with_output().unwrap();
+        if let Some(status) = child.child.try_wait().unwrap() {
+            return child.finish(status);
         }
         thread::sleep(Duration::from_millis(5));
     }
-    let _ = child.kill();
+    let _ = child.child.kill();
     panic!("child did not end");
 }
 
 fn run(case: &str) -> Output {
-    bounded_output(
-        test_command("mount::tests::process_case")
-            .env(CASE, case)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
+    let mut command = test_command("mount::tests::process_case");
+    command.env(CASE, case);
+    bounded_output(CapturedChild::spawn(&mut command))
+}
+
+#[test]
+fn hold_case() {
+    let Ok(case) = env::var(CASE) else { return };
+    match case.as_str() {
+        "sleep-hold" => {
+            let dir = PathBuf::from(env::var_os(HOLD_DIR).unwrap());
+            fs::write(dir.join("alive"), b"").unwrap();
+            let stop = dir.join("stop");
+            for _ in 0..160 {
+                if stop.exists() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            fs::write(dir.join("exited"), b"").unwrap();
+            std::process::exit(0);
+        }
+        "held-grandchild" => {
+            let dir = PathBuf::from(env::var_os(HOLD_DIR).unwrap());
+            let _grandchild = test_command("mount::tests::hold_case")
+                .env(CASE, "sleep-hold")
+                .env(HOLD_DIR, &dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap();
+            let alive = dir.join("alive");
+            for _ in 0..200 {
+                if alive.exists() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            writeln!(io::stdout().lock(), "parent stdout").unwrap();
+            writeln!(io::stderr().lock(), "parent stderr").unwrap();
+            std::process::exit(0);
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn captured_parent_does_not_block_on_held_grandchild_stdio() {
+    let dir = create_scratch_dir(&env::temp_dir(), "hold");
+    let mut command = test_command("mount::tests::hold_case");
+    command.env(CASE, "held-grandchild").env(HOLD_DIR, &dir);
+    let output = bounded_output(CapturedChild::spawn_in(&dir, &mut command, true, true));
+    let grandchild_exited = dir.join("exited").exists();
+    let _ = fs::write(dir.join("stop"), b"");
+    for _ in 0..40 {
+        if dir.join("exited").exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = fs::remove_dir_all(&dir);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        !grandchild_exited,
+        "fixture waited for held grandchild stdio to close before returning parent output"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("parent stdout\n"),
+        "{output:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("parent stderr\n"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn capture_file_lives_in_target_dir_and_skips_preexisting_names() {
+    let dir = create_scratch_dir(&env::temp_dir(), "collision");
+    let seq = AtomicU64::new(0);
+    let pid = std::process::id();
+    let mut stale = Vec::new();
+    for offset in 0..4 {
+        let path = dir.join(format!("ironafs-rx-lab-stdout-{pid}-{offset}"));
+        fs::write(&path, b"stale").unwrap();
+        stale.push(path);
+    }
+
+    let file = CaptureFile::create_in(&dir, "stdout", &seq);
+    assert_eq!(
+        file.path,
+        dir.join(format!("ironafs-rx-lab-stdout-{pid}-4"))
+    );
+    assert_eq!(file.path.parent(), Some(dir.as_path()));
+    for path in &stale {
+        assert_eq!(fs::read(path).unwrap(), b"stale");
+    }
+    let _ = fs::remove_file(&file.path);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cut_off_diagnostic_accepts_unreaped_serving_child_and_rejects_unreaped_command() {
+    validate_cut_off_diagnostic("mount failed: cut off\n").unwrap();
+    validate_cut_off_diagnostic(
+        "unreaped process left for fixture: serving child (pid 1001)\nmount failed: cut off\n",
     )
+    .unwrap();
+    for bad in [
+        "unreaped process left for fixture: umount --force --lazy (pid 2001)\nmount failed: cut off\n",
+        "detach is unconfirmed: /tmp/mount\nmount failed: cut off\n",
+        "detach refused and is unconfirmed: /tmp/mount\nmount failed: cut off\n",
+        "detach timed out\nmount failed: cut off\n",
+        "detach was not proved before the run end\nmount failed: cut off\n",
+        "detach failed\nmount failed: cut off\n",
+        "unreaped process left for fixture: serving child (pid 1001)\n",
+    ] {
+        assert!(
+            validate_cut_off_diagnostic(bad).is_err(),
+            "should reject: {bad}"
+        );
+    }
 }
 
 #[track_caller]

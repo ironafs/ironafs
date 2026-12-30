@@ -56,19 +56,17 @@ fn late_or_doubtful_detach_finishes_cleanup_and_fails_the_run() {
     }
 }
 
-fn timed_parent(fixture: &Fixture, action: &str) -> Child {
-    Command::new(fixture.mount.parent().unwrap().join(PROGRAM))
+fn timed_parent(fixture: &Fixture, action: &str) -> CapturedChild {
+    let mut command = Command::new(fixture.root().join(PROGRAM));
+    command
         .arg("mount-cutoff-models")
         .arg(&fixture.mount)
         .arg(&fixture.outside)
         .args([UID.to_string(), GID.to_string()])
         .arg(&fixture.signals)
         .arg(action)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+        .stdin(Stdio::null());
+    CapturedChild::spawn_in(fixture.root(), &mut command, true, true)
 }
 
 fn timed_reader(fixture: &Fixture, action: &str) -> Child {
@@ -111,18 +109,48 @@ fn assert_active_near_mark(fixture: &Fixture, action: &str, reader: Option<&mut 
     }
 }
 
+/// Checks the cut-off parent's exit status and diagnostics, then verifies
+/// within the fixture's own bound that the serving child `pid` is gone.
+///
+/// When the parent did not name the serving child as unreaped (the normal case)
+/// or when this test is not PID 1 of the PID namespace, `/proc/<pid>/status`
+/// must disappear (`NotFound`, not a zombie). If the parent named the child as
+/// unreaped and `unshare --pid --fork` made this test process PID 1, safe Rust
+/// holds no `Child` handle for the parent's grandchild and `unsafe` `waitpid`
+/// is forbidden, so this test cannot reap the reparented orphan before process
+/// exit; in that case it checks that `/proc/<pid>/status` is either gone
+/// (`NotFound`) or an exited zombie reparented to PID 1 (`State:\tZ` and
+/// `PPid:\t1`).
 #[track_caller]
-pub(super) fn assert_cut_off(output: &Output) {
+pub(super) fn assert_cut_off(output: &Output, pid: u32) {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let diagnostic = String::from_utf8_lossy(&output.stderr);
+    validate_cut_off_diagnostic(&diagnostic).unwrap_or_else(|reason| panic!("{reason}"));
+    let named_unreaped = diagnostic.contains("unreaped process left for fixture: ");
+    if named_unreaped {
+        assert!(
+            diagnostic.contains(&format!(
+                "unreaped process left for fixture: serving child (pid {pid})\n"
+            )),
+            "unreaped serving child PID did not match {pid}: {diagnostic}"
+        );
+    }
     assert!(
-        diagnostic.contains("mount failed: cut off\n"),
-        "{diagnostic}"
-    );
-    assert!(!diagnostic.contains("detach failed"), "{diagnostic}");
-    assert!(
-        !diagnostic.contains("detach was not proved"),
-        "{diagnostic}"
+        poll_awake(WITNESS_WAIT, || {
+            match fs::read_to_string(format!("/proc/{pid}/status")) {
+                Err(error) => {
+                    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+                    true
+                }
+                Ok(status) if named_unreaped && std::process::id() == 1 => {
+                    status.lines().any(|line| line.starts_with("State:\tZ"))
+                        && status.lines().any(|line| line == "PPid:\t1")
+                }
+                Ok(_) => false,
+            }
+        }),
+        "serving child {pid} did not settle after cutoff (named_unreaped={named_unreaped}, self_pid={})",
+        std::process::id(),
     );
 }
 
@@ -238,7 +266,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
         remove_witnesses(&fixture);
         let mut parent = timed_parent(&fixture, action);
         fixture.wait_until_mounted();
-        fixture.wait_for("child-pid");
+        let pid = witnessed_pid(&fixture, "child-pid");
         assert_no_device_in_parent(&mut parent, WITNESS_WAIT);
         let mut reader = timed_reader(&fixture, action);
         if matches!(action, "idle" | "clean") {
@@ -251,7 +279,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                 assert!(output.status.success(), "{output:?}");
             } else {
                 assert_active_near_mark(&fixture, action, None);
-                assert_cut_off(&output_for(parent, TIMED_WAIT));
+                assert_cut_off(&output_for(parent, TIMED_WAIT), pid);
             }
         } else {
             if action != "silent-start" {
@@ -269,7 +297,10 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                 assert!(
                     diagnostic.ends_with(
                         "mount failed: child exit or detach did not satisfy the run limit\n"
-                    ) && !diagnostic.contains("detach was not proved"),
+                    ) && !diagnostic.contains("detach was not proved")
+                        && !diagnostic.contains("unconfirmed")
+                        && !diagnostic.contains("detach timed out")
+                        && !diagnostic.contains("unreaped process"),
                     "{diagnostic}"
                 );
             } else {
@@ -279,7 +310,7 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                     action,
                     (action != "release").then_some(&mut reader),
                 );
-                assert_cut_off(&output_for(parent, TIMED_WAIT));
+                assert_cut_off(&output_for(parent, TIMED_WAIT), pid);
             }
             assert!(!is_mounted(&fixture.mount).unwrap(), "{action}");
             let output = request_output(reader);
@@ -332,6 +363,7 @@ fn outside_unmount_observes_the_last_request_and_run_verdict() {
     let fixture = Fixture::new();
     let parent = timed_parent(&fixture, "destroy");
     fixture.wait_until_mounted();
+    let pid = witnessed_pid(&fixture, "child-pid");
     let read = request_output(fixture.stat());
     assert!(read.status.success(), "{read:?}");
     fixture.wait_for("mounted");
@@ -348,7 +380,7 @@ fn outside_unmount_observes_the_last_request_and_run_verdict() {
     println!("outside unmount: last request {last} ({opcode:?}), held reply {held}, {unmount:?}");
     if held {
         assert_eq!(opcode, Some(Opcode::Destroy));
-        assert_cut_off(&output);
+        assert_cut_off(&output, pid);
     } else {
         assert!(unmount.status.success(), "{unmount:?}");
         assert!(output.status.success(), "{output:?}");
@@ -439,14 +471,14 @@ fn parent_loss_inside_namespace() {
 /// Observes parent and child exit on one awake clock after sending SIGKILL.
 pub(super) fn assert_parent_loss(
     fixture: &Fixture,
-    parent: &mut Child,
+    parent: &mut CapturedChild,
     pid: u32,
     action: &str,
 ) -> (bool, AwakeInstant, AwakeInstant, AwakeInstant) {
     let clock = SystemClock::polling();
     assert!(!process_ended(pid));
     let kill_started = clock.awake().unwrap();
-    parent.kill().unwrap();
+    parent.child.kill().unwrap();
     let until = awake_until(&clock, WITNESS_WAIT);
     let mut parent_exit = None;
     let mut child_exit = None;
@@ -454,7 +486,7 @@ pub(super) fn assert_parent_loss(
     assert!(
         poll_until(&clock, until, Duration::from_millis(1), || {
             if parent_exit.is_none()
-                && let Some(status) = parent.try_wait().unwrap()
+                && let Some(status) = parent.child.try_wait().unwrap()
             {
                 assert_eq!(status.signal(), Some(9));
                 parent_exit = Some(clock.awake().unwrap());
