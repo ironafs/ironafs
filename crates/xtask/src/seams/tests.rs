@@ -237,6 +237,41 @@ fn pure_check_passes_a_declared_variant_and_self() {
 }
 
 #[test]
+fn pure_check_passes_a_declared_variant_after_const_default_braces() {
+    let files = [pure_file(
+        "ironafs-time",
+        "src/wait.rs",
+        "pub enum E<const N: usize = { 1 }> { Clock([u8; N]) }\n\
+         impl<const N: usize> E<N> {\n\
+             fn failed() -> Self { Self::Clock([0; N]) }\n\
+             fn len(&self) -> usize { match self { Self::Clock(bytes) => bytes.len() } }\n\
+         }\n",
+    )];
+    assert_eq!(check(&files, SAMPLING), []);
+}
+
+#[test]
+fn pure_check_refuses_a_seam_name_in_enum_const_default_braces() {
+    let files = [pure_file(
+        "ironafs-time",
+        "src/wait.rs",
+        "pub enum E<const N: usize = { Clock::SIZE }> { Other([u8; N]) }\n",
+    )];
+    let found = check(&files, SAMPLING);
+    assert!(
+        matches!(
+            found.as_slice(),
+            [Violation::SeamInPure {
+                name: "Clock",
+                line: 1,
+                ..
+            }]
+        ),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn pure_check_refuses_a_variant_path_other_than_self_even_through_its_enum() {
     // A path is not resolved by name: only the declaration and `Self::`
     // are exempt.
