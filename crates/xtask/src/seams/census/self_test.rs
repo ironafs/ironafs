@@ -140,8 +140,8 @@ pub(in crate::seams) fn census_output(workspace: &Workspace) -> Result<String, E
 
 #[cfg(test)]
 pub(in crate::seams) fn census_report_only(workspace: &Workspace) -> Result<String, Error> {
-    let files = super::super::workspace_files(workspace)?;
-    let inventory = super::collect(workspace, &files.canonical_root, &files.sources)?;
+    let mut files = super::super::workspace_files(workspace)?;
+    let inventory = super::collect(workspace, &files.canonical_root, &mut files.sources)?;
     let mut output = Vec::new();
     inventory.write(&mut output)?;
     String::from_utf8(output).map_err(|_| Error::UnexpectedOutput(CHECK))

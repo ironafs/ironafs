@@ -8,13 +8,14 @@
 //! Reads source as tokens without expanding macros; review covers anything a
 //! macro invocation could generate.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::Violation;
 use crate::deps;
 use crate::metadata::{self, Member, Workspace};
-use crate::rust_source::{Token, TokenKind, closing, ident, is_path_sep, is_punct, line};
+use crate::rust_source::{self, Token, TokenKind, closing, ident, is_path_sep, is_punct, line};
+use crate::seams::census::{Inventory, ObservedImpl, TraitResolution};
 use crate::seams::{
     WorkspaceSources, attribute_end, depth, item_end, keyword, without_test_items, workspace_tokens,
 };
@@ -26,8 +27,83 @@ pub(super) fn violations(
     workspace: &Workspace,
     canonical_root: &Path,
     sources: &WorkspaceSources,
+    inventory: &Inventory,
 ) -> Vec<Violation> {
     let mut violations = Vec::new();
+    let members_by_name: BTreeMap<&str, &Member> = workspace
+        .members
+        .iter()
+        .map(|member| (member.name.as_str(), member))
+        .collect();
+    let mut scanned_read_clock: BTreeSet<(String, PathBuf)> = BTreeSet::new();
+    let mut scanned_clock_surface: BTreeSet<(PathBuf, bool)> = BTreeSet::new();
+    let mut reached_paths: BTreeSet<&Path> = BTreeSet::new();
+    let mut clock_non_test_tokens: Vec<Vec<Token>> = Vec::new();
+
+    for target_file in &inventory.target_files {
+        reached_paths.insert(&target_file.canonical);
+        let Some(Ok(source)) = sources.get(&target_file.canonical) else {
+            violations.push(Violation::ExtraPublicItem {
+                file: target_file.shown.clone(),
+                line: 1,
+                detail: "reached source file was not retained for surface scan".to_owned(),
+            });
+            continue;
+        };
+        let all_tokens = workspace_tokens(source);
+        if target_file.krate != OS_CRATE && target_file.krate != CLOCK_CRATE {
+            if scanned_read_clock.insert((target_file.krate.clone(), target_file.canonical.clone()))
+            {
+                check_outside_read_clock(
+                    &target_file.krate,
+                    &target_file.shown,
+                    &all_tokens,
+                    &mut violations,
+                );
+            }
+            continue;
+        }
+        if target_file.krate == CLOCK_CRATE
+            && !target_file.is_test_target
+            && !target_file.in_cfg_test_module
+            && scanned_clock_surface.insert((target_file.canonical.clone(), target_file.lib_root))
+            && let Some(member) = members_by_name.get(CLOCK_CRATE)
+        {
+            let non_test = without_test_items(all_tokens);
+            let os_names = os_crate_names(workspace, member, &non_test);
+            check_clock_surface(
+                &target_file.shown,
+                target_file.lib_root,
+                &non_test,
+                &os_names,
+                &mut violations,
+            );
+            clock_non_test_tokens.push(non_test);
+        }
+    }
+
+    scan_unlinked_member_files(
+        workspace,
+        canonical_root,
+        sources,
+        &reached_paths,
+        &mut clock_non_test_tokens,
+        &mut violations,
+    );
+
+    let public_type_names = system_clock_type_names(&clock_non_test_tokens);
+    check_clock_trait_impls(inventory, &public_type_names, &mut violations);
+    violations
+}
+
+fn scan_unlinked_member_files(
+    workspace: &Workspace,
+    canonical_root: &Path,
+    sources: &WorkspaceSources,
+    reached_paths: &BTreeSet<&Path>,
+    clock_non_test_tokens: &mut Vec<Vec<Token>>,
+    violations: &mut Vec<Violation>,
+) {
     let members: Vec<(&Member, PathBuf)> = workspace
         .members
         .iter()
@@ -40,6 +116,9 @@ pub(super) fn violations(
         })
         .collect();
     for (path, read) in sources {
+        if reached_paths.contains(path.as_path()) {
+            continue;
+        }
         let Ok(source) = read else { continue };
         let Some((member, canonical_dir)) = members
             .iter()
@@ -55,7 +134,7 @@ pub(super) fn violations(
             .to_path_buf();
         let all_tokens = workspace_tokens(source);
         if member.name != OS_CRATE && member.name != CLOCK_CRATE {
-            check_outside_read_clock(&member.name, &shown, &all_tokens, &mut violations);
+            check_outside_read_clock(&member.name, &shown, &all_tokens, violations);
             continue;
         }
         if member.name == CLOCK_CRATE {
@@ -69,10 +148,10 @@ pub(super) fn violations(
                 .is_some_and(|root| root == *path);
             let non_test = without_test_items(all_tokens);
             let os_names = os_crate_names(workspace, member, &non_test);
-            check_clock_surface(&shown, lib_root, &non_test, &os_names, &mut violations);
+            check_clock_surface(&shown, lib_root, &non_test, &os_names, violations);
+            clock_non_test_tokens.push(non_test);
         }
     }
-    violations
 }
 
 fn check_outside_read_clock(
@@ -199,15 +278,25 @@ fn system_clock_impl_spans(tokens: &[Token]) -> Vec<(usize, usize)> {
 
 fn is_allowed_clock_reexport(tokens: &[Token], use_at: usize, end: usize) -> bool {
     let slice = tokens.get(use_at..end).unwrap_or_default();
-    let [kw, module, sep, item, semi] = slice else {
+    if slice.len() < 2
+        || keyword(slice, 0) != Some("use")
+        || !matches!(slice.last().map(|t| &t.kind), Some(TokenKind::Punct(';')))
+    {
+        return false;
+    }
+    let mut path = slice.get(1..slice.len() - 1).unwrap_or_default();
+    if path.len() >= 2
+        && matches!(keyword(path, 0), Some("self" | "crate"))
+        && matches!(path.get(1).map(|t| &t.kind), Some(TokenKind::PathSep))
+    {
+        path = path.get(2..).unwrap_or_default();
+    }
+    let [module, sep, item] = path else {
         return false;
     };
-    keyword(slice, 0) == Some("use")
-        && ident(Some(kw)) == Some("use")
-        && ident(Some(module)) == Some("driver")
+    ident(Some(module)) == Some("driver")
         && matches!(sep.kind, TokenKind::PathSep)
         && ident(Some(item)) == Some("SystemClock")
-        && matches!(semi.kind, TokenKind::Punct(';'))
 }
 
 fn check_clock_surface(
@@ -218,14 +307,16 @@ fn check_clock_surface(
     violations: &mut Vec<Violation>,
 ) {
     for at in 0..tokens.len() {
-        if let Some(end) = attribute_end(tokens, at)
-            && (at..end).any(|idx| ident(tokens.get(idx)) == Some("macro_export"))
-        {
-            violations.push(Violation::ExtraPublicItem {
-                file: file.to_path_buf(),
-                line: line(tokens, at),
-                detail: "#[macro_export]".to_owned(),
-            });
+        if let Some(end) = attribute_end(tokens, at) {
+            for attr_name in ["macro_export", "no_mangle", "export_name"] {
+                if (at..end).any(|idx| ident(tokens.get(idx)) == Some(attr_name)) {
+                    violations.push(Violation::ExtraPublicItem {
+                        file: file.to_path_buf(),
+                        line: line(tokens, at),
+                        detail: format!("#[{attr_name}]"),
+                    });
+                }
+            }
         }
     }
     let impl_spans = system_clock_impl_spans(tokens);
@@ -332,7 +423,17 @@ fn check_pub_item(
         }
         Some("struct") => {
             let name = ident(tokens.get(cursor + 1)).unwrap_or("<struct>");
-            if !(item_depth == 0 && name == "SystemClock") {
+            if item_depth == 0 && name == "SystemClock" {
+                for attr in rust_source::attributes_before(tokens, cursor) {
+                    if attr.contains("derive") {
+                        violations.push(Violation::ExtraPublicItem {
+                            file: file.to_path_buf(),
+                            line: at_line,
+                            detail: format!("derive attribute `#[{attr}]` on SystemClock"),
+                        });
+                    }
+                }
+            } else {
                 violations.push(Violation::ExtraPublicItem {
                     file: file.to_path_buf(),
                     line: at_line,
@@ -361,4 +462,107 @@ fn check_pub_item(
             });
         }
     }
+}
+
+fn system_clock_type_names(files: &[Vec<Token>]) -> BTreeSet<String> {
+    let mut names = BTreeSet::from(["SystemClock".to_owned()]);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for tokens in files {
+            for at in 0..tokens.len() {
+                if keyword(tokens, at) == Some("type")
+                    && let Some(alias) = ident(tokens.get(at + 1))
+                {
+                    let end = item_end(tokens, at).unwrap_or(tokens.len());
+                    let mentions = (at + 2..end)
+                        .any(|idx| ident(tokens.get(idx)).is_some_and(|word| names.contains(word)));
+                    if mentions && names.insert(alias.to_owned()) {
+                        changed = true;
+                    }
+                } else if keyword(tokens, at) == Some("use") {
+                    let end = item_end(tokens, at).unwrap_or(tokens.len());
+                    let mentions = (at + 1..end)
+                        .any(|idx| ident(tokens.get(idx)).is_some_and(|word| names.contains(word)));
+                    if !mentions {
+                        continue;
+                    }
+                    for idx in at + 1..end {
+                        if keyword(tokens, idx) == Some("as")
+                            && let Some(alias) = ident(tokens.get(idx + 1))
+                            && alias != "_"
+                            && names.insert(alias.to_owned())
+                        {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+fn check_clock_trait_impls(
+    inventory: &Inventory,
+    public_type_names: &BTreeSet<String>,
+    violations: &mut Vec<Violation>,
+) {
+    for observed in &inventory.impls {
+        if observed.krate != CLOCK_CRATE
+            || observed.in_cfg_test_module
+            || observed.target_kinds.iter().all(|kind| kind == "test")
+        {
+            continue;
+        }
+        if !impl_touches_public_type(observed, public_type_names) {
+            continue;
+        }
+        let allowed_self = is_exact_system_clock_self(&observed.self_type);
+        let allowed_trait = observed.resolution == TraitResolution::Seam("Clock")
+            || (observed.resolution == TraitResolution::NonSeam
+                && is_std_debug_trait(&observed.trait_path));
+        if !(allowed_self && allowed_trait) {
+            violations.push(Violation::ExtraPublicItem {
+                file: observed.file.clone(),
+                line: observed.line,
+                detail: format!(
+                    "trait impl `{}` (only `Clock` and `Debug` are permitted on `SystemClock`)",
+                    observed.header
+                ),
+            });
+        }
+    }
+}
+
+fn impl_touches_public_type(observed: &ObservedImpl, names: &BTreeSet<String>) -> bool {
+    observed
+        .self_type
+        .iter()
+        .any(|token| names.contains(token.as_str()))
+        || observed
+            .header
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            .any(|word| names.contains(word))
+}
+
+fn is_exact_system_clock_self(self_type: &[String]) -> bool {
+    let parts: Vec<&str> = self_type.iter().map(String::as_str).collect();
+    matches!(
+        parts.as_slice(),
+        ["SystemClock"]
+            | ["driver", "::", "SystemClock"]
+            | ["self" | "crate", "::", "driver", "::", "SystemClock"]
+    )
+}
+
+fn is_std_debug_trait(trait_path: &[String]) -> bool {
+    let parts: Vec<&str> = trait_path.iter().map(String::as_str).collect();
+    matches!(
+        parts.as_slice(),
+        ["Debug"]
+            | ["fmt", "Debug"]
+            | ["std" | "core", "fmt", "Debug"]
+            | ["", "std" | "core", "fmt", "Debug"]
+    )
 }

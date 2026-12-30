@@ -13,8 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use super::{CHECK, SEAMS, attribute_end, item_end, keyword};
+use super::{CHECK, SEAMS, WorkspaceSources, attribute_end, item_end, keyword};
 use crate::Error;
 use crate::metadata::{self, Member, Target, Workspace};
 use crate::rust_source::{
@@ -39,6 +40,34 @@ impl Root<'_> {
 
 type ScopeId = usize;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Visibility {
+    Private,
+    Restricted,
+    Public,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Visible {
+    Yes,
+    No,
+    Unestablished,
+}
+
+#[derive(Clone)]
+struct GlobImport {
+    prefix: Vec<String>,
+    visibility: Visibility,
+    conditional: bool,
+}
+
+#[derive(Clone)]
+struct Bound {
+    binding: Binding,
+    visibility: Visibility,
+    conditional: bool,
+}
+
 #[derive(Default)]
 struct Scope {
     root: usize,
@@ -49,9 +78,9 @@ struct Scope {
     cfg: Vec<String>,
     mod_cfg: Vec<String>,
     in_cfg_test_module: bool,
-    globs: Vec<Vec<String>>,
-    bindings: BTreeMap<String, Vec<Binding>>,
-    uncertain_imports: BTreeSet<String>,
+    globs: Vec<GlobImport>,
+    bindings: BTreeMap<String, Vec<Bound>>,
+    uncertain_imports: BTreeMap<String, Visibility>,
 }
 
 impl Scope {
@@ -97,6 +126,7 @@ struct Implementation {
     header: String,
     site: Site,
     cfg: Vec<String>,
+    unresolved_header: bool,
 }
 
 /// How the census resolved the trait of a written `impl Trait for Type`.
@@ -115,6 +145,7 @@ pub(super) struct ObservedImpl {
     pub(super) module: Vec<String>,
     pub(super) in_block: bool,
     pub(super) in_cfg_test_module: bool,
+    pub(super) trait_path: Vec<String>,
     pub(super) self_type: Vec<String>,
     pub(super) header: String,
     pub(super) file: PathBuf,
@@ -122,12 +153,24 @@ pub(super) struct ObservedImpl {
     pub(super) resolution: TraitResolution,
 }
 
-/// The completed census report together with every observed trait impl and
-/// every source file reached by a non-test Cargo target outside `cfg(test)`
-/// modules.
+/// One source file reached by a Cargo target during the census walk.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct TargetFile {
+    pub(super) krate: String,
+    pub(super) canonical: PathBuf,
+    pub(super) shown: PathBuf,
+    pub(super) lib_root: bool,
+    pub(super) is_test_target: bool,
+    pub(super) in_cfg_test_module: bool,
+}
+
+/// The completed census report together with every observed trait impl,
+/// every source file reached by any Cargo target, and every source file
+/// reached by a non-test Cargo target outside `cfg(test)` modules.
 pub(super) struct Inventory {
     report: Report,
     pub(super) impls: Vec<ObservedImpl>,
+    pub(super) target_files: BTreeSet<TargetFile>,
     pub(super) non_test_files: BTreeMap<PathBuf, PathBuf>,
 }
 
@@ -207,15 +250,16 @@ struct Census<'a> {
     candidates: Vec<Implementation>,
     report: Report,
     linked: BTreeSet<PathBuf>,
+    target_files: BTreeSet<TargetFile>,
     non_test_files: BTreeMap<PathBuf, PathBuf>,
     macros: BTreeMap<(PathBuf, String), (usize, usize)>,
-    sources: &'a BTreeMap<PathBuf, Result<Source, String>>,
+    sources: &'a mut WorkspaceSources,
 }
 
 pub(super) fn collect(
     workspace: &Workspace,
     canonical_root: &Path,
-    sources: &BTreeMap<PathBuf, Result<Source, String>>,
+    sources: &mut WorkspaceSources,
 ) -> Result<Inventory, Error> {
     let mut census = Census {
         workspace,
@@ -230,6 +274,7 @@ pub(super) fn collect(
         candidates: Vec::new(),
         report: Report::default(),
         linked: BTreeSet::new(),
+        target_files: BTreeSet::new(),
         non_test_files: BTreeMap::new(),
         macros: BTreeMap::new(),
         sources,
@@ -253,21 +298,25 @@ pub(super) fn collect(
         census.root_scopes.push(scope);
         census.read_module(scope, &target.root, parent(&target.root), &[])?;
     }
-    for (path, source) in sources {
-        if !census.linked.contains(path) {
-            let shown = census.shown(path);
-            if let Err(error) = source {
-                return Err(rule(format!(
-                    "{}: not readable as Rust: {error}",
-                    display_path(&shown)
-                )));
-            }
-            census.note(
-                &shown,
-                1,
-                "unlinked Rust source; no Cargo target module was established".to_owned(),
-            );
+    let unlinked: Vec<(PathBuf, Option<String>)> = census
+        .sources
+        .iter()
+        .filter(|(path, _)| !census.linked.contains(*path))
+        .map(|(path, source)| (path.clone(), source.as_ref().err().cloned()))
+        .collect();
+    for (path, read_error) in unlinked {
+        let shown = census.shown(&path);
+        if let Some(error) = read_error {
+            return Err(rule(format!(
+                "{}: not readable as Rust: {error}",
+                display_path(&shown)
+            )));
         }
+        census.note(
+            &shown,
+            1,
+            "unlinked Rust source; no Cargo target module was established".to_owned(),
+        );
     }
     census.finish()
 }
@@ -317,12 +366,10 @@ impl Census<'_> {
             .map_err(Error::path_io("locate source", file))?;
         let shown = self.shown(&canonical);
         if !canonical.starts_with(self.canonical_root) {
-            self.note(
-                &self.shown(file),
-                1,
-                "module source outside the workspace".to_owned(),
-            );
-            return Ok(());
+            return Err(rule(format!(
+                "{}: module or target source outside the workspace",
+                display_path(&self.shown(file))
+            )));
         }
         if ancestors.contains(&canonical) {
             return Err(rule(format!(
@@ -337,23 +384,36 @@ impl Census<'_> {
             .get(current_scope.root)
             .ok_or(Error::UnexpectedOutput(CHECK))?;
         let is_test_target = current_root.target.kinds.iter().all(|kind| kind == "test");
-        if !is_test_target && !current_scope.in_cfg_test_module {
+        let lib_root = current_root.library() && current_scope.module.is_empty();
+        let in_cfg_test_module = current_scope.in_cfg_test_module;
+        let krate = current_root.member.name.clone();
+        self.target_files.insert(TargetFile {
+            krate,
+            canonical: canonical.clone(),
+            shown: shown.clone(),
+            lib_root,
+            is_test_target,
+            in_cfg_test_module,
+        });
+        if !is_test_target && !in_cfg_test_module {
             self.non_test_files.insert(canonical.clone(), shown.clone());
         }
-        let fallback;
-        let source = if let Some(source) = self.sources.get(&canonical) {
-            source
-        } else {
-            fallback = Source::read(&canonical)?;
-            &fallback
+        if !self.sources.contains_key(&canonical) {
+            let read = Source::read(&canonical)?.map(Rc::new);
+            self.sources.insert(canonical.clone(), read);
         }
-        .as_ref()
-        .map_err(|error| {
-            rule(format!(
-                "{}: not readable as Rust: {error}",
-                display_path(&shown)
-            ))
-        })?;
+        let source = self
+            .sources
+            .get(&canonical)
+            .ok_or(Error::UnexpectedOutput(CHECK))?
+            .as_ref()
+            .map_err(|error| {
+                rule(format!(
+                    "{}: not readable as Rust: {error}",
+                    display_path(&shown)
+                ))
+            })?
+            .clone();
         validate_delimiters(&shown, &source.tokens)?;
         let mut ancestors = ancestors.to_vec();
         ancestors.push(canonical);
@@ -363,7 +423,7 @@ impl Census<'_> {
                 file: &shown,
                 child_dir: directory,
                 path_dir: parent(ancestors.last().map_or(file, PathBuf::as_path)),
-                source,
+                source: &source,
                 ancestors: &ancestors,
             },
             0..source.tokens.len(),
@@ -411,6 +471,7 @@ impl Census<'_> {
             {
                 let cfg = cfg_at(&self.scope(scope)?.cfg, tokens, at);
                 let inner = self.block_scope(scope, line(tokens, function), cfg)?;
+                self.walk(inner, module, function + 2..open)?;
                 self.walk(inner, module, open + 1..end)?;
                 at = end + 1;
                 continue;
@@ -420,7 +481,7 @@ impl Census<'_> {
                     at = self.module(scope, module, at)?;
                     continue;
                 }
-                Some("use") => {
+                Some("use") if !is_punct(tokens, at + 1, '<') => {
                     // Delimiters are validated: only an item the file ends inside has no end.
                     let end = item_end(tokens, at).unwrap_or(tokens.len());
                     self.imports(scope, file, tokens, at, end)?;
@@ -435,9 +496,8 @@ impl Census<'_> {
                         at + 2
                     };
                     if let Some(name) = ident(tokens.get(id)) {
-                        self.scope_mut(scope)?
-                            .uncertain_imports
-                            .insert(name.to_owned());
+                        let visibility = visibility_before(tokens, at);
+                        insert_uncertain(self.scope_mut(scope)?, name.to_owned(), visibility);
                     }
                     // Delimiters are validated: only an item the file ends inside has no end.
                     at = item_end(tokens, at).unwrap_or(tokens.len());
@@ -452,12 +512,11 @@ impl Census<'_> {
                         && !matches!(keyword(tokens, at + 1), Some("fn" | "unsafe" | "async"))
                         && !cfg_at(&[], tokens, at).is_empty() =>
                 {
-                    self.note(
-                        file,
-                        line(tokens, at),
-                        "cfg-gated initializer has unsupported source scope".to_owned(),
-                    );
-                    at = statement_end(tokens, at + 1, range.end);
+                    let end = statement_end(tokens, at + 1, range.end);
+                    let cfg = cfg_at(&self.scope(scope)?.cfg, tokens, at);
+                    let inner = self.block_scope(scope, line(tokens, at), cfg)?;
+                    self.walk(inner, module, at + 1..end)?;
+                    at = end;
                     continue;
                 }
                 _ => {}
@@ -505,10 +564,11 @@ impl Census<'_> {
             let qualified = at
                 .checked_sub(1)
                 .is_some_and(|previous| is_path_sep(tokens, previous));
+            let supplies_items = macro_argument_may_supply_items(source, at + 3..end);
             if !expression_macro(name)
                 || qualified
                 || known_shadow
-                || macro_argument_may_supply_items(source, at + 3..end)
+                || supplies_items
                 || self.scope(scope)?.block.is_empty() && item_position(tokens, at, start)
             {
                 let context = if self.scope(scope)?.block.is_empty() {
@@ -521,6 +581,11 @@ impl Census<'_> {
                     .entry((file.to_path_buf(), format!("unexpanded {context} {name}!")))
                     .or_insert((line(tokens, at), 0));
                 *occurrences += 1;
+            }
+            if supplies_items {
+                let cfg = cfg_at(&self.scope(scope)?.cfg, tokens, at);
+                let inner = self.block_scope(scope, line(tokens, at), cfg)?;
+                self.walk(inner, module, at + 3..end)?;
             }
             return Ok(Some(end + 1));
         }
@@ -596,7 +661,6 @@ impl Census<'_> {
                     line(tokens, at),
                     format!("redirection of inline module {name}"),
                 );
-                return Ok(end + 1);
             }
             self.walk(
                 child,
@@ -710,11 +774,17 @@ impl Census<'_> {
         binding: Binding,
     ) -> Result<(), Error> {
         if let Some(name) = ident(tokens.get(at + 1)) {
+            let visibility = visibility_before(tokens, at);
+            let conditional = !cfg_at(&[], tokens, at).is_empty();
             self.scope_mut(scope)?
                 .bindings
                 .entry(name.to_owned())
                 .or_default()
-                .push(binding);
+                .push(Bound {
+                    binding,
+                    visibility,
+                    conditional,
+                });
         }
         Ok(())
     }
@@ -728,6 +798,7 @@ impl Census<'_> {
         end: usize,
     ) -> Result<(), Error> {
         let tree = tokens.get(at..end).unwrap_or_default();
+        let visibility = visibility_before(tokens, at);
         let conditional = !cfg_at(&[], tokens, at).is_empty();
         for item in rust_source::use_items(tree) {
             let paths = if item.plain {
@@ -738,27 +809,24 @@ impl Census<'_> {
             {
                 vec![path]
             } else {
-                if !conditional && let Some(path) = self.direct_crate_alias(scope, tree) {
-                    self.bind(scope, tree, 2, Binding::Import(path))?;
+                if !conditional
+                    && let Some(path) = self.direct_crate_alias(scope, tree)
+                    && let Some(alias) = ident(tree.get(3))
+                {
+                    self.scope_mut(scope)?
+                        .bindings
+                        .entry(alias.to_owned())
+                        .or_default()
+                        .push(Bound {
+                            binding: Binding::Import(path),
+                            visibility,
+                            conditional,
+                        });
                     continue;
                 }
-                for (index, _) in tree.iter().enumerate() {
-                    if keyword(tree, index) == Some("as")
-                        && let Some(name) = ident(tree.get(index + 1))
-                    {
-                        self.scope_mut(scope)?
-                            .uncertain_imports
-                            .insert(name.to_owned());
-                    }
-                }
+                let leaves = non_plain_use_leaves(tree);
+                self.record_non_plain_use(scope, leaves, item.glob, visibility, conditional)?;
                 if item.glob {
-                    let glob_paths = glob_prefixes(tree);
-                    let current = self.scope_mut(scope)?;
-                    if glob_paths.is_empty() {
-                        current.globs.push(Vec::new());
-                    } else {
-                        current.globs.extend(glob_paths);
-                    }
                     self.note(
                         file,
                         line(tokens, at),
@@ -790,7 +858,61 @@ impl Census<'_> {
                     .bindings
                     .entry(name)
                     .or_default()
-                    .push(binding);
+                    .push(Bound {
+                        binding,
+                        visibility,
+                        conditional,
+                    });
+            }
+        }
+        Ok(())
+    }
+
+    fn record_non_plain_use(
+        &mut self,
+        scope: ScopeId,
+        leaves: NonPlainUse,
+        is_glob: bool,
+        visibility: Visibility,
+        conditional: bool,
+    ) -> Result<(), Error> {
+        let current = self.scope_mut(scope)?;
+        for path in leaves.explicit {
+            let Some(name) = path.last().cloned() else {
+                continue;
+            };
+            if path.first().is_some_and(String::is_empty) {
+                insert_uncertain(current, name, visibility);
+            } else {
+                let binding = if conditional {
+                    Binding::ConditionalImport(path)
+                } else {
+                    Binding::Import(path)
+                };
+                current.bindings.entry(name).or_default().push(Bound {
+                    binding,
+                    visibility,
+                    conditional,
+                });
+            }
+        }
+        for name in leaves.renamed {
+            insert_uncertain(current, name, visibility);
+        }
+        if is_glob || leaves.opaque {
+            if leaves.globs.is_empty() || leaves.opaque {
+                current.globs.push(GlobImport {
+                    prefix: Vec::new(),
+                    visibility,
+                    conditional,
+                });
+            }
+            for prefix in leaves.globs {
+                current.globs.push(GlobImport {
+                    prefix,
+                    visibility,
+                    conditional,
+                });
             }
         }
         Ok(())
@@ -855,9 +977,31 @@ impl Census<'_> {
         at: usize,
     ) -> Result<(), Error> {
         let tokens = &source.tokens;
+        let start = at
+            .checked_sub(1)
+            .filter(|&previous| matches!(keyword(tokens, previous), Some("unsafe" | "default")))
+            .unwrap_or(at);
+        let cfg = cfg_at(&self.scope(scope)?.cfg, tokens, start);
         let mut next = at + 1;
         if is_punct(tokens, next, '<') {
             let Some(end) = angle_closing(tokens, next) else {
+                self.note(
+                    file,
+                    line(tokens, at),
+                    "cannot establish end of impl generic parameters".to_owned(),
+                );
+                self.candidates.push(Implementation {
+                    scope,
+                    path: Vec::new(),
+                    self_type: Vec::new(),
+                    header: "impl <unresolved>".to_owned(),
+                    site: Site {
+                        file: file.to_path_buf(),
+                        line: line(tokens, at),
+                    },
+                    cfg,
+                    unresolved_header: true,
+                });
                 return Ok(());
             };
             next = end + 1;
@@ -872,13 +1016,20 @@ impl Census<'_> {
                 line(tokens, at),
                 "cannot establish end of trait implementation header".to_owned(),
             );
+            self.candidates.push(Implementation {
+                scope,
+                path,
+                self_type: Vec::new(),
+                header: "impl <unresolved>".to_owned(),
+                site: Site {
+                    file: file.to_path_buf(),
+                    line: line(tokens, at),
+                },
+                cfg,
+                unresolved_header: true,
+            });
             return Ok(());
         };
-        let start = at
-            .checked_sub(1)
-            .filter(|&previous| matches!(keyword(tokens, previous), Some("unsafe" | "default")))
-            .unwrap_or(at);
-        let cfg = cfg_at(&self.scope(scope)?.cfg, tokens, start);
         let self_type = self_type_tokens(tokens, next + 1, end);
         self.candidates.push(Implementation {
             scope,
@@ -890,6 +1041,7 @@ impl Census<'_> {
                 line: line(tokens, at),
             },
             cfg,
+            unresolved_header: false,
         });
         Ok(())
     }
@@ -951,8 +1103,43 @@ impl Census<'_> {
         }
     }
 
+    fn is_inside_module(&self, importer: ScopeId, defining: ScopeId) -> bool {
+        let target = self.enclosing_module(defining);
+        let mut current = self.enclosing_module(importer);
+        loop {
+            if current == target {
+                return true;
+            }
+            let Some(parent) = self.scopes.get(current).and_then(|s| s.module_parent) else {
+                return false;
+            };
+            current = parent;
+        }
+    }
+
+    fn visibility_from(&self, importer: ScopeId, defining: ScopeId, vis: Visibility) -> Visible {
+        match vis {
+            Visibility::Public => Visible::Yes,
+            Visibility::Private => {
+                if self.is_inside_module(importer, defining) {
+                    Visible::Yes
+                } else {
+                    Visible::No
+                }
+            }
+            Visibility::Restricted => {
+                if self.is_inside_module(importer, defining) {
+                    Visible::Yes
+                } else {
+                    Visible::Unestablished
+                }
+            }
+        }
+    }
+
     fn resolve_from_globs(
         &self,
+        requester: ScopeId,
         mut scope: ScopeId,
         name: &str,
         lexical: bool,
@@ -961,16 +1148,23 @@ impl Census<'_> {
         let mut found: Option<Binding> = None;
         loop {
             let current = self.scopes.get(scope)?;
-            for prefix in &current.globs {
-                if prefix.is_empty() {
+            for glob in &current.globs {
+                if !lexical {
+                    match self.visibility_from(requester, scope, glob.visibility) {
+                        Visible::No => continue,
+                        Visible::Unestablished => return Some(Binding::Unresolved),
+                        Visible::Yes => {}
+                    }
+                }
+                if glob.prefix.is_empty() || glob.conditional {
                     return Some(Binding::Unresolved);
                 }
                 let Binding::Module(target) =
-                    self.resolve_inner(scope, prefix, true, false, depth + 1)
+                    self.resolve_inner(scope, &glob.prefix, true, false, depth + 1)
                 else {
                     return Some(Binding::Unresolved);
                 };
-                if let Some(binding) = self.resolve_in_module(target, name, depth + 1) {
+                if let Some(binding) = self.resolve_in_module(requester, target, name, depth + 1) {
                     if matches!(binding, Binding::Unresolved) {
                         return Some(Binding::Unresolved);
                     }
@@ -988,14 +1182,50 @@ impl Census<'_> {
         }
     }
 
-    fn resolve_in_module(&self, module: ScopeId, name: &str, depth: usize) -> Option<Binding> {
+    fn resolve_in_module(
+        &self,
+        requester: ScopeId,
+        module: ScopeId,
+        name: &str,
+        depth: usize,
+    ) -> Option<Binding> {
         if depth > self.scopes.len() {
             return Some(Binding::Unresolved);
         }
-        if self.binding(module, name, false).is_some() {
-            return Some(self.resolve(module, &[name.to_owned()], false, depth + 1));
+        let target = self.scopes.get(module)?;
+        if let Some(&vis) = target.uncertain_imports.get(name) {
+            match self.visibility_from(requester, module, vis) {
+                Visible::Yes | Visible::Unestablished => return Some(Binding::Unresolved),
+                Visible::No => {}
+            }
         }
-        self.resolve_from_globs(module, name, false, depth + 1)
+        if let Some(bounds) = target.bindings.get(name) {
+            let mut visible = Vec::new();
+            for bound in bounds {
+                match self.visibility_from(requester, module, bound.visibility) {
+                    Visible::Yes => visible.push(bound),
+                    Visible::No => {}
+                    Visible::Unestablished => return Some(Binding::Unresolved),
+                }
+            }
+            if !visible.is_empty() {
+                if visible.iter().any(|bound| bound.conditional)
+                    && self
+                        .complementary_modules(
+                            &visible
+                                .iter()
+                                .map(|b| b.binding.clone())
+                                .collect::<Vec<_>>(),
+                        )
+                        .is_none()
+                {
+                    return Some(Binding::Unresolved);
+                }
+                let owned: Vec<Bound> = visible.into_iter().cloned().collect();
+                return Some(self.resolve_bindings(module, name, &owned, &[], depth + 1));
+            }
+        }
+        self.resolve_from_globs(requester, module, name, false, depth + 1)
     }
 
     fn is_std_conditional_import(&self, scope: ScopeId, imported: &[String]) -> bool {
@@ -1052,18 +1282,103 @@ impl Census<'_> {
         (are_complementary_cfgs(first_cfg, second_cfg)).then_some((*first, *second))
     }
 
-    fn binding(&self, scope: ScopeId, name: &str, lexical: bool) -> Option<(ScopeId, &[Binding])> {
+    fn binding(&self, scope: ScopeId, name: &str, lexical: bool) -> Option<(ScopeId, Vec<Bound>)> {
         let current = self.scopes.get(scope)?;
-        if current.uncertain_imports.contains(name) {
-            return Some((scope, &[Binding::Unresolved]));
+        if let Some(&visibility) = current.uncertain_imports.get(name) {
+            return Some((
+                scope,
+                vec![Bound {
+                    binding: Binding::Unresolved,
+                    visibility,
+                    conditional: false,
+                }],
+            ));
         }
         if let Some(found) = current.bindings.get(name) {
-            return Some((scope, found));
+            return Some((scope, found.clone()));
         }
         if lexical && let Some(parent) = current.block_parent {
             return self.binding(parent, name, true);
         }
         None
+    }
+
+    fn resolve_bindings(
+        &self,
+        origin: ScopeId,
+        name: &str,
+        bounds: &[Bound],
+        rest: &[String],
+        depth: usize,
+    ) -> Binding {
+        let bindings: Vec<Binding> = bounds.iter().map(|bound| bound.binding.clone()).collect();
+        let result = match bounds {
+            [bound] if bound.conditional => match &bound.binding {
+                Binding::ConditionalImport(imported) => {
+                    if self.is_std_conditional_import(origin, imported) {
+                        Binding::Other
+                    } else {
+                        Binding::Unresolved
+                    }
+                }
+                Binding::Trait(Some(seam)) => Binding::Trait(Some(*seam)),
+                _ => Binding::Unresolved,
+            },
+            [
+                Bound {
+                    binding: Binding::Import(imported),
+                    ..
+                },
+            ] if imported == std::slice::from_ref(&name.to_owned()) => {
+                // A bare import cannot supply its own source binding.
+                let parent = self.scopes.get(origin).and_then(|scope| scope.block_parent);
+                let source = match parent {
+                    Some(parent) => self.resolve(parent, imported, true, depth + 1),
+                    None => self.external(origin, imported, depth),
+                };
+                match source {
+                    Binding::Other => Binding::Unresolved,
+                    found => found,
+                }
+            }
+            [
+                Bound {
+                    binding: Binding::Import(imported),
+                    ..
+                },
+            ] => self.resolve(origin, imported, true, depth + 1),
+            [
+                Bound {
+                    binding: Binding::ConditionalImport(imported),
+                    ..
+                },
+            ] => {
+                if self.is_std_conditional_import(origin, imported) {
+                    Binding::Other
+                } else {
+                    Binding::Unresolved
+                }
+            }
+            [bound] => bound.binding.clone(),
+            _ if !rest.is_empty() => {
+                if let Some(child) = self.module_value_collision(name, &bindings, depth) {
+                    Binding::Module(child)
+                } else if let Some((first, second)) = self.complementary_modules(&bindings) {
+                    let left = self.resolve(first, rest, false, depth + 1);
+                    let right = self.resolve(second, rest, false, depth + 1);
+                    return combine_complementary(left, right);
+                } else {
+                    Binding::Unresolved
+                }
+            }
+            _ => Binding::Unresolved,
+        };
+        match (result, rest.is_empty()) {
+            (Binding::Module(child), false) => self.resolve(child, rest, false, depth + 1),
+            (Binding::Unresolved, _) => Binding::Unresolved,
+            (found, true) => found,
+            _ => Binding::Other,
+        }
     }
 
     fn resolve(&self, scope: ScopeId, path: &[String], lexical: bool, depth: usize) -> Binding {
@@ -1097,55 +1412,17 @@ impl Census<'_> {
         if let Some(source) = source {
             return self.resolve(source, rest, false, depth + 1);
         }
-        let result = match self.binding(scope, name, lexical) {
-            Some((origin, [Binding::Import(imported)]))
-                if imported == std::slice::from_ref(name) =>
-            {
-                // A bare import cannot supply its own source binding.
-                let parent = self.scopes.get(origin).and_then(|scope| scope.block_parent);
-                let source = match parent {
-                    Some(parent) => self.resolve(parent, imported, true, depth + 1),
-                    None => self.external(origin, imported, depth),
-                };
-                match source {
-                    Binding::Other => Binding::Unresolved,
-                    found => found,
-                }
-            }
-            Some((origin, [Binding::Import(imported)])) => {
-                self.resolve(origin, imported, true, depth + 1)
-            }
-            Some((origin, [Binding::ConditionalImport(imported)])) => {
-                if self.is_std_conditional_import(origin, imported) {
-                    Binding::Other
-                } else {
-                    Binding::Unresolved
-                }
-            }
-            Some((_, [binding])) => binding.clone(),
-            Some((_, bindings)) if !rest.is_empty() => {
-                if let Some(child) = self.module_value_collision(name, bindings, depth) {
-                    Binding::Module(child)
-                } else if let Some((first, second)) = self.complementary_modules(bindings) {
-                    let left = self.resolve(first, rest, false, depth + 1);
-                    let right = self.resolve(second, rest, false, depth + 1);
-                    return combine_complementary(left, right);
-                } else {
-                    Binding::Unresolved
-                }
-            }
-            None => {
-                if allow_globs
-                    && let Some(from_glob) = self.resolve_from_globs(scope, name, lexical, depth)
-                {
-                    from_glob
-                } else if lexical {
-                    return self.external(scope, path, depth);
-                } else {
-                    Binding::Other
-                }
-            }
-            Some(_) => Binding::Unresolved,
+        if let Some((origin, bindings)) = self.binding(scope, name, lexical) {
+            return self.resolve_bindings(origin, name, &bindings, rest, depth);
+        }
+        let result = if allow_globs
+            && let Some(from_glob) = self.resolve_from_globs(scope, scope, name, lexical, depth)
+        {
+            from_glob
+        } else if lexical {
+            return self.external(scope, path, depth);
+        } else {
+            Binding::Other
         };
         match (result, rest.is_empty()) {
             (Binding::Module(child), false) => self.resolve(child, rest, false, depth + 1),
@@ -1218,7 +1495,11 @@ impl Census<'_> {
             let scope_label = scope.label();
             let in_block = !scope.block.is_empty();
             let in_cfg_test_module = scope.in_cfg_test_module;
-            let resolved = self.resolve(implementation.scope, &implementation.path, true, 0);
+            let resolved = if implementation.unresolved_header {
+                Binding::Unresolved
+            } else {
+                self.resolve(implementation.scope, &implementation.path, true, 0)
+            };
             let resolution = if let Binding::Trait(Some(seam)) = resolved {
                 let cfg = if implementation.cfg.is_empty() {
                     String::new()
@@ -1258,6 +1539,7 @@ impl Census<'_> {
                 module,
                 in_block,
                 in_cfg_test_module,
+                trait_path: implementation.path.clone(),
                 self_type: implementation.self_type.clone(),
                 header: implementation.header.clone(),
                 file: implementation.site.file.clone(),
@@ -1284,6 +1566,7 @@ impl Census<'_> {
         Ok(Inventory {
             report: self.report,
             impls,
+            target_files: self.target_files,
             non_test_files: self.non_test_files,
         })
     }
@@ -1355,19 +1638,145 @@ fn are_complementary_cfgs(first: &[String], second: &[String]) -> bool {
     negates(&a, &b) || negates(&b, &a)
 }
 
-fn glob_prefixes(tree: &[Token]) -> Vec<Vec<String>> {
-    let mut prefixes = Vec::new();
-    for item in rust_source::use_items(tree) {
-        for path in item.paths {
-            if let Some((last, rest)) = path.split_last()
-                && last == "*"
-                && !rest.is_empty()
-            {
-                prefixes.push(rest.to_vec());
-            }
-        }
+fn insert_uncertain(scope: &mut Scope, name: String, visibility: Visibility) {
+    scope
+        .uncertain_imports
+        .entry(name)
+        .and_modify(|existing| *existing = (*existing).max(visibility))
+        .or_insert(visibility);
+}
+
+fn visibility_before(tokens: &[Token], at: usize) -> Visibility {
+    let mut cursor = at;
+    if cursor > 0 && keyword(tokens, cursor - 1) == Some("unsafe") {
+        cursor -= 1;
     }
-    prefixes
+    if cursor > 0 && keyword(tokens, cursor - 1) == Some("pub") {
+        return Visibility::Public;
+    }
+    if cursor > 0
+        && is_punct(tokens, cursor - 1, ')')
+        && let Some(open) = rust_source::opening(tokens, cursor - 1)
+        && open > 0
+        && keyword(tokens, open - 1) == Some("pub")
+    {
+        return Visibility::Restricted;
+    }
+    Visibility::Private
+}
+
+#[derive(Default)]
+struct NonPlainUse {
+    explicit: Vec<Vec<String>>,
+    renamed: Vec<String>,
+    globs: Vec<Vec<String>>,
+    opaque: bool,
+}
+
+/// Extracts every explicit leaf path, every renamed alias (excluding `_`), and
+/// every glob prefix from a non-plain `use` item. Sets `opaque` if any branch
+/// cannot be parsed cleanly.
+fn non_plain_use_leaves(tree: &[Token]) -> NonPlainUse {
+    let body = match (tree.first(), tree.last()) {
+        (Some(first), Some(last))
+            if keyword(std::slice::from_ref(first), 0) == Some("use")
+                && punct(Some(last)) == Some(';') =>
+        {
+            tree.get(1..tree.len().saturating_sub(1))
+                .unwrap_or_default()
+        }
+        _ => {
+            return NonPlainUse {
+                opaque: true,
+                ..NonPlainUse::default()
+            };
+        }
+    };
+    let mut out = NonPlainUse::default();
+    let mut cursor = 0;
+    collect_use_tree(body, &mut cursor, &[], &mut out);
+    if cursor != body.len() {
+        out.opaque = true;
+    }
+    out
+}
+
+fn collect_use_tree(tokens: &[Token], cursor: &mut usize, base: &[String], out: &mut NonPlainUse) {
+    let mut prefix = base.to_vec();
+    if prefix.is_empty() && is_path_sep(tokens, *cursor) {
+        prefix.push(String::new());
+        *cursor += 1;
+    }
+    loop {
+        if is_punct(tokens, *cursor, '{') {
+            let Some(close) = closing(tokens, *cursor) else {
+                out.opaque = true;
+                *cursor = tokens.len();
+                return;
+            };
+            *cursor += 1;
+            while *cursor < close {
+                if is_punct(tokens, *cursor, ',') {
+                    *cursor += 1;
+                    continue;
+                }
+                let before = *cursor;
+                collect_use_tree(tokens, cursor, &prefix, out);
+                if *cursor == before {
+                    out.opaque = true;
+                    *cursor = close;
+                    break;
+                }
+                if *cursor < close {
+                    if is_punct(tokens, *cursor, ',') {
+                        *cursor += 1;
+                    } else {
+                        out.opaque = true;
+                        *cursor = close;
+                        break;
+                    }
+                }
+            }
+            *cursor = close + 1;
+            return;
+        }
+        if is_punct(tokens, *cursor, '*') {
+            out.globs.push(prefix);
+            *cursor += 1;
+            return;
+        }
+        let Some(segment) = ident(tokens.get(*cursor)) else {
+            out.opaque = true;
+            return;
+        };
+        prefix.push(segment.to_owned());
+        *cursor += 1;
+        if is_path_sep(tokens, *cursor) {
+            *cursor += 1;
+            continue;
+        }
+        if keyword(tokens, *cursor) == Some("as") {
+            *cursor += 1;
+            if let Some(alias) = ident(tokens.get(*cursor)) {
+                if alias != "_" {
+                    out.renamed.push(alias.to_owned());
+                }
+                *cursor += 1;
+            } else {
+                out.opaque = true;
+            }
+            return;
+        }
+        if prefix.last().map(String::as_str) == Some("self") {
+            prefix.pop();
+        }
+        if let Some(last) = prefix.last().map(String::as_str)
+            && !matches!(last, "" | "_" | "self" | "super" | "crate")
+        {
+            out.explicit.push(prefix);
+        }
+        return;
+    }
 }
 
 fn is_cfg_test(attribute: &str) -> bool {

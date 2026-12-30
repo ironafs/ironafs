@@ -67,6 +67,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::Error;
 use crate::deps::{self, Kind};
@@ -1954,7 +1955,7 @@ fn names_only_in_constructor_arguments(
 }
 
 /// Shared source reads before the architecture checker removes test code.
-type WorkspaceSources = BTreeMap<PathBuf, Result<census::Source, String>>;
+type WorkspaceSources = BTreeMap<PathBuf, Result<Rc<census::Source>, String>>;
 
 struct WorkspaceFiles {
     canonical_root: PathBuf,
@@ -2015,7 +2016,7 @@ fn workspace_files(workspace: &Workspace) -> Result<WorkspaceFiles, Error> {
                 if !canonical.starts_with(&found.canonical_root) {
                     return Err(unsupported_source(&workspace.root, file));
                 }
-                entry.insert(census::Source::read(&canonical)?);
+                entry.insert(census::Source::read(&canonical)?.map(Rc::new));
             }
         }
         found.project_architecture(member, &canonical_dir, &workspace.root, files);
@@ -2087,7 +2088,10 @@ impl WorkspaceFiles {
                 continue;
             }
             let Some(read) = source(&file) else { continue };
-            let tokens = read.as_ref().map(workspace_tokens).map_err(Clone::clone);
+            let tokens = read
+                .as_ref()
+                .map(|source| workspace_tokens(source))
+                .map_err(Clone::clone);
             let shown = file
                 .strip_prefix(workspace_root)
                 .unwrap_or(&file)
@@ -2132,19 +2136,20 @@ fn run_workspace(workspace: &Workspace, output: &mut impl Write) -> Result<(), E
         canonical_root,
         architecture: files,
         unreadable: mut violations,
-        sources,
+        mut sources,
     } = workspace_files(workspace)?;
     violations.extend(renamed_dependencies(&workspace.members));
     violations.extend(check(&files, SAMPLING));
     if !violations.is_empty() {
         return Err(Error::rules(CHECK, &violations));
     }
-    let inventory = census::collect(workspace, &canonical_root, &sources)?;
+    let inventory = census::collect(workspace, &canonical_root, &mut sources)?;
     let mut clock_violations = clock::clock_impl_violations(&inventory);
     clock_violations.extend(clock::surface_violations(
         workspace,
         &canonical_root,
         &sources,
+        &inventory,
     ));
     clock_violations.extend(clock::allowance_violations(workspace, &sources, &inventory));
     if !clock_violations.is_empty() {

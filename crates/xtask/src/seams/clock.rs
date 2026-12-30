@@ -17,6 +17,7 @@ use super::census::{Inventory, ObservedImpl, TraitResolution};
 use crate::metadata::Workspace;
 
 mod allowances;
+mod manifest;
 pub(super) mod self_test;
 mod surface;
 #[cfg(test)]
@@ -146,8 +147,9 @@ pub(super) fn surface_violations(
     workspace: &Workspace,
     canonical_root: &Path,
     sources: &WorkspaceSources,
+    inventory: &Inventory,
 ) -> Vec<Violation> {
-    surface::violations(workspace, canonical_root, sources)
+    surface::violations(workspace, canonical_root, sources, inventory)
 }
 
 /// Rule A: checks every trait implementation observed by the census outside
@@ -155,7 +157,10 @@ pub(super) fn surface_violations(
 pub(super) fn clock_impl_violations(inventory: &Inventory) -> Vec<Violation> {
     let mut violations = Vec::new();
     for observed in &inventory.impls {
-        if observed.in_cfg_test_module || observed.target_kinds.iter().any(|kind| kind == "test") {
+        if observed.in_cfg_test_module
+            || (!observed.target_kinds.is_empty()
+                && observed.target_kinds.iter().all(|kind| kind == "test"))
+        {
             continue;
         }
         match observed.resolution {

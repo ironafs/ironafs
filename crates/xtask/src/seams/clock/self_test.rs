@@ -297,7 +297,7 @@ const PLANTS: &[Plant] = &[
                 Some("use ironafs_time::Clock;\nstruct Bad;\nimpl Clock for Bad {}\n"),
             );
         },
-        expect: "outside-role implements Clock outside the allowed roles",
+        expect: "crates/outside-role/src/lib.rs:3: outside-role implements Clock outside the allowed roles",
     },
     Plant {
         id: "rule-a-crate-alias",
@@ -310,7 +310,7 @@ const PLANTS: &[Plant] = &[
                 Some("use ironafs_time as timing;\nstruct Bad;\nimpl timing::Clock for Bad {}\n"),
             );
         },
-        expect: "outside-role implements Clock outside the allowed roles",
+        expect: "crates/outside-role/src/lib.rs:3: outside-role implements Clock outside the allowed roles",
     },
     Plant {
         id: "rule-a-trait-rename",
@@ -323,7 +323,7 @@ const PLANTS: &[Plant] = &[
                 Some("use ironafs_time::Clock as Timing;\nstruct Bad;\nimpl Timing for Bad {}\n"),
             );
         },
-        expect: "cannot resolve to a non-Clock trait",
+        expect: "crates/outside-role/src/lib.rs:3: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
     Plant {
         id: "rule-a-glob",
@@ -336,7 +336,7 @@ const PLANTS: &[Plant] = &[
                 Some("use ironafs_time::*;\nstruct Bad;\nimpl Clock for Bad {}\n"),
             );
         },
-        expect: "outside-role implements Clock outside the allowed roles",
+        expect: "crates/outside-role/src/lib.rs:3: outside-role implements Clock outside the allowed roles",
     },
     Plant {
         id: "rule-a-glob-renamed",
@@ -354,7 +354,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "cannot resolve to a non-Clock trait",
+        expect: "crates/outside-role/src/lib.rs:4: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
     Plant {
         id: "rule-a-cfg-import",
@@ -369,7 +369,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "cannot resolve to a non-Clock trait",
+        expect: "crates/outside-role/src/lib.rs:4: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
     Plant {
         id: "rule-a-lab-lib",
@@ -383,7 +383,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "ironafs-rx-lab implements Clock outside the allowed roles",
+        expect: "crates/ironafs-rx-lab/src/lib.rs:3: ironafs-rx-lab implements Clock outside the allowed roles",
     },
     Plant {
         id: "rule-a-lab-bin",
@@ -395,7 +395,7 @@ const PLANTS: &[Plant] = &[
                 Some("use ironafs_time::Clock;\nstruct BinClock;\nimpl Clock for BinClock {}\nfn main() {}\n"),
             );
         },
-        expect: "ironafs-rx-lab implements Clock outside the allowed roles",
+        expect: "crates/ironafs-rx-lab/src/bin/tool.rs:3: ironafs-rx-lab implements Clock outside the allowed roles",
     },
     Plant {
         id: "rule-a-deadline-clock-second-type",
@@ -413,7 +413,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "ironafs-client implements Clock outside the allowed roles",
+        expect: "crates/ironafs-client/src/owner/send_limit.rs:5: ironafs-client implements Clock outside the allowed roles",
     },
     Plant {
         id: "rule-a-deadline-clock-wrong-module",
@@ -430,7 +430,7 @@ const PLANTS: &[Plant] = &[
                 Some("use ironafs_time::Clock;\nstruct DeadlineClock;\nimpl Clock for DeadlineClock {}\n"),
             );
         },
-        expect: "ironafs-client implements Clock outside the allowed roles",
+        expect: "crates/ironafs-client/src/other.rs:3: ironafs-client implements Clock outside the allowed roles",
     },
     Plant {
         id: "rule-a-unresolved-trait",
@@ -443,7 +443,7 @@ const PLANTS: &[Plant] = &[
                 Some("use std::fmt::Debug as Mystery;\nstruct Bad;\nimpl Mystery for Bad {}\n"),
             );
         },
-        expect: "cannot resolve to a non-Clock trait",
+        expect: "crates/outside-role/src/lib.rs:3: outside-role has an impl whose trait the census cannot resolve to a non-Clock trait",
     },
     Plant {
         id: "rule-a-complementary-cfg-clock",
@@ -463,7 +463,84 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "outside-role implements Clock outside the allowed roles",
+        expect: "crates/outside-role/src/lib.rs:6: outside-role implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-mixed-use-collision",
+        name: "Rule A: mixed use tree with explicit Clock and glob under module/value collision",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some(
+                    "mod compat { pub trait Clock {} }\n\
+                     mod api { pub use {ironafs_time::Clock, crate::compat::*}; pub fn api() {} }\n\
+                     use api::api;\n\
+                     pub struct LabClock;\n\
+                     impl api::Clock for LabClock {}\n",
+                ),
+            );
+        },
+        expect: "crates/ironafs-rx-lab/src/lib.rs:5: ironafs-rx-lab implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-mixed-use-complementary",
+        name: "Rule A: mixed use tree with explicit Clock and glob under complementary cfg modules",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some(
+                    "mod compat { pub trait Clock {} }\n\
+                     #[cfg(unix)]\n\
+                     mod api { pub use {ironafs_time::Clock, crate::compat::*}; }\n\
+                     #[cfg(not(unix))]\n\
+                     mod api { pub trait Clock {} }\n\
+                     pub struct LabClock;\n\
+                     #[cfg(unix)]\n\
+                     impl api::Clock for LabClock {}\n",
+                ),
+            );
+        },
+        expect: "crates/ironafs-rx-lab/src/lib.rs:8: ironafs-rx-lab implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-glob-private-mod",
+        name: "Rule A: glob import over module containing private ironafs_time module",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some(
+                    "mod helpers {\n\
+                         mod ironafs_time { pub trait Clock {} }\n\
+                         pub fn helper() {}\n\
+                     }\n\
+                     use helpers::*;\n\
+                     pub struct LabClock;\n\
+                     impl ironafs_time::Clock for LabClock {}\n",
+                ),
+            );
+        },
+        expect: "crates/ironafs-rx-lab/src/lib.rs:7: ironafs-rx-lab implements Clock outside the allowed roles",
+    },
+    Plant {
+        id: "rule-a-cfg-const-init",
+        name: "Rule A: Clock impl inside cfg-gated const initializer",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some(
+                    "pub struct LabClock;\n\
+                     #[cfg(target_os = \"linux\")]\n\
+                     const _: () = {\n\
+                         impl ironafs_time::Clock for LabClock {}\n\
+                     };\n",
+                ),
+            );
+        },
+        expect: "crates/ironafs-rx-lab/src/lib.rs:4: ironafs-rx-lab implements Clock outside the allowed roles",
     },
     // Rule B plants.
     Plant {
@@ -477,7 +554,7 @@ const PLANTS: &[Plant] = &[
                 Some("#[test]\nfn raw() { let _ = ironafs_os::read_clock(0); }\n"),
             );
         },
-        expect: "only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
+        expect: "crates/ironafs-rx-lab/tests/raw.rs:2: ironafs-rx-lab names `read_clock`: only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
     },
     Plant {
         id: "rule-b-reexport-outside",
@@ -487,16 +564,16 @@ const PLANTS: &[Plant] = &[
             f.file(
                 "helper",
                 "src/lib.rs",
-                Some("pub use ironafs_os::read_clock;\n"),
+                Some("pub use ironafs_os::read_clock as raw_boot;\n"),
             );
             f.depend("ironafs-rx-lab", "helper");
             f.file(
                 "ironafs-rx-lab",
                 "src/lib.rs",
-                Some("pub fn read() -> u64 { helper::read_clock(0) }\n"),
+                Some("pub fn read() -> u64 { helper::raw_boot(0) }\n"),
             );
         },
-        expect: "only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
+        expect: "crates/helper/src/lib.rs:1: helper names `read_clock`: only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
     },
     Plant {
         id: "rule-b-reexport-driver",
@@ -513,7 +590,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "ironafs-clock re-exports from ironafs-os",
+        expect: "crates/ironafs-clock/src/lib.rs:3: ironafs-clock re-exports from ironafs-os",
     },
     Plant {
         id: "rule-b-wrapper",
@@ -532,7 +609,7 @@ const PLANTS: &[Plant] = &[
                 Some("pub fn read() -> u64 { helper::raw_boot() }\n"),
             );
         },
-        expect: "only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
+        expect: "crates/helper/src/lib.rs:1: helper names `read_clock`: only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
     },
     Plant {
         id: "rule-b-driver-glob-os",
@@ -549,7 +626,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "ironafs-clock re-exports from ironafs-os",
+        expect: "crates/ironafs-clock/src/lib.rs:3: ironafs-clock re-exports from ironafs-os",
     },
     Plant {
         id: "rule-b-extra-public-helper",
@@ -566,7 +643,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "beyond the C37.8 public surface",
+        expect: "crates/ironafs-clock/src/lib.rs:4: ironafs-clock exposes `pub fn extra_helper` beyond the C37.8 public surface",
     },
     Plant {
         id: "rule-b-public-raw-read-lab-caller",
@@ -589,7 +666,76 @@ const PLANTS: &[Plant] = &[
                 Some("pub fn read() -> u64 { ironafs_clock::raw_boot() }\n"),
             );
         },
-        expect: "beyond the C37.8 public surface",
+        expect: "crates/ironafs-clock/src/lib.rs:4: ironafs-clock exposes `pub fn raw_boot` beyond the C37.8 public surface",
+    },
+    Plant {
+        id: "rule-b-outside-dir-example",
+        name: "Rule B: raw read_clock in example target outside member directory",
+        apply: |f| {
+            f.depend("ironafs-rx-lab", "ironafs-os");
+            f.manifest_tail(
+                "ironafs-rx-lab",
+                "\n[[example]]\nname = \"clock_diagnostics\"\npath = \"../../examples/clock_diagnostics.rs\"\n",
+            );
+            f.root_file(
+                "examples/clock_diagnostics.rs",
+                "fn main() { let _ = ironafs_os::read_clock(0); }\n",
+            );
+        },
+        expect: "examples/clock_diagnostics.rs:1: ironafs-rx-lab names `read_clock`: only ironafs-os and ironafs-clock may name ironafs_os::read_clock",
+    },
+    Plant {
+        id: "rule-b-system-clock-default",
+        name: "Rule B: extra Default trait impl on SystemClock",
+        apply: |f| {
+            f.file(
+                "ironafs-clock",
+                "src/driver.rs",
+                Some(
+                    "use ironafs_time::Clock;\n\
+                     trait Source { fn wall(&self) -> u64; }\n\
+                     struct OsTime;\n\
+                     impl Source for OsTime {\n\
+                         #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n\
+                         fn wall(&self) -> u64 { 0 }\n\
+                     }\n\
+                     pub struct SystemClock;\n\
+                     impl SystemClock {\n\
+                         pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
+                     }\n\
+                     impl Clock for SystemClock {}\n\
+                     #[cfg(target_os = \"linux\")]\n\
+                     impl Default for SystemClock { fn default() -> Self { Self::polling() } }\n",
+                ),
+            );
+        },
+        expect: "crates/ironafs-clock/src/driver.rs:14: ironafs-clock exposes `trait impl `impl Default for SystemClock`",
+    },
+    Plant {
+        id: "rule-b-system-clock-derive",
+        name: "Rule B: derive attribute on SystemClock",
+        apply: |f| {
+            f.file(
+                "ironafs-clock",
+                "src/driver.rs",
+                Some(
+                    "use ironafs_time::Clock;\n\
+                     trait Source { fn wall(&self) -> u64; }\n\
+                     struct OsTime;\n\
+                     impl Source for OsTime {\n\
+                         #[expect(clippy::disallowed_methods, reason = \"wall read\")]\n\
+                         fn wall(&self) -> u64 { 0 }\n\
+                     }\n\
+                     #[derive(Default)]\n\
+                     pub struct SystemClock;\n\
+                     impl SystemClock {\n\
+                         pub fn polling() -> Self { let _ = ironafs_os::read_clock(0); Self }\n\
+                     }\n\
+                     impl Clock for SystemClock {}\n",
+                ),
+            );
+        },
+        expect: "crates/ironafs-clock/src/driver.rs:9: ironafs-clock exposes `derive attribute `#[derive(Default)]` on SystemClock`",
     },
     // Rule C plants.
     Plant {
@@ -605,7 +751,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "is not on the exact list",
+        expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: `fn read_wall` (item) is not on the exact list",
     },
     Plant {
         id: "rule-c-moved",
@@ -631,7 +777,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "is not on the exact list",
+        expect: "crates/ironafs-clock/src/driver.rs:5: unlisted or forbidden clippy::disallowed_methods allowance: `impl Source for OsTime::fn monotonic` (item) is not on the exact list",
     },
     Plant {
         id: "rule-c-widened-impl",
@@ -656,7 +802,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "widened scope (on an impl block)",
+        expect: "crates/ironafs-clock/src/driver.rs:4: unlisted or forbidden clippy::disallowed_methods allowance: widened scope (on an impl block)",
     },
     Plant {
         id: "rule-c-widened-module",
@@ -681,7 +827,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "widened scope (inner attribute covers the whole module or block)",
+        expect: "crates/ironafs-clock/src/driver.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: widened scope (inner attribute covers the whole module or block)",
     },
     Plant {
         id: "rule-c-widened-stmt-to-fn",
@@ -700,7 +846,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "`fn write` (item) is not on the exact list",
+        expect: "crates/ironafs-xdr/src/encode.rs:3: unlisted or forbidden clippy::disallowed_methods allowance: `fn write` (item) is not on the exact list",
     },
     Plant {
         id: "rule-c-group-style",
@@ -712,7 +858,7 @@ const PLANTS: &[Plant] = &[
                 Some("#[allow(clippy::style)]\npub fn helper() {}\n"),
             );
         },
-        expect: "lint group `clippy::style` can lift disallowed_methods",
+        expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: lint group `clippy::style` can lift disallowed_methods",
     },
     Plant {
         id: "rule-c-group-all",
@@ -724,7 +870,7 @@ const PLANTS: &[Plant] = &[
                 Some("#[expect(clippy::all)]\npub fn helper() {}\n"),
             );
         },
-        expect: "lint group `clippy::all` can lift disallowed_methods",
+        expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: lint group `clippy::all` can lift disallowed_methods",
     },
     Plant {
         id: "rule-c-group-warnings",
@@ -736,7 +882,7 @@ const PLANTS: &[Plant] = &[
                 Some("#[allow(warnings)]\npub fn helper() {}\n"),
             );
         },
-        expect: "lint group `warnings` can lift disallowed_methods",
+        expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: lint group `warnings` can lift disallowed_methods",
     },
     Plant {
         id: "rule-c-table-clippy",
@@ -747,7 +893,7 @@ const PLANTS: &[Plant] = &[
                 "\n[lints.clippy]\ndisallowed_methods = \"allow\"\n",
             );
         },
-        expect: "lint table `[lints.clippy]` sets `disallowed_methods = \"allow\"`",
+        expect: "crates/ironafs-rx-lab/Cargo.toml:12: unlisted or forbidden clippy::disallowed_methods allowance: lint table `[lints.clippy]` sets `disallowed_methods`",
     },
     Plant {
         id: "rule-c-table-rust-warnings",
@@ -755,7 +901,31 @@ const PLANTS: &[Plant] = &[
         apply: |f| {
             f.lints("ironafs-rx-lab", "\n[lints.rust]\nwarnings = \"allow\"\n");
         },
-        expect: "lint table `[lints.rust]` sets `warnings = \"allow\"`",
+        expect: "crates/ironafs-rx-lab/Cargo.toml:12: unlisted or forbidden clippy::disallowed_methods allowance: lint table `[lints.rust]` sets `warnings`",
+    },
+    Plant {
+        id: "rule-c-manifest-ws-dotted",
+        name: "Rule C: workspace manifest dotted key disallowed_methods.level = allow",
+        apply: |f| {
+            f.workspace_tail("\n[workspace.lints.clippy]\ndisallowed_methods.level = \"allow\"\n");
+        },
+        expect: "Cargo.toml:12: unlisted or forbidden clippy::disallowed_methods allowance: unsupported dotted or subtable lint key `disallowed_methods.level` under `[workspace.lints.clippy]`",
+    },
+    Plant {
+        id: "rule-c-outside-dir-example",
+        name: "Rule C: allowance in example target outside member directory",
+        apply: |f| {
+            f.manifest_tail(
+                "ironafs-rx-lab",
+                "\n[[example]]\nname = \"clock_diagnostics\"\npath = \"../../examples/clock_diagnostics.rs\"\n",
+            );
+            f.root_file(
+                "examples/clock_diagnostics.rs",
+                "#[expect(clippy::disallowed_methods, reason = \"outside member dir\")]\n\
+                 fn main() { let _ = std::time::SystemTime::now(); }\n",
+            );
+        },
+        expect: "examples/clock_diagnostics.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: `fn main` (item) is not on the exact list",
     },
     Plant {
         id: "rule-c-cfg-attr",
@@ -770,7 +940,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "allowance inside `cfg_attr` is not on the exact list",
+        expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: allowance inside `cfg_attr` is not on the exact list",
     },
     Plant {
         id: "rule-c-unknown-place-macro",
@@ -785,7 +955,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "unknown place (inside a macro invocation)",
+        expect: "crates/ironafs-rx-lab/src/lib.rs:2: unlisted or forbidden clippy::disallowed_methods allowance: unknown place (inside a macro invocation)",
     },
     Plant {
         id: "rule-c-unknown-place-const",
@@ -797,7 +967,7 @@ const PLANTS: &[Plant] = &[
                 Some("#[expect(clippy::disallowed_methods)]\nconst X: u8 = 0;\n"),
             );
         },
-        expect: "unknown place (not on a function or statement in a known place)",
+        expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: unknown place (not on a function or statement in a known place)",
     },
     Plant {
         id: "rule-c-bench",
@@ -812,7 +982,7 @@ const PLANTS: &[Plant] = &[
                 ),
             );
         },
-        expect: "is not on the exact list",
+        expect: "crates/ironafs-rx-lab/benches/timing.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: `fn main` (item) is not on the exact list",
     },
 ];
 

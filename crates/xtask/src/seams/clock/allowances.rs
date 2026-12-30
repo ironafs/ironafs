@@ -10,10 +10,9 @@
 //! build-script `cfg`.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 
-use super::Violation;
+use super::{Violation, manifest};
 use crate::metadata::Workspace;
 use crate::rust_source::{self, Token, TokenKind, angle_closing, closing, ident, is_punct, line};
 use crate::seams::census::{Inventory, display_path};
@@ -90,17 +89,22 @@ pub(super) fn violations(
     inventory: &Inventory,
 ) -> Vec<Violation> {
     let mut violations = Vec::new();
-    check_manifest(
+    manifest::check(
         &workspace.root.join("Cargo.toml"),
         workspace,
         &mut violations,
     );
     for member in &workspace.members {
-        check_manifest(&member.dir.join("Cargo.toml"), workspace, &mut violations);
+        manifest::check(&member.dir.join("Cargo.toml"), workspace, &mut violations);
     }
     let mut seen_allowed = BTreeSet::new();
     for (canonical, shown) in &inventory.non_test_files {
         let Some(Ok(source)) = sources.get(canonical) else {
+            violations.push(Violation::DisallowedMethodsAllowance {
+                file: shown.clone(),
+                line: 1,
+                detail: "reached source file was not retained for allowance scan".to_owned(),
+            });
             continue;
         };
         let tokens = strip_cfg_test_modules(workspace_tokens(source));
@@ -659,165 +663,4 @@ fn read_base_type_path(tokens: &[Token], cursor: &mut usize, limit: usize) -> Op
         break;
     }
     (!path.is_empty()).then_some(path)
-}
-
-fn check_manifest(path: &Path, workspace: &Workspace, violations: &mut Vec<Violation>) {
-    let Ok(text) = fs::read_to_string(path) else {
-        return;
-    };
-    let shown = workspace.shown(path);
-    let mut table: Option<String> = None;
-    let mut in_multiline = false;
-    for (idx, raw_line) in text.lines().enumerate() {
-        let line_no = idx + 1;
-        if raw_line.contains("\"\"\"") || raw_line.contains("'''") {
-            let count = raw_line.matches("\"\"\"").count() + raw_line.matches("'''").count();
-            if table.as_deref().is_some_and(|t| t.contains("lints")) {
-                violations.push(Violation::DisallowedMethodsAllowance {
-                    file: shown.clone(),
-                    line: line_no,
-                    detail: "unreadable multi-line string inside lint table".to_owned(),
-                });
-            }
-            if count % 2 == 1 {
-                in_multiline = !in_multiline;
-            }
-            continue;
-        }
-        if in_multiline {
-            continue;
-        }
-        let stripped = strip_toml_comment(raw_line);
-        let compact: String = stripped.chars().filter(|ch| !ch.is_whitespace()).collect();
-        if compact.is_empty() {
-            continue;
-        }
-        if let Some(header) = compact.strip_prefix('[') {
-            let name = header.trim_start_matches('[').trim_end_matches(']');
-            table = Some(name.to_owned());
-            if name.contains("lints")
-                && !matches!(
-                    name,
-                    "lints"
-                        | "lints.rust"
-                        | "lints.clippy"
-                        | "workspace.lints"
-                        | "workspace.lints.rust"
-                        | "workspace.lints.clippy"
-                )
-            {
-                violations.push(Violation::DisallowedMethodsAllowance {
-                    file: shown.clone(),
-                    line: line_no,
-                    detail: format!("unsupported lint table `[{name}]`"),
-                });
-            }
-            continue;
-        }
-        if let Some(current) = table.as_deref() {
-            if !current.contains("lints") {
-                continue;
-            }
-            let Some((key, value)) = compact.split_once('=') else {
-                violations.push(Violation::DisallowedMethodsAllowance {
-                    file: shown.clone(),
-                    line: line_no,
-                    detail: format!("unreadable entry in `[{current}]`"),
-                });
-                continue;
-            };
-            check_manifest_lint_entry(&shown, line_no, current, key, value, violations);
-        } else if compact.starts_with("lints")
-            && compact != "lints.workspace=true"
-            && compact != "lints={workspace=true}"
-        {
-            violations.push(Violation::DisallowedMethodsAllowance {
-                file: shown.clone(),
-                line: line_no,
-                detail: format!("unrecognized top-level lint entry `{compact}`"),
-            });
-        }
-    }
-}
-
-fn check_manifest_lint_entry(
-    file: &Path,
-    line_no: usize,
-    table: &str,
-    key: &str,
-    value: &str,
-    violations: &mut Vec<Violation>,
-) {
-    match table {
-        "lints" | "workspace.lints" => {
-            if key == "workspace" && value == "true" {
-                return;
-            }
-            violations.push(Violation::DisallowedMethodsAllowance {
-                file: file.to_path_buf(),
-                line: line_no,
-                detail: format!("unsupported entry `{key}` in `[{table}]`"),
-            });
-        }
-        "lints.clippy" | "workspace.lints.clippy" => {
-            let unquoted = key.trim_matches('"').trim_matches('\'');
-            if matches!(
-                unquoted,
-                "disallowed_methods" | "style" | "all" | "warnings" | "clippy"
-            ) && !is_non_lifting_level(value)
-            {
-                violations.push(Violation::DisallowedMethodsAllowance {
-                    file: file.to_path_buf(),
-                    line: line_no,
-                    detail: format!("lint table `[{table}]` sets `{unquoted} = {value}`"),
-                });
-            }
-        }
-        "lints.rust" | "workspace.lints.rust" => {
-            let unquoted = key.trim_matches('"').trim_matches('\'');
-            if matches!(unquoted, "warnings" | "disallowed_methods") && !is_non_lifting_level(value)
-            {
-                violations.push(Violation::DisallowedMethodsAllowance {
-                    file: file.to_path_buf(),
-                    line: line_no,
-                    detail: format!("lint table `[{table}]` sets `{unquoted} = {value}`"),
-                });
-            }
-        }
-        _ => {}
-    }
-}
-
-fn is_non_lifting_level(value: &str) -> bool {
-    if matches!(value, "\"warn\"" | "\"deny\"" | "\"forbid\"") {
-        return true;
-    }
-    if let Some(inner) = value.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-        for field in inner.split(',') {
-            if let Some(("level", level)) = field.split_once('=') {
-                return matches!(level, "\"warn\"" | "\"deny\"" | "\"forbid\"");
-            }
-        }
-    }
-    false
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            '#' if !in_double && !in_single => return line.get(..idx).unwrap_or(line),
-            _ => {}
-        }
-    }
-    line
 }
