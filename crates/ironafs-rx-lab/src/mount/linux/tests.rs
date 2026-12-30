@@ -187,7 +187,15 @@ fn c11_check_o_nonblock(
     fs::write(&file, source).unwrap();
     let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
     Command::new(compiler)
-        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-fsyntax-only"])
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fsyntax-only",
+            "-fdiagnostics-color=never",
+        ])
+        .env("LC_ALL", "C")
         .arg(&file)
         .output()
         .expect("run target C compiler to prove O_NONBLOCK against <fcntl.h>")
@@ -195,7 +203,10 @@ fn c11_check_o_nonblock(
 
 #[test]
 fn o_nonblock_matches_target_fcntl_header() {
-    use super::super::nonblocking::{TargetArch, TargetLibc};
+    use super::super::nonblocking::{
+        TargetArch, TargetLibc, VALUE_MISMATCH_MSG, arch_mismatch_msg, check_c11_negative_control,
+        libc_mismatch_msg,
+    };
 
     let dir = TempDir::new("o-nonblock-abi");
     let arch = target_arch();
@@ -210,10 +221,8 @@ fn o_nonblock_matches_target_fcntl_header() {
 
     // Off-by-one negative control proves the compiler evaluated the header macro.
     let negative = c11_check_o_nonblock(&dir.0, "negative.c", O_NONBLOCK + 1, arch, libc);
-    assert!(
-        !negative.status.success(),
-        "negative control unexpectedly passed for O_NONBLOCK + 1"
-    );
+    check_c11_negative_control(negative.status.code(), &negative.stderr, VALUE_MISMATCH_MSG)
+        .unwrap_or_else(|reason| panic!("off-by-one negative control failed: {reason}"));
 
     // Wrong-architecture negative control proves the compiler identity check fires.
     let wrong_arch = match arch {
@@ -221,10 +230,12 @@ fn o_nonblock_matches_target_fcntl_header() {
         TargetArch::Aarch64 => TargetArch::X86_64,
     };
     let bad_arch = c11_check_o_nonblock(&dir.0, "wrong-arch.c", O_NONBLOCK, wrong_arch, libc);
-    assert!(
-        !bad_arch.status.success(),
-        "wrong-architecture control unexpectedly passed for {wrong_arch:?}"
-    );
+    check_c11_negative_control(
+        bad_arch.status.code(),
+        &bad_arch.stderr,
+        arch_mismatch_msg(wrong_arch),
+    )
+    .unwrap_or_else(|reason| panic!("wrong-architecture negative control failed: {reason}"));
 
     // Wrong-libc negative control proves a glibc/musl compiler mismatch fails.
     let wrong_libc = match libc {
@@ -234,10 +245,9 @@ fn o_nonblock_matches_target_fcntl_header() {
     };
     if let Some(wrong_libc) = wrong_libc {
         let bad_libc = c11_check_o_nonblock(&dir.0, "wrong-libc.c", O_NONBLOCK, arch, wrong_libc);
-        assert!(
-            !bad_libc.status.success(),
-            "wrong-libc control unexpectedly passed for {wrong_libc:?}"
-        );
+        let expected_msg = libc_mismatch_msg(wrong_libc).unwrap();
+        check_c11_negative_control(bad_libc.status.code(), &bad_libc.stderr, expected_msg)
+            .unwrap_or_else(|reason| panic!("wrong-libc negative control failed: {reason}"));
     }
 }
 

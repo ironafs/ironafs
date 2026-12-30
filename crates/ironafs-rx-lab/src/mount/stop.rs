@@ -243,6 +243,18 @@ pub fn channel() -> io::Result<(StopReader, StopWriter)> {
 ///     require_as_fd(reader);
 /// }
 /// ```
+///
+/// Calling `as_fd()` directly is also refused outside this crate (no error
+/// code because Linux rejects a private method while other Unix targets have
+/// none):
+///
+/// ```compile_fail
+/// use ironafs_rx_lab::mount::stop::StopReader;
+///
+/// fn reject(reader: &StopReader) {
+///     let _ = reader.as_fd();
+/// }
+/// ```
 #[cfg(unix)]
 #[derive(Debug)]
 pub struct StopReader {

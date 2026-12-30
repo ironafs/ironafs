@@ -414,7 +414,7 @@ fn close_and_drop_latch_fire_watch_write_wake_byte_and_close_stream() {
 
 #[cfg(unix)]
 #[test]
-fn stop_and_close_still_attempt_wake_byte_when_a_waker_unwinds() {
+fn stop_close_and_drop_still_attempt_wake_byte_when_a_waker_unwinds() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     struct PanickingWaker;
@@ -441,6 +441,17 @@ fn stop_and_close_still_attempt_wake_byte_when_a_waker_unwinds() {
     let watch = reader.watch();
     let reg = watch.register(Arc::new(PanickingWaker)).unwrap();
     let unwound = catch_unwind(AssertUnwindSafe(|| writer.close()));
+    assert!(unwound.is_err(), "waker panic must propagate");
+    assert!(reader.is_stopped());
+    assert_eq!(reader.try_read_byte().unwrap(), StopRead::Byte);
+    assert_eq!(reader.try_read_byte().unwrap(), StopRead::Eof);
+    watch.deregister(reg);
+
+    // Dropping a fresh StopWriter must write exactly one wake byte and close during unwind.
+    let (reader, writer) = channel().unwrap();
+    let watch = reader.watch();
+    let reg = watch.register(Arc::new(PanickingWaker)).unwrap();
+    let unwound = catch_unwind(AssertUnwindSafe(move || drop(writer)));
     assert!(unwound.is_err(), "waker panic must propagate");
     assert!(reader.is_stopped());
     assert_eq!(reader.try_read_byte().unwrap(), StopRead::Byte);

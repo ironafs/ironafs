@@ -7,7 +7,9 @@
 use std::io::ErrorKind;
 
 use super::{
-    LINUX_O_NONBLOCK, TargetArch, TargetLibc, c11_o_nonblock_source, fdinfo_has_nonblocking,
+    LINUX_O_NONBLOCK, TYPE_MISMATCH_MSG, TargetArch, TargetLibc, VALUE_MISMATCH_MSG,
+    arch_mismatch_msg, c11_o_nonblock_source, check_c11_negative_control, fdinfo_has_nonblocking,
+    libc_mismatch_msg,
 };
 
 #[test]
@@ -66,4 +68,45 @@ fn c11_proof_source_embeds_target_identity_and_o_nonblock_checks() {
             assert!(source.contains("_Generic((O_NONBLOCK), int: 1)"));
         }
     }
+}
+
+#[test]
+fn check_c11_negative_control_requires_nonzero_exit_code_and_expected_message() {
+    let arch_msg = arch_mismatch_msg(TargetArch::X86_64);
+    let libc_msg = libc_mismatch_msg(TargetLibc::Musl).unwrap();
+
+    for expected in [arch_msg, libc_msg, VALUE_MISMATCH_MSG, TYPE_MISMATCH_MSG] {
+        let stderr = format!("probe.c:4:2: error: {expected}\n");
+        assert!(
+            check_c11_negative_control(Some(1), stderr.as_bytes(), expected).is_ok(),
+            "{expected}"
+        );
+        // Signal termination (code == None) must fail even if the message appeared.
+        assert!(
+            check_c11_negative_control(None, stderr.as_bytes(), expected).is_err(),
+            "signal exit must be rejected for {expected}"
+        );
+        // Zero exit code must fail even if the message appeared.
+        assert!(
+            check_c11_negative_control(Some(0), stderr.as_bytes(), expected).is_err(),
+            "zero exit must be rejected for {expected}"
+        );
+        // Non-zero exit without the expected diagnostic must fail.
+        assert!(
+            check_c11_negative_control(Some(1), b"cc: internal error\n", expected).is_err(),
+            "missing diagnostic must be rejected for {expected}"
+        );
+        assert!(
+            check_c11_negative_control(Some(1), b"", expected).is_err(),
+            "empty stderr must be rejected for {expected}"
+        );
+    }
+
+    // A different control's diagnostic must not satisfy this control.
+    let value_stderr = format!("probe.c:7:1: error: static assertion failed: {VALUE_MISMATCH_MSG}");
+    assert!(check_c11_negative_control(Some(1), value_stderr.as_bytes(), libc_msg).is_err());
+    assert!(check_c11_negative_control(Some(1), value_stderr.as_bytes(), arch_msg).is_err());
+    assert!(
+        check_c11_negative_control(Some(1), value_stderr.as_bytes(), TYPE_MISMATCH_MSG).is_err()
+    );
 }
