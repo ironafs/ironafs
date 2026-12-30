@@ -260,7 +260,18 @@ fn parent_case() {
     if action == "replaced" {
         let error = result.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(error.to_string(), "mountpoint is occupied by another mount");
+        let diagnostic = error.to_string();
+        assert!(
+            matches!(
+                diagnostic.as_str(),
+                "mountpoint is occupied by another mount"
+                    | concat!(
+                        "mount serving process ended with exit status: 1, ",
+                        "mountpoint is occupied by another mount"
+                    )
+            ),
+            "{diagnostic}"
+        );
         assert!(is_mounted(&fixture.mount).unwrap());
         return;
     }

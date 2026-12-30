@@ -660,7 +660,7 @@ pub(super) const LAB_SHUTDOWN_CASES: &str = "
             lab_shutdown::mount_lab_parent_death_ends_child_after_idle_answer_and_releases_namespace";
 
 /// Recovers the workflow before the namespace scan needed extra permission.
-fn without_namespace_scan(source: &str) -> Result<String, Error> {
+pub(super) fn without_namespace_scan(source: &str) -> Result<String, Error> {
     let source = replace(
         "namespace scan capability selection",
         source,

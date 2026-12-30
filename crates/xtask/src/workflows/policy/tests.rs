@@ -71,6 +71,12 @@ fn reviewed_blob_refuses_an_unapproved_pr_blob_as_prior() {
 
 #[test]
 fn unmerged_workflows_are_refused_in_every_role() {
+    use crate::workflows::{Workflow, self_test::without_namespace_scan};
+
+    let pr_before_scan =
+        Workflow::new("ci.yml".into(), without_namespace_scan(PR).unwrap()).unwrap();
+    let main_before_scan =
+        Workflow::new("ci-main.yml".into(), without_namespace_scan(MAIN).unwrap()).unwrap();
     for (class, oid) in [
         (
             Classification::Pr,
@@ -80,6 +86,8 @@ fn unmerged_workflows_are_refused_in_every_role() {
             Classification::Main,
             "c808c49c33e706d01e75c99f19d6ed8cd6378a92",
         ),
+        (Classification::Pr, pr_before_scan.oid.as_str()),
+        (Classification::Main, main_before_scan.oid.as_str()),
     ] {
         for role in [
             Role::Base,

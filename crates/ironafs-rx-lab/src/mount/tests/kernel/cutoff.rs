@@ -22,6 +22,8 @@ pub(super) const TIMED_WAIT: Duration = Duration::from_secs(26);
 pub(super) const INCONCLUSIVE_PARENT_LOSS: i32 = 75;
 const PARENT_DEATH: Duration = Duration::from_millis(100);
 pub(super) const MARK_FENCE_MARGIN: Duration = Duration::from_secs(1);
+// Allow fifty 5 ms collection steps for scheduling and the observation reads.
+const MAX_PRE_MARK_GAP: Duration = Duration::from_millis(250);
 
 #[test]
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
@@ -116,6 +118,7 @@ pub(super) fn observe_mark_exit(
             .as_mut()
             .and_then(|request| request.child.try_wait().unwrap())
     };
+    let mut last_live = clock.sample().unwrap();
     assert!(
         !process_ended(pid),
         "serving child {pid} exited by the post-fence check"
@@ -141,15 +144,18 @@ pub(super) fn observe_mark_exit(
         .unwrap();
     let output = bounded_output_while(parent, || {
         // An early child or request exit can be hidden by the parent's detach wait.
-        if !deadline.has_passed(clock.boot().unwrap()) {
+        let started = clock.sample().unwrap();
+        if started.boot < mark {
             let ended = process_ended(pid);
             let pending = request_status();
             if clock.boot().unwrap() < mark {
+                assert_eq!(started.doubt.boot, 0, "doubtful pre-mark observation");
                 assert!(!ended, "serving child {pid} exited before the mark");
                 assert!(
                     pending.is_none(),
                     "request exited before the mark: {pending:?}"
                 );
+                last_live = started;
             }
         }
         clock.awake().unwrap() < until
@@ -158,7 +164,13 @@ pub(super) fn observe_mark_exit(
         clock.boot().unwrap() >= mark,
         "parent exited before the mark"
     );
-    (output, before.awake, until)
+    // Polling cannot distinguish an early exit in the final gap from one at the mark.
+    let gap = mark.checked_duration_since(last_live.boot).unwrap();
+    assert!(
+        gap <= MAX_PRE_MARK_GAP,
+        "last live observation was {gap:?} before the mark, limit {MAX_PRE_MARK_GAP:?}"
+    );
+    (output, last_live.awake, until)
 }
 
 pub(super) fn observe_detached_before_end(fixture: &Fixture) -> Result<(), String> {
@@ -387,6 +399,11 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
             if action != "silent-start" {
                 fixture.wait_for("held");
             }
+            if action == "reply" {
+                // Stop the child's mark watcher so the parent must perform cutoff.
+                let stopped = send_signal(&fixture, pid, "-STOP", true);
+                assert!(stopped.status.success(), "{stopped:?}");
+            }
             if action == "killed" {
                 assert!(
                     reader.child.try_wait().unwrap().is_none(),
@@ -412,7 +429,11 @@ fn mark_cuts_off_startup_idle_calls_and_owed_replies() {
                     fixture.sending_mark().unwrap(),
                     (action != "release").then_some(&mut reader),
                     TIMED_WAIT,
-                    || {},
+                    || {
+                        if action == "reply" {
+                            assert_serving_stopped(pid);
+                        }
+                    },
                 );
                 if early {
                     assert_child_cut_off(&fixture, &output, pid, RunMode::Models);
@@ -501,6 +522,17 @@ fn outside_unmount_observes_the_last_request_and_run_verdict() {
 pub(super) fn process_ended(pid: impl std::fmt::Display) -> bool {
     read_proc_status(pid)
         .is_none_or(|status| status.lines().any(|line| line.starts_with("State:\tZ")))
+}
+
+#[track_caller]
+fn assert_serving_stopped(pid: u32) {
+    let status = read_proc_status(pid);
+    assert!(
+        status
+            .as_deref()
+            .is_some_and(|status| { status.lines().any(|line| line.starts_with("State:\tT")) }),
+        "serving child {pid} was not stopped before the mark: {status:?}"
+    );
 }
 
 pub(super) fn witnessed_pid(fixture: &Fixture, name: &str) -> u32 {
