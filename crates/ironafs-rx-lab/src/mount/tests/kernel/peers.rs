@@ -152,6 +152,7 @@ struct Trace {
     packets: Vec<Packet>,
     refuse_start: Option<u16>,
     startup_abort: Option<Header>,
+    refused_file_opcodes: Vec<Option<[u8; 4]>>,
     file_silent_since: Option<usize>,
     held_file_call: Option<Vec<u8>>,
     mark_fences: Vec<(u16, usize)>,
@@ -437,6 +438,13 @@ impl Peers {
         );
         let first = trace.packets[root].header;
         assert_eq!(trace.startup_abort, Some(first));
+        for opcode in &trace.refused_file_opcodes {
+            assert_eq!(
+                *opcode,
+                Some(132_u32.to_be_bytes()),
+                "wrong opcode in refused fileserver call"
+            );
+        }
         assert!(
             trace.packets[root..]
                 .iter()
@@ -649,8 +657,9 @@ fn record(
         }
         assert_eq!(source, SocketAddr::from(CLIENT));
         let header = Header::decode(bytes[..HEADER_SIZE].try_into().unwrap()).unwrap();
+        let body = bytes.get(HEADER_SIZE..len);
         let second_entry = header.starts_incoming()
-            && bytes.get(HEADER_SIZE..len).is_some_and(|body| {
+            && body.is_some_and(|body| {
                 body.starts_with(&527_u32.to_be_bytes())
                     && body.get(8..17) == Some(SECOND_VOLUME.as_bytes())
             });
@@ -684,12 +693,13 @@ fn record(
             second_entry,
         });
         let refuse_start = observed.refuse_start == Some(port) && header.starts_incoming();
+        if refuse_start && endpoint == file {
+            let opcode = body.and_then(|body| body.first_chunk());
+            observed.refused_file_opcodes.push(opcode.copied());
+        }
         drop(observed);
         // Every fresh lookup needs the location peer before it can call the file peer.
         let replies = if refuse_start {
-            if endpoint == file {
-                assert_eq!(&bytes[HEADER_SIZE..HEADER_SIZE + 4], &132_u32.to_be_bytes());
-            }
             let key = SendHeader {
                 epoch: header.epoch,
                 connection: header.connection,
