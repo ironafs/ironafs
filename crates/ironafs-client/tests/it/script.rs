@@ -45,6 +45,15 @@ impl Cutoff for UnexpectedCutoff {
     }
 }
 
+/// Lets a test catch the cutoff and inspect its reason.
+pub(super) struct PanicCutoff;
+
+impl Cutoff for PanicCutoff {
+    fn stop(&self, reason: SendCutoff) -> ! {
+        std::panic::panic_any(reason)
+    }
+}
+
 const PLAN: [Procedure<'_>; 2] = [
     Procedure {
         request: Request::Word {

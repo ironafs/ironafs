@@ -9,7 +9,7 @@ use ironafs_client::{IdleStep, IdleWaitFailure, MountEvents, OwnerStop, WaitMoun
 use ironafs_test_support::Flag;
 use ironafs_time::Clock;
 
-use super::script::{Draw, Script, Time, cell, owner};
+use super::script::{Draw, PanicCutoff, Script, Time, cell, owner};
 
 const MS: Duration = Duration::from_millis(1);
 const READY: MountEvents = MountEvents {
@@ -422,14 +422,6 @@ fn f96a_each_clock_fault_during_descriptor_wait_or_pause_is_terminal() {
     }
 }
 
-struct Mark;
-
-impl ironafs_client::Cutoff for Mark {
-    fn stop(&self, reason: ironafs_client::SendCutoff) -> ! {
-        std::panic::panic_any(reason)
-    }
-}
-
 #[test]
 fn f96b_pause_ends_on_the_boot_mark_under_one_millisecond() {
     use std::net::SocketAddrV4;
@@ -447,7 +439,7 @@ fn f96b_pause_ends_on_the_boot_mark_under_one_millisecond() {
         BootInstant::from_nanos(750_000),
         BootInstant::from_nanos(1_000_000_000),
         time.sample().unwrap(),
-        &Mark,
+        &PanicCutoff,
     )
     .unwrap();
     let mut mount = owner(&time, &draw, &cell, script.clone())
@@ -814,7 +806,7 @@ fn f96b_pause_clock_fault_outranks_the_lab_mark() {
             BootInstant::from_nanos(250_000_000),
             BootInstant::from_nanos(1_000_000_000),
             time.sample().unwrap(),
-            &Mark,
+            &PanicCutoff,
         )
         .unwrap();
         let mut mount = owner(&time, &draw, &cell, script.clone())

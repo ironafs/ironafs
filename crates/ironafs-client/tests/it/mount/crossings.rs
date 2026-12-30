@@ -12,7 +12,7 @@ mod depth;
 mod matrix;
 
 use crate::{
-    script::{UnexpectedCutoff, answer, callback},
+    script::{PanicCutoff, UnexpectedCutoff, answer, callback},
     vl_fs::crossing::{self, SECOND},
 };
 
@@ -123,18 +123,10 @@ fn limited_two_volume_start_survives_first_contact() {
     assert_eq!(rig.script.unread(), 0);
 }
 
-struct Stop;
-
-impl Cutoff for Stop {
-    fn stop(&self, reason: SendCutoff) -> ! {
-        std::panic::panic_any(reason)
-    }
-}
-
 #[test]
 fn sending_mark_cuts_off_the_first_root_repeat() {
     let rig = Rig::new();
-    let mut owner = rig.limited_owner(&Stop);
+    let mut owner = rig.limited_owner(&PanicCutoff);
     queue_start_locations(&rig);
     rig.script.read(callback(2));
     let (clock, script) = (rig.time.clone(), rig.script.clone());
