@@ -850,6 +850,9 @@ stated there.)
 | A malicious local IPC client | Bounded decoding; OS peer credentials; per-user budgets; adapter bindings only by the daemon's own registration (C45); producer roles for events (O3) | None known |
 | A local attacker against the Windows loopback SMB listener | Authentication in the daemon and a front end that holds no AFS tokens; signing required; a loopback-only listener that no other process can take over while the service is stopped; limits before authentication (L18, L20) | The machine-wide configuration the route needs (L21). The front end holds the transport keys and session capabilities of every active session (L18), so a front end compromised while users have sessions open can read and forge traffic within all of those sessions. It holds no AFS tokens and cannot mint a capability for anyone |
 
+The lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) states
+the retained anonymous proof residual.
+
 Rules that follow from the table:
 
 1. Encryption at rest is the site's and the OS's job (O27). The client's
@@ -976,6 +979,8 @@ storage protection reliably.
 4. The client does not write tokens or session keys to storage (C42).
    It locks client-controlled secret memory where the OS supports it, and
    reports a failure to do so.
+
+See [ADR 0019](0019-kept-listings-lab-trial.md) for the synthetic-data trial.
 
 Why: the local administrator is outside the threat model (O23), and the
 operating system's disk encryption already protects against a stolen disk.
@@ -1904,6 +1909,8 @@ and the reasons. It is a plan, and it promises no dates.
      real cell is fresh anonymous reads. The cache and callbacks are
      exercised in the simulator under an authenticated test profile with
      several credential contexts, and on a real cell in the next phase.
+   See [ADR 0019](0019-kept-listings-lab-trial.md) for the isolated
+   kept-listing trial.
 2. **A Windows SMB identity spike, in parallel and small.** A prototype
    SMB 3.1.1 listener on disposable Windows VMs settles A3 and A4 early:
    the caller's identity, dialect and signing through the loopback route;

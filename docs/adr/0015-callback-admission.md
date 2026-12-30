@@ -5,8 +5,10 @@
 
 Status: accepted (2026-12-25), by the owner, after the review rounds recorded
 below; amended 2026-12-26 (#568) and 2026-12-27 (#590);
-amended 2026-12-27 (#606), 2026-12-29 (#625) and 2026-12-29 (#66). All five
-amendments are under "Prerequisites".
+amended 2026-12-27 (#606), 2026-12-29 (#625), 2026-12-29 (#66) and
+2026-12-29 (#41). All six amendments are under "Prerequisites".
+Partly superseded by [ADR 0019](0019-kept-listings-lab-trial.md),
+2026-12-29 (#41), for the lab trial alone, as its "What it supersedes" states.
 The original decision was in pull request #492. Class S. It partly
 supersedes firm lines of [ADR 0004](0004-architecture.md),
 for incoming connections only: C40, points 1 and 7; N1, point 3; N7, points 1, 3
@@ -134,7 +136,8 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
 
 **Working.** Revisit if: the evidence program comes to keep anything or to reach
 a host outside the lab, or the lab mount comes to keep a server's answer, a
-grant or trust between requests, to keep state for idle service that the rules
+grant or trust between requests beyond the lab trial of ADR 0019,
+to keep state for idle service that the rules
 below do not name, to answer while idle any call outside the two permitted
 forms or to assemble one, to use a second socket or local endpoint or to go on
 after a needed rebind, to serve another context, a login or a volume outside
@@ -185,7 +188,8 @@ it shows that no call of the fileserver is answered between requests. With
 idle service it shows such calls both answered and unanswered. A supplier that covers only what the lab
 mount does not have does not hold it back: cached entries, reusable grants, a
 reload of the configuration, the wider callback service, rxkad and the host's
-FIPS switch.
+FIPS switch. The lab trial of ADR 0019 must show the suppliers that
+its retained proof needs under that ADR's gates.
 The lab mount serves synthetic data to one anonymous context, from one
 read/write volume or from two distinct read/write volumes named at its start,
 in the same cell on the same fileserver. In the two-volume case, a mount point
@@ -193,7 +197,9 @@ may cross within a volume or between the two. Each server-backed request that
 crosses or uses a crossed path checks its crossing chain and locations afresh.
 Between requests it keeps its connections and what ADR 0016, point 3, allows:
 nodes, handles, crossing chains and the bounded kind-call failure records.
-Beyond that it keeps no answer of a server, no grant and no trust.
+Beyond that it keeps no answer of a server, no grant and no trust,
+subject to the retained state in the lab trial of
+[ADR 0019](0019-kept-listings-lab-trial.md).
 It runs only in the lab, cut off from all other
 hosts, with a host UUID thrown away after the run. It sends only to the one
 location server and the one fileserver named at its start, by address and port.
@@ -249,7 +255,10 @@ through the next completed call, and what the server then shows, or that it
 shows nothing. That measurement is no condition of a run, and its record opens
 no gate: row 5 and TC2 still decide trust without a cap.
 
-No other build uses these four paragraphs.
+ADR 0019 gives the residual and revisit trigger for local kept pages.
+The idle-service permission above still governs.
+
+No other build uses these five paragraphs.
 
 | | Property that must be shown | Supplied by | Closed until then |
 |---|---|---|---|
@@ -368,6 +377,10 @@ incoming connection.
   to clients (N25; O31).
 
 ## Review
+
+The lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) adds
+retention and its evidence to Prerequisites. Its sweep and decision
+record the affected lines.
 
 The readings up to "The redesign" are of the longer text that this one replaces
 (at `ea2f3d99`); their points, steps and gates are numbered as in that text.
