@@ -1384,10 +1384,11 @@ fn silent_reads_and_interrupt_end_within_queue_bound() {
     let task = fs::read_to_string(fixture.signals.join("second-task")).unwrap();
     let waited = poll_awake(WITNESS_WAIT, || {
         assert!(second.child.try_wait().unwrap().is_none());
-        fs::read_to_string(format!("/proc/{task}/status"))
-            .unwrap()
-            .lines()
-            .any(|line| line.starts_with("State:\tS") || line.starts_with("State:\tD"))
+        read_proc_status(&task).is_some_and(|status| {
+            status
+                .lines()
+                .any(|line| line.starts_with("State:\tS") || line.starts_with("State:\tD"))
+        })
     });
     assert!(waited, "second reader did not queue");
     assert!(

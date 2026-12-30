@@ -131,12 +131,12 @@ pub(super) fn assert_detached_before_end(fixture: &Fixture) {
 ///
 /// When the parent did not name the serving child as unreaped (the normal case)
 /// or when this test is not PID 1 of the PID namespace, `/proc/<pid>/status`
-/// must disappear (`NotFound`, not a zombie). If the parent named the child as
-/// unreaped and `unshare --pid --fork` made this test process PID 1, safe Rust
+/// must disappear (`NotFound` or `ESRCH`, not a zombie). If the parent named the
+/// child as unreaped and `unshare --pid --fork` made this test process PID 1, safe Rust
 /// holds no `Child` handle for the parent's grandchild and `unsafe` `waitpid`
 /// is forbidden, so this test cannot reap the reparented orphan before process
 /// exit; in that case it checks that `/proc/<pid>/status` is either gone
-/// (`NotFound`) or an exited zombie reparented to PID 1 (`State:\tZ` and
+/// (`NotFound` or `ESRCH`) or an exited zombie reparented to PID 1 (`State:\tZ` and
 /// `PPid:\t1`).
 #[track_caller]
 pub(super) fn assert_cut_off(fixture: &Fixture, output: &Output, pid: u32) {
@@ -160,16 +160,13 @@ pub(super) fn assert_cut_off_with(detached: Result<(), String>, output: &Output,
     }
     assert!(
         poll_awake(WITNESS_WAIT, || {
-            match fs::read_to_string(format!("/proc/{pid}/status")) {
-                Err(error) => {
-                    assert_eq!(error.kind(), io::ErrorKind::NotFound);
-                    true
-                }
-                Ok(status) if named_unreaped && std::process::id() == 1 => {
+            match read_proc_status(pid) {
+                None => true,
+                Some(status) if named_unreaped && std::process::id() == 1 => {
                     status.lines().any(|line| line.starts_with("State:\tZ"))
                         && status.lines().any(|line| line == "PPid:\t1")
                 }
-                Ok(_) => false,
+                Some(_) => false,
             }
         }),
         "serving child {pid} did not settle after cutoff (named_unreaped={named_unreaped}, self_pid={})",
@@ -414,13 +411,8 @@ fn outside_unmount_observes_the_last_request_and_run_verdict() {
 
 /// An orphan can be observed as a zombie before the namespace init reaps it.
 pub(super) fn process_ended(pid: u32) -> bool {
-    match fs::read_to_string(format!("/proc/{pid}/status")) {
-        Ok(status) => status.lines().any(|line| line.starts_with("State:\tZ")),
-        Err(error) => {
-            assert_eq!(error.kind(), io::ErrorKind::NotFound);
-            true
-        }
-    }
+    read_proc_status(pid)
+        .is_none_or(|status| status.lines().any(|line| line.starts_with("State:\tZ")))
 }
 
 pub(super) fn witnessed_pid(fixture: &Fixture, name: &str) -> u32 {
