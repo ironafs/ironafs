@@ -2485,7 +2485,10 @@ role. The owner takes its samples through the clock driver of 5.2.
    that prevents an empty receive can lose it. Criterion 4 measures one late return,
    actual boot and awake intervals, and quiet idle cost. The budget is
    at most 241 wait returns and 50 ms owner-thread CPU per quiet awake
-   minute. Bring misses to the owner.
+   minute. The personal mount adds at most 60 wait returns for its
+   one-check-per-second cadence, for at most 301 per quiet awake minute.
+   Its answer is an outgoing write. Keep the UDP due time across control
+   wakes and qualify the same CPU budget. Bring misses to the owner.
 
 2. **Due times and active requests.** Run one bounded owner turn
    (5.4, point 4) before the device check and before local completions
@@ -2505,8 +2508,8 @@ role. The owner takes its samples through the clock driver of 5.2.
    under 5.4, point 5. The loop reads the next device frame only after settling
    the current request. INTERRUPT is then ignored, and FORGET, RELEASE
    and DESTROY are served in sequence (first mount 3.1, 5.3 and 5.4).
-   Keep the final fresh claim and one-write rule and the existing helper
-   and lab cutoff (first mount 5.2, points 7–9, and 5.11). A stop or
+   Keep the final fresh claim and one-write rule (first mount 5.2, points
+   7–9). In the lab also keep its helper and cutoff (5.11). A stop or
    expired deadline forbids claiming a success. Host delay after
    claim remains the residual recorded in first mount 5.2.
 
@@ -2544,8 +2547,11 @@ role. The owner takes its samples through the clock driver of 5.2.
    headers, keep the mode set across aliases and verify `WouldBlock`
    after withdrawal with the actual opener.
 
-6. **Stop and dispatch.** Use a standard-library nonblocking Unix
-   stream pair with a sole writer. To stop or close the writer, latch
+6. **Stop and dispatch.** For the personal mount, use the two-way stream in
+   [first mount 5.4a](first-read-only-mount.md#54a-the-personal-mounts-stop-interface)
+   for control readiness and dispatch. Apply the device, UDP and bounded
+   turn rules below. For the lab stop wake, use a standard-library
+   nonblocking Unix stream pair with a sole writer. To stop or close the writer, latch
    stop and signal the stop watch first. Try one nonblocking byte for
    a wake. A full buffer coalesces it; another write failure closes the
    writer. After point 2's clock checks, stop on the latch or byte
