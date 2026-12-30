@@ -205,7 +205,7 @@ fn mark_ends_idle_and_busy_socket_mounts_and_killed_child_detaches() {
             kill_serving_process(&fixture);
             assert_failed_socket_run(&fixture, &output_for(parent, WITNESS_WAIT), pid);
         } else {
-            peers.fence_before_mark(mark);
+            peers.fence_before_mark(mark, Duration::from_millis(20));
             assert_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid);
         }
         assert!(!is_mounted(&fixture.mount).unwrap(), "{action}");
@@ -352,7 +352,7 @@ fn sending_mark_ends_a_pending_crossing_and_detaches() {
     let before = peers.silence_second_entry();
     let request = launch(&fixture, UID, GID, "/usr/bin/cat", &[crossed.as_os_str()]);
     let request = peers.wait_for_second_entry(&fixture, before, pid, request);
-    peers.fence_before_mark(mark);
+    peers.fence_before_mark(mark, Duration::from_millis(20));
     assert_cut_off(&fixture, &output_for(parent, TIMED_WAIT), pid);
     assert!(!is_mounted(&fixture.mount).unwrap());
     assert_client_failed(&request_output(request));

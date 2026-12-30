@@ -14,7 +14,9 @@ use super::{
 };
 
 const EXIT_WAIT: Duration = Duration::from_secs(30);
-const IDLE_PROBE_WINDOW: Duration = Duration::from_secs(3);
+const MARK_FENCE_MARGIN: Duration = Duration::from_secs(1);
+// Allow 1.010 s for the identity allowance and 10 s for the witness before the fence.
+const IDLE_PROBE_WINDOW: Duration = Duration::from_secs(13);
 const PARENT_LOSS: &str = "mount::tests::kernel::lab_shutdown::parent_loss_inside_namespace";
 
 #[test]
@@ -80,13 +82,13 @@ fn check_mark(after_answer: bool) {
         let idle = peers.witness_idle_callback_answer(Some(deadline));
         let left = deadline.remaining(clock.boot().unwrap());
         assert!(
-            !left.is_zero(),
-            "idle answer was not witnessed before the mark"
+            left > MARK_FENCE_MARGIN,
+            "idle answer was not witnessed before the mark fence: {left:?} left to the mark"
         );
         println!("idle callback answer witnessed with {left:?} left to the mark");
         idle
     });
-    peers.fence_before_mark(mark);
+    peers.fence_before_mark(mark, MARK_FENCE_MARGIN);
     assert!(
         !process_ended(pid),
         "serving child {pid} exited by the post-fence check"
@@ -106,7 +108,16 @@ fn check_mark(after_answer: bool) {
         .checked_add(deadline.remaining(before.boot) + EXIT_WAIT)
         .unwrap();
 
-    let output = output_until(parent, &clock, until);
+    let output = bounded_output_while(parent, || {
+        // An early serving exit can be hidden by the parent's detach wait.
+        if !deadline.has_passed(clock.boot().unwrap()) && process_ended(pid) {
+            assert!(
+                deadline.has_passed(clock.boot().unwrap()),
+                "serving child {pid} exited before the mark"
+            );
+        }
+        clock.awake().unwrap() < until
+    });
     assert!(
         clock.boot().unwrap() >= mark,
         "parent exited before the mark"

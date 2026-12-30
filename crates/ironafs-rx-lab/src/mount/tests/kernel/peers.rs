@@ -370,10 +370,9 @@ impl Peers {
         );
     }
 
-    pub(super) fn fence_before_mark(&mut self, mark: BootInstant) {
+    pub(super) fn fence_before_mark(&mut self, mark: BootInstant, margin: Duration) {
         let clock = SystemClock::polling();
         let fence_at = BootDeadline::at(mark);
-        let margin = Duration::from_millis(20);
         loop {
             let left = fence_at.remaining(clock.boot().unwrap());
             let Some(until_fence) = left.checked_sub(margin).filter(|time| !time.is_zero()) else {
