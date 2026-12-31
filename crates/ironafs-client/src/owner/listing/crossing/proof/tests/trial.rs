@@ -343,6 +343,66 @@ fn period_loss_and_unlink_invalidate_a_borrow() {
 }
 
 #[test]
+fn borrowed_listing_period_is_checked_at_claim() {
+    for event in ["live", "period", "old ticket", "closing"] {
+        both_counts(|owner, time, frames, _, _| {
+            owner.period += 1;
+            drop(status(owner, time, frames, 3, false));
+            owner.finish_routes();
+            owner.io.would_block();
+            let call = 4 - u32::from(owner.single_trial());
+            queue_body(&owner.io, call, endpoint(2), &frames.replies[2]);
+            let mut data = frames.replies[3].clone();
+            data[fixture::STATUS_START..].copy_from_slice(&frames.replies[2]);
+            queue_body(&owner.io, call + 1, endpoint(2), &data);
+            let root = volume_root(VolumeId(VOLUME));
+            let operation = CrossingOperation::ReadDirectory(None);
+            let outcome = owner.prepare_crossing(
+                &inputs(time, frames, Arc::new(Flag::default())),
+                CrossingInput {
+                    second: if owner.single_trial() { &[] } else { SECOND },
+                    binding_root: root,
+                    file: root,
+                    operation,
+                    replay: vec![],
+                    opening: false,
+                    handle: None,
+                },
+                |owner, read| read.list(owner, root, false, |_, _| Ok(())),
+            );
+            let mut check = outcome.check.unwrap();
+            outcome.answer.unwrap();
+            match event {
+                "period" => owner.period += 1,
+                "old ticket" => {
+                    for ticket in &mut check.tickets {
+                        ticket.test_previous_period();
+                    }
+                    for observation in &mut check.ledger.observations {
+                        observation.ticket.test_previous_period();
+                    }
+                }
+                "closing" => {
+                    owner.enter_closing();
+                    owner.retire_closing();
+                }
+                _ => (),
+            }
+            let result = claim_status(owner, check, root, operation, Ok(()));
+            assert_eq!(
+                result,
+                match event {
+                    "live" => Ok(()),
+                    "closing" => Err(PublishError::Refused(NotSentCause::Closed)),
+                    _ => Err(PublishError::Stale),
+                },
+                "{event}"
+            );
+        });
+    }
+}
+
+#[test]
 #[cfg(target_pointer_width = "64")]
 fn proof_room_includes_both_choices() {
     let bytes = PROOF_SIZE;
@@ -567,8 +627,21 @@ fn second_hit_preserves_the_earliest_guard() {
         drop(status(owner, time, frames, 3, false));
         owner.finish_routes();
         time.advance(Duration::from_secs(5));
-        for call in [4, 5] {
+        for (call, binding_end, earliest_end) in [(4, 30, 30), (5, 30, 30), (7, 58, 35)] {
+            if call == 7 {
+                // Renew only the binding route before borrowing both again.
+                time.advance(Duration::from_secs(23));
+                owner.io.would_block();
+                queue_location(&owner.io, frames, &crossing_entries(frames)[0], 9);
+                queue_body(&owner.io, 6, endpoint(2), &frames.replies[2]);
+                prepare_status(owner, time, frames, VOLUME).answer.unwrap();
+                owner.finish_routes();
+            }
             let (mut check, _) = status(owner, time, frames, call, false);
+            assert_eq!(
+                owner.route_end().unwrap().instant(),
+                BootInstant::from_nanos(binding_end * 1_000_000_000)
+            );
             if call == 4 {
                 queue_location(&owner.io, frames, &crossing_entries(frames)[1], 7);
             }
@@ -586,7 +659,7 @@ fn second_hit_preserves_the_earliest_guard() {
                 .unwrap();
             assert_eq!(
                 owner.route_end().unwrap().instant(),
-                BootInstant::from_nanos(30_000_000_000)
+                BootInstant::from_nanos(earliest_end * 1_000_000_000)
             );
             check.ledger.routes.swap(0, 1);
             assert_eq!(
@@ -1205,7 +1278,7 @@ fn opened(
     mode: &str,
     two: bool,
     test: impl FnOnce(&mut MountRunner<'_, '_, Script>, &Arc<Time>, &Frames),
-) {
+) -> (usize, u64) {
     let time = Arc::new(Time::new());
     let (draw, name, io) = (Draw::new(), cell(), fixture::driver());
     let account = Account::new(ROOM);
@@ -1233,6 +1306,18 @@ fn opened(
     }
     .unwrap();
     test(&mut mount, &time, &frames);
+    crate::mount_tables::MountTables::observe_dropped_holds(|| drop(mount))
+}
+
+#[test]
+fn start_routes_releases_binding_holds_before_child_exit() {
+    for two in [false, true] {
+        assert_eq!(
+            opened("trial", two, |mount, _, _| mount.test_stop_holds(false)),
+            (1, 1),
+            "binding holds released before child exit"
+        );
+    }
 }
 
 fn lost_call(mode: &str, two: bool, server: Server) {

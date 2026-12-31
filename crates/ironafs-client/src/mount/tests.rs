@@ -267,9 +267,6 @@ fn f97d_stop_after_passed_check_discards_the_reservation_without_end() {
 
 #[test]
 fn f97d_stop_keeps_holds_for_owed_release_or_runner_drop() {
-    use crate::LocationEvidence;
-    use crate::mount_tables::chains::{ChainId, Edge, VolumeSlot};
-
     for owed in [true, false] {
         let site = Site::new();
         let mut owner = site
@@ -278,6 +275,21 @@ fn f97d_stop_keeps_holds_for_owed_release_or_runner_drop() {
             .unwrap();
         let random = SeededRng::new(48);
         let mut mount = runner(&mut owner, &random);
+        mount.test_stop_holds(owed);
+        let dropped = MountTables::observe_dropped_holds(|| drop(mount));
+        assert_eq!(
+            dropped,
+            if owed { (0, 0) } else { (1, 1) },
+            "runner drop must destroy every remaining node and handle hold"
+        );
+    }
+}
+
+impl<D: Datagram> MountRunner<'_, '_, D> {
+    pub(crate) fn test_stop_holds(&mut self, owed: bool) {
+        use crate::LocationEvidence;
+        use crate::mount_tables::chains::{ChainId, Edge, VolumeSlot};
+        let mount = self;
         let file = FileId {
             vnode: Vnode(2),
             ..ROOT
@@ -321,11 +333,5 @@ fn f97d_stop_keeps_holds_for_owed_release_or_runner_drop() {
             );
             assert_eq!(mount.tables.replay(chain), Err(VfsError::Stale));
         }
-        let dropped = MountTables::observe_dropped_holds(|| drop(mount));
-        assert_eq!(
-            dropped,
-            if owed { (0, 0) } else { (1, 1) },
-            "runner drop must destroy every remaining node and handle hold"
-        );
     }
 }

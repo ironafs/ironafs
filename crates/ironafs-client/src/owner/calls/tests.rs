@@ -24,6 +24,12 @@ use crate::{
 
 mod wait_read;
 
+impl Ticket {
+    pub(crate) fn test_previous_period(&mut self) {
+        self.fileserver_fence.as_mut().unwrap().1 -= 1;
+    }
+}
+
 #[test]
 fn publication_checks_every_ticket_including_the_middle() {
     let site = Site::new();

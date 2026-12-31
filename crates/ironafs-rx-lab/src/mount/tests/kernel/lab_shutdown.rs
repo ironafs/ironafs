@@ -640,6 +640,29 @@ fn kept_routes_outside_unmount_succeeds_and_signal_fails() {
                 read_proc_status(pid).is_none(),
                 "serving child remained present"
             );
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            let mut lines = diagnostic.lines();
+            assert_eq!(
+                lines.next(),
+                Some("mount mode: kept volume routes"),
+                "missing parent route mode notice: {output:?}"
+            );
+            assert!(
+                lines.any(|line| line == "mount mode: kept volume routes (serving child)"),
+                "missing serving child route mode notice: {output:?}"
+            );
+            assert_no_detach_complaints(
+                &diagnostic,
+                &[
+                    "cut off",
+                    "clock sample failed during detach",
+                    "failed to start:",
+                    "wait failed:",
+                    "kill failed:",
+                ],
+                format_args!("detach complaint or cutoff: {output:?}"),
+            );
+            peers.assert_quiet(None);
         }));
         fixture.cleanup([parent]);
         if let Err(failure) = result {

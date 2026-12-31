@@ -1763,6 +1763,11 @@ real-server permission.
    it also identifies the retained anonymous mode. The separate route trial
    identifies its mode and follows the gates in ADR 0021. The combined build
    also follows ADR 0022 and is limited to one volume without crossing replay.
+   A separate build is a Cargo program target of its own over the shared
+   library. Compilation fixes its retention mode: fresh, kept routes, or
+   in later trials, listings under ADR 0019 or the combined build under
+   ADR 0022. No argument, environment variable, feature or configuration
+   changes that mode.
 4. **User documentation** `[ADR 0016, point 2: Firm]` comes with the mount
    program. It says that access and change times are not known; that every reply
    has the modification time in their place; that STATX also marks them as
@@ -2229,8 +2234,7 @@ F41 what is refused.
 
 #### Kept volume routes
 
-Each separate build is a program of its own with its mode fixed at compile
-time, and no program carries two modes.
+Use separate builds as defined in [§5.11, point 3](#511-where-it-may-run).
 
 Run each plant separately on the direct owner with models and older checks
 in place. Assert in pure state where owner checks could mask a plant. Run
