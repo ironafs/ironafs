@@ -5,14 +5,6 @@
 
 use super::*;
 
-pub(super) fn queue_holder(rig: &Rig, target: &[u8]) {
-    let (holder, directory) = rig.directory(21);
-    let text = text_status(rig, target, [8; 2]);
-    for body in [&holder, &directory, &text, &data_body(target, &text)] {
-        rig.fs(body);
-    }
-}
-
 #[test]
 fn kept_routes_replay_holder_text_root_and_search() {
     for (case, error, calls) in [

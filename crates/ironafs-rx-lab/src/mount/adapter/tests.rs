@@ -900,17 +900,14 @@ impl Datagram for IdleLink<'_> {
             .as_mut()
             .expect("receive after close")
             .receive(bytes);
+        let file_data = matches!(result, Io::Accepted(received) if received.peer == ENDPOINTS[1])
+            && bytes.get(20) == Some(&1);
         if late {
-            assert!(
-                matches!(result, Io::Accepted(received) if received.peer == ENDPOINTS[1])
-                    && bytes.get(20) == Some(&1),
-                "the late receive returned the file reply"
-            );
+            assert!(file_data, "the late receive returned the file reply");
         }
         if let Some(input) = &mut self.claim_input
             && input.fetched
-            && matches!(result, Io::Accepted(received) if received.peer == ENDPOINTS[1])
-            && bytes.get(20) == Some(&1)
+            && file_data
         {
             input.after_reply = false;
         }

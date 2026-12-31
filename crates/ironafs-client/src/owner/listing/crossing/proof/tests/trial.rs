@@ -10,16 +10,38 @@ use std::time::Duration;
 
 const STATUS: CrossingOperation = CrossingOperation::Status;
 
-fn config(frames: &Frames) -> MountConfig<'_> {
-    MountConfig {
-        volume: frames.name,
-        location: fixture::VL,
-        location_loopback_only: false,
-        file_addresses: &[fixture::FILE],
-        binding: MOUNT_BINDING,
-        context: ContextId(1),
-        generation: CredentialGeneration(1),
-        permitted_uid: 1000,
+struct TrialFixture {
+    time: Arc<Time>,
+    draw: Draw,
+    cell: ironafs_config::CellName,
+    io: Script,
+    account: Account,
+    frames: Frames,
+}
+
+impl TrialFixture {
+    fn new() -> Self {
+        Self {
+            time: Arc::new(Time::new()),
+            draw: Draw::new(),
+            cell: cell(),
+            io: fixture::driver(),
+            account: Account::new(ROOM),
+            frames: Frames::new(0),
+        }
+    }
+
+    fn owner(&self) -> Owner<'_, Script> {
+        owner_with_budget(&self.time, &self.draw, &self.cell, self.io.clone(), 300_000)
+    }
+
+    fn trial_owner(&self) -> Owner<'_, Script> {
+        fixture::crossing::trial_owner(
+            self.owner(),
+            &self.time,
+            &self.account,
+            &crate::owner::tests::Stop,
+        )
     }
 }
 
@@ -59,19 +81,10 @@ fn service_for(
         &'a ironafs_config::CellName,
     ),
 ) {
-    let (time, draw, name, io) = (
-        Arc::new(Time::new()),
-        Draw::new(),
-        cell(),
-        fixture::driver(),
-    );
-    let account = Account::new(ROOM);
+    let fixture = TrialFixture::new();
     let other = ironafs_config::CellName::new(b"other.example").unwrap();
-    let service = owner_with_budget(&time, &draw, &name, io.clone(), 300_000);
-    let mut owner =
-        fixture::crossing::trial_owner(service, &time, &account, &crate::owner::tests::Stop);
-    let frames = Frames::new(0);
-    let cfg = config(&frames);
+    let mut owner = fixture.trial_owner();
+    let cfg = fixture::crossing::trial_config(fixture.frames.name, MOUNT_BINDING);
     let many = MountConfig {
         file_addresses: &[fixture::FILE, Ipv4Addr::LOCALHOST],
         ..cfg
@@ -81,15 +94,26 @@ fn service_for(
         Err(VfsError::OutOfRange)
     );
     owner.bind_routes(&cfg, names, (17, 11)).unwrap();
-    queue_start(&io, &frames, names.len());
+    queue_start(
+        &fixture.io,
+        &fixture.frames,
+        names.len(),
+        &fixture.frames.replies[2],
+    );
     owner
         .start_crossing(
-            &inputs(&time, &frames, Arc::new(Flag::default())),
+            &inputs(&fixture.time, &fixture.frames, Arc::new(Flag::default())),
             names.get(1).map_or(&[], |name| name.as_bytes()),
         )
         .unwrap();
     owner.install_routes().unwrap();
-    test(&mut owner, &time, &frames, &account, &other);
+    test(
+        &mut owner,
+        &fixture.time,
+        &fixture.frames,
+        &fixture.account,
+        &other,
+    );
 }
 
 fn status(
@@ -865,23 +889,12 @@ fn failed_preparation_still_claims_the_deadline_and_unbinds() {
 }
 
 fn check_binding(names: &'static [&'static str], stop: bool) {
-    let (time, draw, name, io) = (
-        Arc::new(Time::new()),
-        Draw::new(),
-        cell(),
-        fixture::driver(),
-    );
-    let account = Account::new(ROOM);
-    let mut owner = fixture::crossing::trial_owner(
-        owner_with_budget(&time, &draw, &name, io.clone(), 300_000),
-        &time,
-        &account,
-        &crate::owner::tests::Stop,
-    );
+    let fixture = TrialFixture::new();
+    let io = &fixture.io;
+    let mut owner = fixture.trial_owner();
     let watch = Arc::new(crate::owner::tests::StopOnRepeat::default());
     owner.idle.as_mut().unwrap().watch = watch.clone();
-    let frames = Frames::new(0);
-    let cfg = config(&frames);
+    let cfg = fixture::crossing::trial_config(fixture.frames.name, MOUNT_BINDING);
     if stop {
         watch.arm();
         assert_eq!(
@@ -891,14 +904,14 @@ fn check_binding(names: &'static [&'static str], stop: bool) {
         assert_eq!(io.reads(), 0);
         assert_eq!(io.writes().len(), 0);
     } else {
-        let base = account.reserved();
-        let clock = time.clone();
+        let base = fixture.account.reserved();
+        let clock = fixture.time.clone();
         // Eight samples through settlement and one on malformed-link retirement.
         io.after_queued_reads(move || {
             clock.samples([Some(Duration::ZERO); 9]);
             clock.samples([Some(Duration::from_secs(20))]);
         });
-        queue_body(&io, 1, endpoint(0), &[0; 4]);
+        queue_body(io, 1, endpoint(0), &[0; 4]);
         let error = MountRunner::start_routes(
             &mut owner,
             cfg,
@@ -910,7 +923,7 @@ fn check_binding(names: &'static [&'static str], stop: bool) {
         )
         .unwrap_err();
         assert_eq!(error, VfsError::TimedOut);
-        assert_eq!(account.reserved(), base);
+        assert_eq!(fixture.account.reserved(), base);
     }
     assert!(owner.route_identity.is_none() && owner.trial.is_none());
 }
@@ -1268,36 +1281,27 @@ fn single_does_not_retry_a_cancelled_status() {
     });
 }
 
-fn queue_start(io: &Script, frames: &Frames, count: usize) {
-    for (call, entry) in [1, 3].into_iter().zip(crossing_entries(frames)).take(count) {
-        queue_location(io, frames, &entry, call);
-    }
-    for call in [1, 2].into_iter().take(count) {
-        frames.queue(io, 2, call);
-    }
-}
-
 fn opened(
     mode: &str,
     two: bool,
     test: impl FnOnce(&mut MountRunner<'_, '_, Script>, &Arc<Time>, &Frames),
 ) -> (usize, u64) {
-    let time = Arc::new(Time::new());
-    let (draw, name, io) = (Draw::new(), cell(), fixture::driver());
-    let account = Account::new(ROOM);
-    let owner = owner_with_budget(&time, &draw, &name, io.clone(), 300_000);
-    let stop = &crate::owner::tests::Stop;
+    let fixture = TrialFixture::new();
+    let frames = &fixture.frames;
     let mut owner = match mode {
-        "plain" => owner,
-        "silent" => fixture::crossing::sending_owner(owner, &time, stop)
-            .with_safety(&account)
-            .unwrap(),
-        _ => fixture::crossing::trial_owner(owner, &time, &account, stop),
+        "plain" => fixture.owner(),
+        "silent" => fixture::crossing::sending_owner(
+            fixture.owner(),
+            &fixture.time,
+            &crate::owner::tests::Stop,
+        )
+        .with_safety(&fixture.account)
+        .unwrap(),
+        _ => fixture.trial_owner(),
     };
-    let frames = Frames::new(0);
-    let cfg = config(&frames);
+    let cfg = fixture::crossing::trial_config(frames.name, MOUNT_BINDING);
     let names = if two { NAMES } else { &NAMES[..1] };
-    queue_start(&io, &frames, names.len());
+    queue_start(&fixture.io, frames, names.len(), &frames.replies[2]);
     let rng = &SeededRng::new(42);
     let cancel = Arc::new(Flag::default());
     let mut mount = if mode == "trial" {
@@ -1308,7 +1312,7 @@ fn opened(
         MountRunner::start(&mut owner, cfg, Mint::new(), rng, cancel)
     }
     .unwrap();
-    test(&mut mount, &time, &frames);
+    test(&mut mount, &fixture.time, frames);
     crate::mount_tables::MountTables::observe_dropped_holds(|| drop(mount))
 }
 
@@ -1378,12 +1382,11 @@ fn retry_deadline(mode: &str, two: bool) {
         owner.turn();
         assert!(!owner.active.as_ref().unwrap().handed);
 
-        time.advance(Duration::from_millis(500));
-        owner.turn();
-        assert_eq!(owner.io.writes().len(), before + 1);
-        time.advance(Duration::from_millis(500));
-        owner.turn();
-        assert_eq!(owner.io.writes().len(), before + 2);
+        for attempts in [1, 2] {
+            time.advance(Duration::from_millis(500));
+            owner.turn();
+            assert_eq!(owner.io.writes().len(), before + attempts);
+        }
         let retry = owner.active.as_ref().unwrap();
         assert!(retry.handed && retry.outcome.is_none());
         assert_eq!(retry.deadline, original, "owner retry deadline");

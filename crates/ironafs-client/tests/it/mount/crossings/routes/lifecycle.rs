@@ -164,18 +164,5 @@ fn blocked_read_data_keeps_the_device_arrival_deadline() {
 }
 
 fn after_data_send(script: &Script, effect: impl FnOnce() + 'static) {
-    after_request_send(script, 65_537, effect);
-}
-
-pub(super) fn after_request_send(script: &Script, opcode: u32, effect: impl FnOnce() + 'static) {
-    let wire = script.clone();
-    script.after_next_send(move || {
-        let writes = wire.writes();
-        let packet = writes.last().unwrap();
-        if packet[20] == 1 && packet[28..32] == opcode.to_be_bytes() {
-            effect();
-        } else {
-            after_request_send(&wire, opcode, effect);
-        }
-    });
+    after_request_send(script, 65_537, 1, effect);
 }

@@ -840,13 +840,7 @@ fn start_mount<'mount, 'owner>(
     cap_draw: &'mount SeededRng,
     cancel: Arc<Flag>,
 ) -> MountRunner<'mount, 'owner, Script> {
-    let [binding, second] = crossing_entries(frames);
-    for (call, entry) in [(1, binding), (3, second)] {
-        queue_location(&owner.io, frames, &entry, call);
-    }
-    for call in [1, 2] {
-        queue_body(&owner.io, call, endpoint(2), holder);
-    }
+    queue_start(&owner.io, frames, 2, holder);
     MountRunner::start_two_volumes(
         owner,
         MountConfig {
@@ -867,6 +861,30 @@ fn start_mount<'mount, 'owner>(
     .unwrap()
 }
 
+fn with_crossing_mount(
+    idle: bool,
+    configure: impl FnOnce(&mut Owner<'_, Script>),
+    test: impl FnOnce(&mut MountRunner<'_, '_, Script>, &Time, &Script, &Frames, &[u8]),
+) {
+    let frames = Frames::new(0);
+    let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
+    let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536);
+    if idle {
+        owner = owner.with_idle_service(Arc::new(Flag::default())).unwrap();
+    }
+    configure(&mut owner);
+    let cap_draw = SeededRng::new(42);
+    let (_, holder) = fixture::crossing::full_holder(&frames);
+    let mut mount = start_mount(
+        &mut owner,
+        &frames,
+        &holder,
+        &cap_draw,
+        Arc::new(Flag::default()),
+    );
+    test(&mut mount, &time, &io, &frames, &holder);
+}
+
 fn arrival(mount: &mut MountRunner<'_, '_, Script>, id: u64) -> (Envelope, CallerCap) {
     let env = Envelope {
         binding: MOUNT_BINDING,
@@ -877,6 +895,15 @@ fn arrival(mount: &mut MountRunner<'_, '_, Script>, id: u64) -> (Envelope, Calle
         env,
         mount.attest(Attestation::FuseUid { uid: 1000 }).unwrap(),
     )
+}
+
+fn queue_start(io: &Script, frames: &Frames, count: usize, root_status: &[u8]) {
+    for (call, entry) in [1, 3].into_iter().zip(crossing_entries(frames)).take(count) {
+        queue_location(io, frames, &entry, call);
+    }
+    for call in [1, 2].into_iter().take(count) {
+        queue_body(io, call, endpoint(2), root_status);
+    }
 }
 
 fn queue_location(io: &Script, frames: &Frames, entry: &[u8], call: u32) {
@@ -911,66 +938,56 @@ fn f97c_crossing_refusal_preserves_the_request_deadline() {
         (false, Some(VfsError::Stale)),
         (false, None),
     ] {
-        let frames = Frames::new(0);
-        let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
-        let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536);
-        if idle {
-            owner = owner.with_idle_service(Arc::new(Flag::default())).unwrap();
-        }
-        owner.network = u64::MAX;
-        let cap_draw = SeededRng::new(42);
-        let [binding, _] = crossing_entries(&frames);
-        let (_, holder) = fixture::crossing::full_holder(&frames);
-        let mut mount = start_mount(
-            &mut owner,
-            &frames,
-            &holder,
-            &cap_draw,
-            Arc::new(Flag::default()),
-        );
-        io.would_block();
-        queue_location(&io, &frames, &binding, 5);
-        queue_body(&io, 3, endpoint(2), &holder);
-        let (env, caller) = arrival(&mut mount, 1);
-        let node = mount.root();
-        assert!(
-            mount
-                .answer(
-                    &env,
-                    MountRequest::GetAttributes {
-                        caller: &caller,
-                        node
+        with_crossing_mount(
+            idle,
+            |owner| owner.network = u64::MAX,
+            |mount, time, io, frames, holder| {
+                let [binding, _] = crossing_entries(frames);
+                io.would_block();
+                queue_location(io, frames, &binding, 5);
+                queue_body(io, 3, endpoint(2), holder);
+                let (env, caller) = arrival(mount, 1);
+                let node = mount.root();
+                assert!(
+                    mount
+                        .answer(
+                            &env,
+                            MountRequest::GetAttributes {
+                                caller: &caller,
+                                node
+                            }
+                        )
+                        .outcome
+                        .is_ok()
+                );
+                if idle {
+                    let file = mount.test_owner().file_connection.unwrap().0;
+                    mount.test_owner().close(Close::Connection(file));
+                    assert_eq!(
+                        mount.check_idle(HeldReply::Answer),
+                        Err(OwnerStop::OwnerRefusal)
+                    );
+                    assert_eq!(mount.stopped(), Some(OwnerStop::OwnerRefusal));
+                    let stopped = mount.stop(OwnerStop::OwnerRefusal, |_| {
+                        time.advance(Duration::from_secs(20));
+                    });
+                    assert_eq!(stopped.error, expected_check);
+                } else {
+                    mount.test_owner().network_changed();
+                    if let Some(expected) = expected_check {
+                        if expected == VfsError::TimedOut {
+                            time.advance(Duration::from_secs(21));
+                        }
+                        assert_eq!(mount.check(HeldReply::Answer), Err(expected));
+                        mount.settle(SettledReply::NotAccepted);
+                        assert!(mount.end());
+                    } else {
+                        let stopped = mount.stop(OwnerStop::OwnerRefusal, |_| {});
+                        assert_eq!(stopped.error, Some(VfsError::Stale));
                     }
-                )
-                .outcome
-                .is_ok()
-        );
-        if idle {
-            let file = mount.test_owner().file_connection.unwrap().0;
-            mount.test_owner().close(Close::Connection(file));
-            assert_eq!(
-                mount.check_idle(HeldReply::Answer),
-                Err(OwnerStop::OwnerRefusal)
-            );
-            assert_eq!(mount.stopped(), Some(OwnerStop::OwnerRefusal));
-            let stopped = mount.stop(OwnerStop::OwnerRefusal, |_| {
-                time.advance(Duration::from_secs(20));
-            });
-            assert_eq!(stopped.error, expected_check);
-        } else {
-            mount.test_owner().network_changed();
-            if let Some(expected) = expected_check {
-                if expected == VfsError::TimedOut {
-                    time.advance(Duration::from_secs(21));
                 }
-                assert_eq!(mount.check(HeldReply::Answer), Err(expected));
-                mount.settle(SettledReply::NotAccepted);
-                assert!(mount.end());
-            } else {
-                let stopped = mount.stop(OwnerStop::OwnerRefusal, |_| {});
-                assert_eq!(stopped.error, Some(VfsError::Stale));
-            }
-        }
+            },
+        );
     }
 }
 
@@ -985,31 +1002,22 @@ fn f97c_runner_preserves_the_first_ordinary_cause_and_its_error() {
     ];
     for first in causes {
         for later in causes {
-            let frames = Frames::new(0);
-            let (time, random, cell_name, io) =
-                (Time::new(), Draw::new(), cell(), fixture::driver());
-            let mut owner = owner_with_budget(&time, &random, &cell_name, io, 65_536)
-                .with_idle_service(Arc::new(Flag::default()))
-                .unwrap();
-            let cap_draw = SeededRng::new(42);
-            let (_, holder) = fixture::crossing::full_holder(&frames);
-            let mut mount = start_mount(
-                &mut owner,
-                &frames,
-                &holder,
-                &cap_draw,
-                Arc::new(Flag::default()),
+            with_crossing_mount(
+                true,
+                |_| (),
+                |mount, _, _, _, _| {
+                    mount.arrive(RequestId(1)).unwrap();
+                    mount.test_owner().request_stop(first);
+                    let stopped = mount.stop(later, |_| ());
+                    assert_eq!(stopped.cause, Some(first), "{first:?} then {later:?}");
+                    let error = if first == OwnerStop::OwnerRefusal {
+                        VfsError::Stale
+                    } else {
+                        VfsError::Interrupted
+                    };
+                    assert_eq!(stopped.error, Some(error), "{first:?} then {later:?}");
+                },
             );
-            mount.arrive(RequestId(1)).unwrap();
-            mount.test_owner().request_stop(first);
-            let stopped = mount.stop(later, |_| ());
-            assert_eq!(stopped.cause, Some(first), "{first:?} then {later:?}");
-            let error = if first == OwnerStop::OwnerRefusal {
-                VfsError::Stale
-            } else {
-                VfsError::Interrupted
-            };
-            assert_eq!(stopped.error, Some(error), "{first:?} then {later:?}");
         }
     }
 }
