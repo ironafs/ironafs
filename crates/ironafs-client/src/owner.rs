@@ -144,7 +144,6 @@ pub struct Owner<'a, D> {
     count: u64,
     period: u64,
     network: u64,
-    network_exhausted: bool,
     shutdown: bool,
     service_lost: bool,
     veto: bool,
@@ -203,7 +202,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
             count: 0,
             period: 0,
             network: 0,
-            network_exhausted: false,
             shutdown: false,
             service_lost: false,
             veto: false,
@@ -727,10 +725,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
         Ok(now)
     }
 
-    /// An already latched stop prevents sampling for another arrival.
+    /// A latched idle-service stop prevents sampling for another arrival.
     /// Callers decide separately whether a new sample permits more work.
     fn sample_running_clock(&mut self) -> Result<Stamp, NotSentCause> {
-        if self.network_exhausted || self.idle.as_ref().is_some_and(|idle| idle.cause.is_some()) {
+        if self.idle.as_ref().is_some_and(|idle| idle.cause.is_some()) {
             return Err(NotSentCause::Closed);
         }
         self.sample_clock_for_bracket().map_err(|_| {

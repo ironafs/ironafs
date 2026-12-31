@@ -842,50 +842,77 @@ fn queue_crossing_selection(
 }
 
 #[test]
-fn f97c_a_crossing_refusal_reuses_the_successful_deadline_check() {
-    let frames = Frames::new(0);
-    let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
-    let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536)
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
-    let cap_draw = SeededRng::new(42);
-    let [binding, _] = crossing_entries(&frames);
-    let (_, holder) = fixture::crossing::full_holder(&frames);
-    let mut mount = start_mount(
-        &mut owner,
-        &frames,
-        &holder,
-        &cap_draw,
-        Arc::new(Flag::default()),
-    );
-    io.would_block();
-    queue_location(&io, &frames, &binding, 5);
-    queue_body(&io, 3, endpoint(2), &holder);
-    let (env, caller) = arrival(&mut mount, 1);
-    let node = mount.root();
-    assert!(
-        mount
-            .answer(
-                &env,
-                MountRequest::GetAttributes {
-                    caller: &caller,
-                    node
+fn f97c_crossing_refusal_preserves_the_request_deadline() {
+    use crate::OwnerStop;
+    use std::time::Duration;
+
+    for (idle, expected_check) in [
+        (true, Some(VfsError::Stale)),
+        (false, Some(VfsError::TimedOut)),
+        (false, Some(VfsError::Stale)),
+        (false, None),
+    ] {
+        let frames = Frames::new(0);
+        let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
+        let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536);
+        if idle {
+            owner = owner.with_idle_service(Arc::new(Flag::default())).unwrap();
+        }
+        owner.network = u64::MAX;
+        let cap_draw = SeededRng::new(42);
+        let [binding, _] = crossing_entries(&frames);
+        let (_, holder) = fixture::crossing::full_holder(&frames);
+        let mut mount = start_mount(
+            &mut owner,
+            &frames,
+            &holder,
+            &cap_draw,
+            Arc::new(Flag::default()),
+        );
+        io.would_block();
+        queue_location(&io, &frames, &binding, 5);
+        queue_body(&io, 3, endpoint(2), &holder);
+        let (env, caller) = arrival(&mut mount, 1);
+        let node = mount.root();
+        assert!(
+            mount
+                .answer(
+                    &env,
+                    MountRequest::GetAttributes {
+                        caller: &caller,
+                        node
+                    }
+                )
+                .outcome
+                .is_ok()
+        );
+        if idle {
+            let file = mount.test_owner().file_connection.unwrap().0;
+            mount.test_owner().close(Close::Connection(file));
+            assert_eq!(
+                mount.check_idle(HeldReply::Answer),
+                Err(OwnerStop::OwnerRefusal)
+            );
+            assert_eq!(mount.stopped(), Some(OwnerStop::OwnerRefusal));
+            let stopped = mount.stop(OwnerStop::OwnerRefusal, |_| {
+                time.advance(Duration::from_secs(20));
+            });
+            assert_eq!(stopped.error, expected_check);
+        } else {
+            mount.test_owner().network_changed();
+            if let Some(expected) = expected_check {
+                if expected == VfsError::TimedOut {
+                    time.advance(Duration::from_secs(21));
                 }
-            )
-            .outcome
-            .is_ok()
-    );
-    let file = mount.test_owner().file_connection.unwrap().0;
-    mount.test_owner().close(Close::Connection(file));
-    assert_eq!(
-        mount.check_idle(HeldReply::Answer),
-        Err(crate::OwnerStop::OwnerRefusal)
-    );
-    assert_eq!(mount.stopped(), Some(crate::OwnerStop::OwnerRefusal));
-    let stopped = mount.stop(crate::OwnerStop::OwnerRefusal, |_| {
-        time.advance(std::time::Duration::from_secs(20));
-    });
-    assert_eq!(stopped.error, Some(VfsError::Stale));
+                assert_eq!(mount.check(HeldReply::Answer), Err(expected));
+                mount.settle(SettledReply::NotAccepted);
+                assert!(mount.end());
+            } else {
+                let stopped = mount.stop(OwnerStop::OwnerRefusal, |_| {});
+                assert_eq!(stopped.error, Some(VfsError::Stale));
+            }
+        }
+    }
 }
 
 #[test]

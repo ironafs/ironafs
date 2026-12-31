@@ -1875,40 +1875,52 @@ fn invalid_post_sample_never_qualifies_first_send() {
 }
 
 #[test]
-fn sponsored_network_exhaustion_ends_blocked_and_handed_calls() {
-    let (time, draw, cell) = (script::Time::new(), script::Draw::new(), script::cell());
-    for (result, expected) in [
-        (Io::WouldBlock, RpcError::NotSent(NotSentCause::Closed)),
-        (Io::Accepted(()), RpcError::NoReply(NoReplyCause::Closed)),
-    ] {
-        let socket = script::Script::default();
-        let mut owner = script::owner(&time, &draw, &cell, socket.clone());
-        let connection = script::open(&mut owner, Server::File);
-        socket.send_result(result);
-        owner
-            .begin(script::call(connection, time.deadline(), None))
-            .unwrap();
-        owner.turn();
-        assert_eq!(
-            owner.active.as_ref().unwrap().handed,
-            result == Io::Accepted(())
-        );
-        let writes = socket.writes();
-        assert_eq!(writes.len(), 1);
-        owner.network = u64::MAX;
-        owner.network_changed();
-        assert!(owner.veto);
-        assert!(owner.active.as_ref().unwrap().outcome.is_some());
-        time.samples([None]);
-        owner.turn();
-        assert!(
-            time.sample().is_err(),
-            "a stopped owner must leave the sample untouched"
-        );
-        assert_eq!(owner.take().unwrap().unwrap_err(), CallError::Rpc(expected));
-        assert!(owner.take().is_none());
-        assert!(owner.active.is_none());
-        assert_eq!(socket.writes(), writes);
+fn network_exhaustion_ends_blocked_and_handed_calls() {
+    for idle in [false, true] {
+        for (result, expected) in [
+            (Io::WouldBlock, RpcError::NotSent(NotSentCause::Closed)),
+            (Io::Accepted(()), RpcError::NoReply(NoReplyCause::Closed)),
+        ] {
+            let (time, draw, cell) = (script::Time::new(), script::Draw::new(), script::cell());
+            let socket = script::Script::default();
+            let mut owner = if idle {
+                script::idle_owner(&time, &draw, &cell, socket.clone())
+            } else {
+                script::owner(&time, &draw, &cell, socket.clone())
+            };
+            let connection = script::open(&mut owner, Server::File);
+            socket.send_result(result);
+            owner
+                .begin(script::call(connection, time.deadline(), None))
+                .unwrap();
+            owner.turn();
+            let handed = result == Io::Accepted(());
+            assert_eq!(owner.active.as_ref().unwrap().handed, handed);
+            let writes = socket.writes();
+            assert_eq!(writes.len(), 1);
+            owner.network = u64::MAX;
+            owner.network_changed();
+            assert!(owner.veto);
+            assert!(
+                owner.active.as_ref().unwrap().outcome.is_some(),
+                "idle={idle}"
+            );
+            assert_eq!(owner.take().unwrap().unwrap_err(), CallError::Rpc(expected));
+            assert!(owner.take().is_none());
+            assert!(owner.active.is_none());
+            if handed {
+                assert!(!owner.links.contains_key(&connection));
+            }
+            assert_eq!(socket.writes(), writes);
+            if idle {
+                time.samples([None]);
+                assert_eq!(owner.sample_running_clock(), Err(NotSentCause::Closed));
+                assert!(
+                    time.sample().is_err(),
+                    "a latched stop leaves the sample untouched"
+                );
+            }
+        }
     }
 }
 

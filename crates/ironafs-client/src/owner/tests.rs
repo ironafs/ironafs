@@ -966,7 +966,7 @@ fn network_generation_advances_without_changing_non_idle_suspicion() {
 }
 
 #[test]
-fn network_generation_exhaustion_is_terminal_with_or_without_idle_service() {
+fn network_generation_exhaustion_vetoes_both_service_modes() {
     let site = Site::new();
     for idle in [false, true] {
         let mut owner = site.owner();
@@ -981,8 +981,8 @@ fn network_generation_exhaustion_is_terminal_with_or_without_idle_service() {
         assert_eq!(owner.suspect_count(), u64::from(idle));
         owner.network_changed();
         assert_eq!(owner.network, u64::MAX);
-        assert_eq!(owner.stopped(), Some(OwnerStop::NetworkExhausted));
-        assert!(owner.terminal());
+        assert_eq!(owner.stopped(), idle.then_some(OwnerStop::NetworkExhausted));
+        assert_eq!(owner.terminal(), idle);
         assert_eq!(owner.suspect_count(), 2 * u64::from(idle));
         assert_eq!(
             owner.begin(site.read(file, Server::File, Duration::from_secs(1))),
