@@ -97,7 +97,7 @@ mod linux {
         if check_fd_limit {
             record_fd_limit(signals)?;
         }
-        serve_lab(device, ids, &lab, &limit).map(|never| match never {})
+        serve_lab::<false>(device, ids, &lab, &limit).map(|never| match never {})
     }
 
     fn record_fd_limit(signals: &Path) -> io::Result<()> {

@@ -8,12 +8,13 @@ use std::{
     ffi::{OsStr, OsString},
     io,
     path::Path,
+    process::ExitCode,
 };
 
-use ironafs_rx_lab::{
+use crate::{
     model::{ModelLink, Models},
     mount::{
-        LabMount, RunMode, RunTimes, RunVerdict,
+        LabMount, RunMode, RunTimes, RunVerdict, finish_mount_result,
         linux::{
             ChildIds, run_parent, run_timed_parent, serve_lab, serve_models, serve_timed_models,
             serving_device, start_timed_child,
@@ -24,7 +25,12 @@ use ironafs_rx_lab::{
 
 mod fixture;
 
-pub(super) fn run() -> io::Result<RunVerdict> {
+/// Runs the Linux mount program with its entry point's fixed route mode.
+pub fn run_mount_program<const KEEP_ROUTES: bool>() -> ExitCode {
+    finish_mount_result(dispatch::<KEEP_ROUTES>(), &mut io::stderr().lock())
+}
+
+fn dispatch<const KEEP_ROUTES: bool>() -> io::Result<RunVerdict> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
     match arguments.as_slice() {
         [mode, target, outside, uid, gid, words @ ..] if mode == "mount-lab" => {
@@ -32,21 +38,24 @@ pub(super) fn run() -> io::Result<RunVerdict> {
             let lab = LabMount::parse(words).map_err(invalid_argument)?;
             let mut child = vec![OsStr::new("serve-lab"), uid, gid];
             child.extend(words.iter().map(OsString::as_os_str));
-            timed_parent(target, outside, ids, &child, RunMode::Lab, Some(&lab))
+            timed_parent::<KEEP_ROUTES>(target, outside, ids, &child, RunMode::Lab, Some(&lab))
         }
         [mode, uid, gid, words @ .., start, mark, end] if mode == "serve-lab" => {
             let ids = ChildIds::parse(uid, gid)?;
             let lab = LabMount::parse(words).map_err(invalid_argument)?;
             let (device, limit) =
                 start_timed_child(ids, RunMode::Lab, RunTimes::parse(start, mark, end)?)?;
-            serve_lab(device, ids, &lab, &limit).map(|never| match never {})
+            if KEEP_ROUTES {
+                eprintln!("mount mode: kept volume routes (serving child)");
+            }
+            serve_lab::<KEEP_ROUTES>(device, ids, &lab, &limit).map(|never| match never {})
         }
-        [mode, uid, gid] if mode == "serve" => {
+        [mode, uid, gid] if !KEEP_ROUTES && mode == "serve" => {
             let ids = ChildIds::parse(uid, gid)?;
             let device = serving_device(ids)?;
             serve_models(device, ids, ModelLink::new(Models::new()?)).map(|never| match never {})
         }
-        [mode, target, outside, uid, gid] if mode == "mount" => {
+        [mode, target, outside, uid, gid] if !KEEP_ROUTES && mode == "mount" => {
             let status = run_parent(
                 Path::new(target),
                 outside,
@@ -62,11 +71,11 @@ pub(super) fn run() -> io::Result<RunVerdict> {
             }
         }
         [mode, target, outside, uid, gid, options @ ..]
-            if mode == "mount-cutoff-models" && matches!(options.len(), 0 | 2) =>
+            if !KEEP_ROUTES && mode == "mount-cutoff-models" && matches!(options.len(), 0 | 2) =>
         {
             let mut child = vec![OsStr::new("serve-cutoff-models"), uid, gid];
             child.extend(options.iter().map(OsString::as_os_str));
-            timed_parent(
+            timed_parent::<false>(
                 target,
                 outside,
                 ChildIds::parse(uid, gid)?,
@@ -75,7 +84,9 @@ pub(super) fn run() -> io::Result<RunVerdict> {
                 None,
             )
         }
-        [mode, uid, gid, options @ .., start, mark, end] if mode == "serve-cutoff-models" => {
+        [mode, uid, gid, options @ .., start, mark, end]
+            if !KEEP_ROUTES && mode == "serve-cutoff-models" =>
+        {
             let ids = ChildIds::parse(uid, gid)?;
             match options {
                 [] => {
@@ -93,6 +104,11 @@ pub(super) fn run() -> io::Result<RunVerdict> {
             }
             .map(|never| match never {})
         }
+        _ if KEEP_ROUTES => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected mount-lab MOUNTPOINT OUTER-MOUNT-NAMESPACE UID GID CELL VOLUME \
+             [SECOND-VOLUME] LOCATION-IP:PORT FILE-IP:PORT (child: serve-lab)",
+        )),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             concat!(
@@ -104,7 +120,7 @@ pub(super) fn run() -> io::Result<RunVerdict> {
     }
 }
 
-fn timed_parent(
+fn timed_parent<const KEEP_ROUTES: bool>(
     target: &OsStr,
     outside: &OsStr,
     ids: ChildIds,
@@ -112,7 +128,7 @@ fn timed_parent(
     mode: RunMode,
     lab: Option<&LabMount<'_>>,
 ) -> io::Result<RunVerdict> {
-    let verdict = run_timed_parent(
+    let verdict = run_timed_parent::<KEEP_ROUTES>(
         Path::new(target),
         outside,
         ids,
@@ -124,6 +140,6 @@ fn timed_parent(
     Ok(report_timed_verdict(verdict, &mut io::stderr().lock()))
 }
 
-fn invalid_argument(error: ironafs_rx_lab::BadArgument) -> io::Error {
+fn invalid_argument(error: crate::BadArgument) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, error)
 }

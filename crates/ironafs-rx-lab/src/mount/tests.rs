@@ -168,7 +168,7 @@ impl DirectCore for Core {
 
     fn stop(&mut self, cause: StopCause) -> Stopped {
         if let Some(hold) = self.hold_close {
-            writeln!(io::stdout().lock(), "entered idle closing").unwrap();
+            closing_witness();
             thread::sleep(hold);
         }
         Stopped {
@@ -247,9 +247,21 @@ fn lookup(unique: u64) -> Vec<u8> {
     frame(1, unique, b"missing\0")
 }
 
+pub(super) fn closing_witness() {
+    writeln!(io::stdout().lock(), "entered idle closing").unwrap();
+}
+
 #[test]
 fn process_case() {
     let Ok(case) = env::var(CASE) else { return };
+    if let Some(mode) = case.strip_prefix("idle-closing-") {
+        super::adapter::hold_idle_closing(mode);
+    } else {
+        run_process_case(&case);
+    }
+}
+
+fn run_process_case(case: &str) {
     let mut core = Core::new();
     let mut frames = VecDeque::from([Ok(init(7, 23))]);
     let mut device = Script {
@@ -264,7 +276,7 @@ fn process_case() {
     let mut closing = Duration::ZERO;
     let mut interval = INTERVAL;
     let mut expected = vec![(1, 0)];
-    match case.as_str() {
+    match case {
         "eof" => {}
         "start-refused" | "start-hangs" => expected.clear(),
         "enodev" => frames.push_back(Err(io::Error::from_raw_os_error(19))),
@@ -345,7 +357,7 @@ fn process_case() {
         _ => panic!("unknown process case"),
     }
     *lock(&device.frames) = frames;
-    run_script(&case, device, &mut core, interval, closing, &expected);
+    run_script(case, device, &mut core, interval, closing, &expected);
 }
 
 fn run_script(
@@ -1006,9 +1018,19 @@ fn f97f_child_success_requires_a_clean_device_end_and_accepted_writes() {
 
 #[test]
 fn f97b_helper_rests_then_bounds_held_idle_closing() {
-    let output = run("idle-closing");
-    assert_eq!(output.status.code(), Some(124));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("entered idle closing\n"));
+    for case in [
+        "idle-closing-one",
+        "idle-closing-two",
+        "idle-closing-fresh",
+        "idle-closing",
+    ] {
+        let output = run(case);
+        assert_eq!(output.status.code(), Some(124), "{case}: {output:?}");
+        assert!(
+            output.stdout.ends_with(b"entered idle closing\n"),
+            "{case}: {output:?}"
+        );
+    }
 }
 
 #[test]

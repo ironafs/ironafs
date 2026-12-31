@@ -29,6 +29,9 @@ use crate::{
 
 mod journal;
 mod safety;
+mod trial;
+pub(in crate::mount) use trial::hold_idle_closing;
+use trial::{TRIALS, with_trial_model};
 
 #[cfg(unix)]
 mod sockets;
@@ -42,6 +45,7 @@ struct Script {
     on_write: Option<(u64, Box<dyn Fn() + Send + Sync>)>,
     on_stopping: Option<Box<dyn Fn() + Send + Sync>>,
     withdrawn: Option<(u64, io::ErrorKind)>,
+    receive_end: Option<(u64, Option<i32>)>,
 }
 
 impl Device for Script {
@@ -58,6 +62,11 @@ impl Device for Script {
             && word64(&bytes, 8) == id
         {
             return Err(error.into());
+        }
+        if let Some((id, error)) = self.receive_end
+            && word64(&bytes, 8) == id
+        {
+            return error.map_or(Ok(0), |errno| Err(io::Error::from_raw_os_error(errno)));
         }
         out[..bytes.len()].copy_from_slice(&bytes);
         Ok(bytes.len())
@@ -764,8 +773,12 @@ struct IdleLink<'a> {
     models: Option<ModelLink>,
     clock: &'a SeededClock,
     waits: VecDeque<(Duration, WaitMount)>,
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    poll: Option<&'a mut dyn FnMut(i64) -> io::Result<WaitMount>>,
     closed: &'a AtomicUsize,
     advance_on_close: Duration,
+    route_calls: Option<&'a Mutex<Vec<u32>>>,
+    final_wait: Option<&'a dyn Fn() -> Result<WaitMount, io::ErrorKind>>,
     late_read: Option<LateRead<'a>>,
     claim_input: Option<ClaimInput>,
 }
@@ -824,8 +837,12 @@ impl<'a> IdleLink<'a> {
             models: Some(ModelLink::new(Models::new().unwrap())),
             clock,
             waits: VecDeque::new(),
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            poll: None,
             closed,
             advance_on_close: Duration::ZERO,
+            route_calls: None,
+            final_wait: None,
             late_read: None,
             claim_input: None,
         }
@@ -874,6 +891,14 @@ impl Datagram for IdleLink<'_> {
     }
 
     fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
+        if let Some(calls) = self.route_calls
+            && let Some((head, body)) = bytes.split_first_chunk::<HEADER_SIZE>()
+            && Header::decode(head).is_ok_and(Header::starts_incoming)
+            && let Some(word) = body.first_chunk().copied()
+            && let procedure @ (527 | 533) = u32::from_be_bytes(word)
+        {
+            lock(calls).push(procedure);
+        }
         if let Some(read) = &mut self.late_read
             && read.active.load(Ordering::Relaxed)
             && is_fetch(bytes)
@@ -898,12 +923,38 @@ impl Datagram for IdleLink<'_> {
             .send(local, peer, bytes)
     }
 
+    fn send_checked(
+        &mut self,
+        local: Local,
+        peer: Peer,
+        bytes: &[u8],
+        endpoints: [Peer; 2],
+        time: &mut dyn FnMut() -> Result<(), ironafs_client::SendCutoff>,
+    ) -> ironafs_client::CheckedSend<Io<()>> {
+        use ironafs_client::{CheckedSend, SendRefusal};
+        assert_eq!(endpoints, ENDPOINTS);
+        assert!(endpoints.contains(&peer));
+        if let Err(reason) = time() {
+            return CheckedSend::Refused(SendRefusal::Cutoff(reason));
+        }
+        CheckedSend::Attempted {
+            result: self.send(local, peer, bytes),
+            cutoff: time().err(),
+        }
+    }
+
     fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, io::ErrorKind> {
         assert!((1..=250).contains(&timeout_ms));
-        let (advance, wake) = self
-            .waits
-            .pop_front()
-            .expect("unexpected additional device wait");
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if let Some(poll) = &mut self.poll {
+            return poll(timeout_ms).map_err(|error| error.kind());
+        }
+        let Some((advance, wake)) = self.waits.pop_front() else {
+            return self
+                .final_wait
+                .take()
+                .expect("unexpected additional device wait")();
+        };
         self.clock.advance(advance).unwrap();
         Ok(wake)
     }
@@ -937,15 +988,19 @@ fn device_hint(device: MountEvents) -> WaitMount {
 
 #[test]
 fn f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported() {
+    for trial in TRIALS {
+        check_idle_binding(trial);
+    }
+}
+
+fn check_idle_binding(trial: trial::Trial) {
     for supported in [false, true] {
         let clock = Arc::new(SeededClock::from_seed(4));
         let closed = AtomicUsize::new(0);
         let mut waits = VecDeque::new();
         if supported {
             waits.push_back((Duration::ZERO, device_hint(DEVICE_HINT)));
-            for _ in 0..121 {
-                waits.push_back((Duration::from_millis(250), WaitMount::TimedOut));
-            }
+            waits.push_back((Duration::ZERO, device_hint(DEVICE_HINT)));
             waits.push_back((
                 Duration::ZERO,
                 WaitMount::Ready {
@@ -954,6 +1009,9 @@ fn f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported() {
                     stop_byte: false,
                 },
             ));
+            for _ in 0..121 {
+                waits.push_back((Duration::from_millis(250), WaitMount::TimedOut));
+            }
             waits.push_back((
                 Duration::ZERO,
                 device_hint(MountEvents {
@@ -975,7 +1033,7 @@ fn f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported() {
             waits,
             ..IdleLink::new(&clock, &closed)
         };
-        let mut device = Script::new([frame(1, 2, 1, b"one\0")]);
+        let mut device = Script::new([frame(3, 3, 1, &[0; 16]), frame(3, 2, 1, &[0; 16])]);
         let clock = clock.clone();
         let start_boot = clock.sample().unwrap().boot;
         device.on_receive = Some((
@@ -992,69 +1050,86 @@ fn f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported() {
                 );
             }),
         ));
-        with_idle_owner(link, Arc::new(Flag::default()), |owner, random| {
-            let runner = start(owner, model_config(UID), None, random).unwrap();
-            let end = run_idle(&device, runner, IdleLink::close).unwrap();
-            let writes = lock(&device.writes);
-            if supported {
-                assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
-                assert!(end.stopped.closing_clean);
-                assert!(end.writes_accepted);
-                assert_attrs(&writes, 2, true, 2, 1, 0o100_644);
-            } else {
-                assert_eq!(end.stopped.cause, StopCause::WaitFailure);
-                assert!(writes.is_empty());
-                assert_eq!(lock(&device.frames).len(), 2);
-            }
-        });
+        with_trial_model(
+            trial,
+            link,
+            Arc::new(Flag::default()),
+            None,
+            |runner, storage| {
+                let end = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
+                let writes = lock(&device.writes);
+                if supported {
+                    assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
+                    assert!(end.stopped.closing_clean);
+                    assert!(end.writes_accepted);
+                    assert_eq!(writes.len(), 3);
+                    assert_eq!(i32::from_le_bytes(writes[1][4..8].try_into().unwrap()), 0);
+                } else {
+                    assert_eq!(end.stopped.cause, StopCause::WaitFailure);
+                    assert!(writes.is_empty());
+                    assert_eq!(lock(&device.frames).len(), 3);
+                }
+            },
+        );
         assert_eq!(closed.load(Ordering::Relaxed), 1);
     }
 }
 
 #[test]
 fn f97f_binding_wait_failure_stops_without_receiving_or_retrying() {
+    for trial in TRIALS {
+        check_wait_failure(trial);
+    }
+}
+
+fn check_wait_failure(trial: trial::Trial) {
     let invalid = MountEvents {
         invalid: true,
         ..MountEvents::default()
     };
-    for (device, udp) in [
-        (invalid, MountEvents::default()),
-        (DEVICE_HINT, invalid),
-        (
+    for result in [
+        Ok((invalid, MountEvents::default())),
+        Ok((DEVICE_HINT, invalid)),
+        Ok((
             DEVICE_HINT,
             MountEvents {
                 hangup: true,
                 ..MountEvents::default()
             },
-        ),
+        )),
+        Err(io::ErrorKind::BrokenPipe),
     ] {
-        for stop_byte in [false, true] {
+        for stopped in [false, true] {
             let clock = SeededClock::from_seed(4);
             let closed = AtomicUsize::new(0);
+            let stop = Arc::new(Flag::default());
+            let wake = || {
+                if stopped {
+                    stop.fire();
+                }
+                result.map(|(device, udp)| WaitMount::Ready {
+                    device,
+                    udp,
+                    stop_byte: stopped,
+                })
+            };
             let link = IdleLink {
-                waits: VecDeque::from([(
-                    Duration::ZERO,
-                    WaitMount::Ready {
-                        device,
-                        udp,
-                        stop_byte,
-                    },
-                )]),
+                waits: VecDeque::from([(Duration::ZERO, device_hint(DEVICE_HINT)); 2]),
+                final_wait: Some(&wake),
                 ..IdleLink::new(&clock, &closed)
             };
-            let device = Script::new([]);
-            with_idle_owner(link, Arc::new(Flag::default()), |owner, random| {
-                let runner = start(owner, model_config(UID), None, random).unwrap();
-                let ended = run_idle(&device, runner, IdleLink::close).unwrap();
+            let device = Script::new([frame(3, 2, 1, &[0; 16]), frame(3, 3, 1, &[0; 16])]);
+            with_trial_model(trial, link, stop.clone(), None, |runner, storage| {
+                let ended = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
                 assert_eq!(
                     ended.stopped.cause,
-                    if stop_byte {
+                    if stopped {
                         StopCause::Signal
                     } else {
                         StopCause::WaitFailure
                     }
                 );
-                assert!(lock(&device.writes).is_empty());
+                assert_eq!(lock(&device.writes).len(), 2);
                 assert_eq!(lock(&device.frames).len(), 1);
                 assert!(crate::mount::idle_exit(ended).is_err());
             });
@@ -2244,4 +2319,26 @@ fn network_exhaustion_maps_to_the_same_terminal_cause_in_both_directions() {
         OwnerStop::NetworkExhausted
     );
     assert!(StopCause::NetworkExhausted.terminal());
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub(in crate::mount) fn serve_kernel_trial(
+    device: &dyn Device,
+    poll: &mut dyn FnMut(i64) -> io::Result<WaitMount>,
+) -> DirectEnded {
+    let clock = SeededClock::from_seed(4);
+    let closed = AtomicUsize::new(0);
+    let link = IdleLink {
+        poll: Some(poll),
+        ..IdleLink::new(&clock, &closed)
+    };
+    let ended = with_trial_model(
+        trial::Trial::One,
+        link,
+        Arc::new(Flag::default()),
+        None,
+        |runner, storage| run_idle_prepared(device, runner, IdleLink::close, storage).unwrap(),
+    );
+    assert_eq!(closed.load(Ordering::Relaxed), 1);
+    ended
 }

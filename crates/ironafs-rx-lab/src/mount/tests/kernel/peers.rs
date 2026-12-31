@@ -139,6 +139,7 @@ struct Packet {
     identity_payload: Box<[u8]>,
     port: u16,
     second_entry: bool,
+    procedure: Option<u32>,
 }
 
 impl Packet {
@@ -232,6 +233,47 @@ impl Peers {
     pub(super) fn packet_count(&self) -> usize {
         self.fence();
         lock(&self.trace).packets.len()
+    }
+
+    pub(super) fn wait_for_root_start(&self) -> usize {
+        let mut end = None;
+        assert!(
+            poll_awake(WITNESS_WAIT, || {
+                end = lock(&self.trace)
+                    .packets
+                    .iter()
+                    .position(|packet| packet.procedure == Some(132));
+                end.is_some()
+            }),
+            "the child did not request the startup root"
+        );
+        end.unwrap() + 1
+    }
+
+    pub(super) fn calls_since(
+        &self,
+        start: usize,
+    ) -> (std::collections::BTreeMap<u32, usize>, usize) {
+        self.fence();
+        let trace = lock(&self.trace);
+        // Deduplicate by peer and connection/call, including a copy of a
+        // request that first arrived before this listing's boundary.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut calls = std::collections::BTreeMap::new();
+        for (index, packet) in trace.packets.iter().enumerate() {
+            if let Some(procedure) = packet.procedure
+                && seen.insert((
+                    packet.port,
+                    packet.header.epoch,
+                    packet.header.connection,
+                    packet.header.call,
+                ))
+                && index >= start
+            {
+                *calls.entry(procedure).or_default() += 1;
+            }
+        }
+        (calls, trace.packets.len())
     }
 
     /// Answers the newest held call and lets later file calls proceed.
@@ -614,6 +656,12 @@ impl Drop for Peers {
     }
 }
 
+fn request_procedure(header: Header, body: Option<&[u8]>) -> Option<u32> {
+    body.filter(|_| header.starts_incoming())
+        .and_then(|body| body.first_chunk().copied())
+        .map(u32::from_be_bytes)
+}
+
 fn record(
     socket: &UdpSocket,
     endpoint: ironafs_rx::Peer,
@@ -658,11 +706,9 @@ fn record(
         assert_eq!(source, SocketAddr::from(CLIENT));
         let header = Header::decode(bytes[..HEADER_SIZE].try_into().unwrap()).unwrap();
         let body = bytes.get(HEADER_SIZE..len);
-        let second_entry = header.starts_incoming()
-            && body.is_some_and(|body| {
-                body.starts_with(&527_u32.to_be_bytes())
-                    && body.get(8..17) == Some(SECOND_VOLUME.as_bytes())
-            });
+        let procedure = request_procedure(header, body);
+        let second_entry = procedure == Some(527)
+            && body.and_then(|body| body.get(8..17)) == Some(SECOND_VOLUME.as_bytes());
         let identity_payload = if !header.from_initiator() && len == HEADER_SIZE + IDENTITY_BYTES {
             Box::from(&bytes[HEADER_SIZE..len])
         } else {
@@ -691,6 +737,7 @@ fn record(
             identity_payload,
             port,
             second_entry,
+            procedure,
         });
         let refuse_start = observed.refuse_start == Some(port) && header.starts_incoming();
         if refuse_start && endpoint == file {

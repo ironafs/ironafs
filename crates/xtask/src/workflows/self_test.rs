@@ -543,6 +543,16 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
             Classification::Refused,
         )?;
     }
+    for ((file, definition), sibling) in [(pr, main), (main, pr)] {
+        let prior = without_route_cases(definition)?;
+        check(
+            output,
+            "kept-route cases and executable are required in candidate CI",
+            &inspect(&[(file, &prior), sibling])?,
+            Some("unreviewed workflow definition"),
+            Classification::Refused,
+        )?;
+    }
     for (name, route, expected) in ROUTES {
         check(
             output,
@@ -651,6 +661,28 @@ pub(super) const MOUNT_POLL_MIRI_TESTS: &str = "\n              linux_poll_mount
 
 pub(super) const MOUNT_POLL_DEVICE_TEST: &str = "\n          run_mount_test poll_mount_wakes_for_real_device_requests \\\n            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \\\n            --no-new-privs --inh-caps=-all --ambient-caps=-all --";
 
+pub(super) const ROUTE_CASES: &str = r"
+            lab::cold_and_repeat_listing_count_calls_through_both_programs
+            lab_shutdown::kept_routes_outside_unmount_succeeds_and_signal_fails
+            withdrawal::kept_routes_serve_the_request_after_a_withdrawn_device_read";
+pub(super) const ROUTE_BUILD: &str = r#"          routes_program=$(cargo build --offline -j 3 -p ironafs-rx-lab --bin ironafs-rx-mount-routes --target "$TARGET" --locked --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "ironafs-rx-mount-routes" and item.get("executable"):
+                  print(item["executable"])')
+          test -x "$routes_program"
+"#;
+pub(super) const ROUTE_INSTALL: &str = r#"            install -m 0755 "$routes_program" "$fixture/ironafs-rx-mount-routes"
+"#;
+
+/// Recovers the previously pinned workflows before the kept-route cases.
+pub(super) fn without_route_cases(source: &str) -> Result<String, Error> {
+    let source = replace("kept-route cases", source, ROUTE_CASES, "")?;
+    let source = replace("kept-route build", &source, ROUTE_BUILD, "")?;
+    replace("kept-route fixture executable", &source, ROUTE_INSTALL, "")
+}
+
 pub(super) const START_FAILURE_CASES: &str = "
             lab_shutdown::mount_lab_descriptor_limits_refuse_start_before_service
             lab_shutdown::mount_lab_root_refusal_after_location_fails_and_detaches";
@@ -659,7 +691,7 @@ pub(super) const START_FAILURE_CASES: &str = "
 pub(super) fn without_start_failure_cases(source: &str) -> Result<String, Error> {
     replace(
         "lab mount startup failure cases",
-        source,
+        &without_route_cases(source)?,
         START_FAILURE_CASES,
         "",
     )

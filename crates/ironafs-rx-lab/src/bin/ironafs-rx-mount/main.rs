@@ -6,13 +6,9 @@
 use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
-mod linux;
-
-#[cfg(target_os = "linux")]
 fn main() -> ExitCode {
-    use std::io;
-
-    ironafs_rx_lab::mount::finish_mount_result(linux::run(), &mut io::stderr().lock())
+    const KEEP_ROUTES: bool = false;
+    ironafs_rx_lab::mount::linux::run_mount_program::<KEEP_ROUTES>()
 }
 
 #[cfg(not(target_os = "linux"))]

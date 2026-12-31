@@ -34,6 +34,10 @@ use super::ServeError;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::hold_idle_closing;
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+pub(super) use tests::serve_kernel_trial;
 
 /// Builds an anonymous owner confined to the two in-process model endpoints.
 pub(super) fn with_model_owner<T>(
@@ -121,20 +125,38 @@ pub(super) fn start<'a, 'owner, D: Datagram>(
     second: Option<&'a [u8]>,
     random: &'a dyn Rng,
 ) -> Result<Runner<'a, 'owner, D>, VfsError> {
-    start_with_cancel(owner, config, second, random, Arc::new(Never))
+    start_with_cancel(
+        owner,
+        config,
+        MountRoutes::Fresh(second),
+        random,
+        Arc::new(Never),
+    )
 }
 
-fn start_with_cancel<'a, 'owner, D: Datagram>(
+#[derive(Clone, Copy)]
+pub(super) enum MountRoutes<'a, 'owner> {
+    Fresh(Option<&'a [u8]>),
+    Kept(&'owner [&'owner str]),
+}
+
+pub(super) fn start_with_cancel<'a, 'owner, D: Datagram>(
     owner: &'a mut Owner<'owner, D>,
     config: MountConfig<'a>,
-    second: Option<&'a [u8]>,
+    routes: MountRoutes<'a, 'owner>,
     random: &'a dyn Rng,
     cancel: ironafs_time::WatchRef,
 ) -> Result<Runner<'a, 'owner, D>, VfsError> {
     let mint = Mint::new();
-    match second {
-        Some(second) => MountRunner::start_two_volumes(owner, config, second, mint, random, cancel),
-        None => MountRunner::start(owner, config, mint, random, cancel),
+    match routes {
+        MountRoutes::Fresh(Some(second)) => {
+            MountRunner::start_two_volumes(owner, config, second, mint, random, cancel)
+        }
+        MountRoutes::Fresh(None) => MountRunner::start(owner, config, mint, random, cancel),
+        // This process has one owner and one canonical configured cell.
+        MountRoutes::Kept(names) => {
+            MountRunner::start_routes(owner, config, names, (1, 1), mint, random, cancel)
+        }
     }
     .map(|mount| Runner {
         mount,
@@ -214,6 +236,7 @@ enum Submission {
     TimeoutClaim,
     Stopped(StopCause),
     RunnerDropped,
+    Forgot(NodeId, u64),
 }
 
 /// Its field follows the runner so the observation comes after table drop.
@@ -374,6 +397,10 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
 
     fn forget(&mut self, node: NodeId, count: u64) {
         self.mount.forget(node, count);
+        #[cfg(test)]
+        if let Some(observe) = self.observe.0 {
+            observe(Submission::Forgot(node, count));
+        }
     }
 
     fn release(

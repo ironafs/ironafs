@@ -24,8 +24,20 @@ const CELL: &str = "test.invalid";
 const SHORT_PARENT: &str = "mount::tests::kernel::lab::short_parent";
 const PARENT_LOSS: &str = "mount::tests::kernel::lab::socket_parent_loss_inside_namespace";
 
+pub(super) const ROUTES_PROGRAM: &str = "ironafs-rx-mount-routes";
+
 fn lab_command(fixture: &Fixture, peers: &Peers, ids: ChildIds, second: Option<&str>) -> Command {
-    let mut command = Command::new(fixture.mount.parent().unwrap().join(PROGRAM));
+    lab_program(fixture, peers, ids, second, PROGRAM)
+}
+
+pub(super) fn lab_program(
+    fixture: &Fixture,
+    peers: &Peers,
+    ids: ChildIds,
+    second: Option<&str>,
+    program: &str,
+) -> Command {
+    let mut command = Command::new(fixture.root().join(program));
     command
         .arg("mount-lab")
         .arg(&fixture.mount)
@@ -210,7 +222,7 @@ fn short_parent() {
         "lab-missing-target" | "lab-file-target" | "lab-missing-child" | "lab-spawn-error"
     )
     .then(|| LabMount::parse(&words).unwrap());
-    let result = run_timed_parent(
+    let result = run_timed_parent::<false>(
         &target,
         &fixture.outside,
         IDS,
@@ -474,4 +486,63 @@ fn sending_mark_ends_a_pending_crossing_and_detaches() {
     assert!(!is_mounted(&fixture.mount).unwrap());
     assert_client_failed(&request_output(request));
     peers.assert_quiet(Some(mark));
+}
+
+#[test]
+#[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
+fn cold_and_repeat_listing_count_calls_through_both_programs() {
+    let fixture = Fixture::new();
+    let mut ordinary = None;
+    for program in [PROGRAM, ROUTES_PROGRAM] {
+        let peers = Peers::start();
+        let mut parent = Some(fixture.spawn(
+            &mut lab_program(&fixture, &peers, IDS, None, program),
+            true,
+            true,
+        ));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fixture.wait_until_mounted();
+            // Startup calls are outside the listing measurements.
+            let startup = peers.wait_for_root_start();
+            let cold_names = names(&fixture, &fixture.mount);
+            let (cold, after_cold) = peers.calls_since(startup);
+            let repeat_names = names(&fixture, &fixture.mount);
+            let (repeat, _) = peers.calls_since(after_cold);
+            assert_eq!(cold_names, repeat_names);
+            assert_eq!(cold_names.len(), 10);
+            eprintln!("{program} cold {cold:?}, repeat {repeat:?}");
+            for calls in [&cold, &repeat] {
+                assert!(calls.get(&132).copied().unwrap_or_default() > 0);
+                assert!(calls.get(&65_537).copied().unwrap_or_default() > 0);
+            }
+            if program == PROGRAM {
+                for calls in [&cold, &repeat] {
+                    assert!(calls[&527] > 1);
+                    assert_eq!(calls[&527], calls[&533]);
+                }
+                ordinary = Some(cold_names);
+            } else {
+                assert_eq!(ordinary.as_ref(), Some(&cold_names));
+                assert_eq!(cold.get(&527), Some(&1));
+                assert_eq!(cold.get(&533), Some(&1));
+                assert!(!repeat.contains_key(&527) && !repeat.contains_key(&533));
+            }
+            fixture.unmount(&[]);
+            let output = retained_output(&mut parent, WITNESS_WAIT);
+            assert!(output.status.success(), "{output:?}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            let lines = stderr.lines().collect::<Vec<_>>();
+            if program == ROUTES_PROGRAM {
+                assert_eq!(lines.first(), Some(&"mount mode: kept volume routes"));
+                assert!(lines.contains(&"mount mode: kept volume routes (serving child)"));
+            } else {
+                assert!(!stderr.contains("mount mode:"));
+            }
+            assert!(!is_mounted(&fixture.mount).unwrap());
+        }));
+        fixture.cleanup([parent]);
+        if let Err(failure) = result {
+            std::panic::resume_unwind(failure);
+        }
+    }
 }

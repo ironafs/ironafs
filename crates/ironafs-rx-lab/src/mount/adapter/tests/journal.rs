@@ -109,6 +109,7 @@ impl Journal {
             Submission::Claim => self.trace.push(Observation::Claimed),
             Submission::ErrorClaim => self.trace.push(Observation::ErrorClaimed),
             Submission::TimeoutClaim => self.trace.push(Observation::TimeoutClaimed),
+            Submission::Forgot(..) => {}
             Submission::RunnerDropped => {
                 assert!(self.stopped.is_some());
                 let counts = (self.trace.len(), self.handles, self.nodes);

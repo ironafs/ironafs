@@ -12,8 +12,8 @@ use super::{
         witnessed_pid,
     },
     lab::{
-        assert_failed_socket_run, launch_socket, observe_socket_parent_loss,
-        prove_socket_parent_loss, start_socket,
+        ROUTES_PROGRAM, assert_failed_socket_run, lab_program, launch_socket,
+        observe_socket_parent_loss, prove_socket_parent_loss, start_socket,
     },
     peers::Peers,
     *,
@@ -596,4 +596,54 @@ fn mount_lab_parent_death_ends_child_after_idle_answer_and_releases_namespace() 
         PARENT_LOSS,
         "lab-parent-loss-after-answer",
     );
+}
+
+#[test]
+#[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
+fn kept_routes_outside_unmount_succeeds_and_signal_fails() {
+    let fixture = Fixture::new();
+    for signal in [false, true] {
+        let peers = Peers::start();
+        let mut parent = Some(fixture.spawn(
+            &mut lab_program(&fixture, &peers, IDS, None, ROUTES_PROGRAM),
+            true,
+            true,
+        ));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fixture.wait_until_mounted();
+            let parent_pid = parent.as_ref().unwrap().child.id();
+            let mut pid = None;
+            assert!(
+                poll_awake(WITNESS_WAIT, || {
+                    pid = fs::read_to_string(format!(
+                        "/proc/{parent_pid}/task/{parent_pid}/children"
+                    ))
+                    .ok()
+                    .and_then(|children| children.trim().parse::<u32>().ok());
+                    pid.is_some()
+                }),
+                "serving child was not started"
+            );
+            let pid = pid.unwrap();
+            let output = request_output(fixture.stat());
+            assert!(output.status.success(), "{output:?}");
+            if signal {
+                let sent = send_signal(&fixture, pid, "-TERM", false);
+                assert!(sent.status.success(), "{sent:?}");
+            } else {
+                fixture.unmount(&[]);
+            }
+            let output = retained_output(&mut parent, EXIT_WAIT);
+            assert_eq!(output.status.code(), Some(i32::from(signal)), "{output:?}");
+            assert!(!is_mounted(&fixture.mount).unwrap());
+            assert!(
+                read_proc_status(pid).is_none(),
+                "serving child remained present"
+            );
+        }));
+        fixture.cleanup([parent]);
+        if let Err(failure) = result {
+            std::panic::resume_unwind(failure);
+        }
+    }
 }

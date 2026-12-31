@@ -15,6 +15,7 @@ use std::{
     },
     path::Path,
     process::{Child, Stdio},
+    sync::Arc,
     thread,
     time::Duration,
 };
@@ -37,7 +38,7 @@ use crate::mount::{
     },
     serve_idle, stop,
 };
-use crate::{CALLBACK_PORT, Link, MountLink, SystemRandom, model::ModelLink};
+use crate::{CALLBACK_PORT, Link, MountLink, SystemRandom, listing::Never, model::ModelLink};
 
 use super::{
     ChildIds, Command, detach_command, open_fuse_blocking, open_fuse_nonblocking, run_models,
@@ -126,7 +127,7 @@ impl ProcessLimit {
 /// # Errors
 ///
 /// Returns a bind or owner construction error before serving.
-pub fn serve_lab(
+pub fn serve_lab<const KEEP_ROUTES: bool>(
     device: File,
     ids: ChildIds,
     lab: &LabMount<'_>,
@@ -161,7 +162,7 @@ pub fn serve_lab(
         location.ip().is_loopback(),
     );
     let account = Account::new(PROCESS_BYTES);
-    if matches!(limit.mode, RunMode::Models) {
+    if !KEEP_ROUTES && matches!(limit.mode, RunMode::Models) {
         return adapter::with_owner(link, lab.cell(), &limit.clock, &SystemRandom, |owner| {
             run_mount(
                 TimedDevice { device, limit },
@@ -174,6 +175,19 @@ pub fn serve_lab(
         });
     }
 
+    let mut names = [""; 2];
+    let routes = if KEEP_ROUTES {
+        let name = |bytes| std::str::from_utf8(bytes).map_err(io::Error::other);
+        names[0] = name(lab.volume())?;
+        if let Some(second) = lab.second_volume() {
+            names[1] = name(second)?;
+            adapter::MountRoutes::Kept(&names)
+        } else {
+            adapter::MountRoutes::Kept(&names[..1])
+        }
+    } else {
+        adapter::MountRoutes::Fresh(lab.second_volume())
+    };
     let watchdog = WatchdogStorage::new(&account).map_err(io::Error::other)?;
     // All stop-watch holders stay in the serving process until teardown.
     let _stop_charge = stop::reserve_watch(&account).map_err(io::Error::other)?;
@@ -194,10 +208,16 @@ pub fn serve_lab(
                     .map_err(ServeError::IdleSetup)?;
                 let (mut owner, storage) =
                     adapter::prepare(owner, account).map_err(ServeError::Setup)?;
-                let served = adapter::start(&mut owner, config, lab.second_volume(), &SystemRandom)
-                    .map(|runner| {
-                        adapter::run_idle_prepared(device, runner, MountLink::close, storage)
-                    });
+                let served = adapter::start_with_cancel(
+                    &mut owner,
+                    config,
+                    routes,
+                    &SystemRandom,
+                    Arc::new(Never),
+                )
+                .map(|runner| {
+                    adapter::run_idle_prepared(device, runner, MountLink::close, storage)
+                });
                 let result = match served {
                     Ok(ended) => ended.map_err(ServeError::from),
                     Err(error) => {
@@ -240,7 +260,7 @@ pub fn serve_timed_models(
 /// # Errors
 ///
 /// Returns a failed clock sample, isolation, mount or child launch error.
-pub fn run_timed_parent(
+pub fn run_timed_parent<const KEEP_ROUTES: bool>(
     target: &Path,
     outside: &OsStr,
     ids: ChildIds,
@@ -259,6 +279,9 @@ pub fn run_timed_parent(
         .args(times.arguments())
         .stdout(Stdio::from(reader));
     let notice = || {
+        if KEEP_ROUTES {
+            writeln!(io::stderr().lock(), "mount mode: kept volume routes")?;
+        }
         if let Some(lab) = lab {
             let [location, file] = lab.endpoints();
             writeln!(

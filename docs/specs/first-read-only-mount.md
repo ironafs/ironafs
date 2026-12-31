@@ -1756,10 +1756,10 @@ real-server permission.
    review can. By C15, point 5 (Firm), a kernel whose mappings are not settled
    "does not qualify".
 3. **Where the code lives** `[OWN]`. The runner is in `ironafs-client`; the
-   mount program is in the unpublished `ironafs-rx-lab`, on which no shipped
-   crate may depend; `serve_direct` is compiled outside tests for that program
-   alone. `ironafsd` uses none of it. Before it mounts, the mount program says
-   that what it shows is not authenticated. In the lab trial of ADR 0019,
+   lab mount programs are in the unpublished `ironafs-rx-lab`, on which no
+   shipped crate may depend; `serve_direct` is compiled outside tests for those
+   programs. `ironafsd` uses none of it. Before mounting, each lab mount program
+   says that what it shows is not authenticated. In the lab trial of ADR 0019,
    it also identifies the retained anonymous mode. The separate route trial
    identifies its mode and follows the gates in ADR 0021. The combined build
    also follows ADR 0022 and is limited to one volume without crossing replay.
@@ -2228,6 +2228,9 @@ F41 what is refused.
 ### 10.5 Acceptance cases
 
 #### Kept volume routes
+
+Each separate build is a program of its own with its mode fixed at compile
+time, and no program carries two modes.
 
 Run each plant separately on the direct owner with models and older checks
 in place. Assert in pure state where owner checks could mask a plant. Run

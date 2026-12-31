@@ -3487,3 +3487,150 @@ anchor: if reply.is_err() {
 change: if reply.is_err() && self.file_connection.is_none_or(|(file, _)| file != connection) {
 package: ironafs-client
 test: mount::crossings::routes::retirement::file_failure_keeps_pair_only_on_matched_abort
+
+# Kept-route lab program and adapter/owner boundary (ADR 0021).
+guard: F94 unsupported transport cannot reach device receive
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: return self.wait_failed(IdleWaitFailure::Unsupported);
+change: return IdleStep::ReadDevice;
+package: ironafs-rx-lab
+test: mount::adapter::tests::f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported
+
+guard: F94 a quiet timeout cannot reach device receive
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: Ok(WaitMount::TimedOut) => return IdleStep::TurnAgain,
+change: Ok(WaitMount::TimedOut) => return IdleStep::ReadDevice,
+package: ironafs-rx-lab
+test: mount::adapter::tests::f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported
+
+guard: F94 a UDP-only wake cannot reach device receive
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: if device.readable || device.error || device.hangup {
+change: if device.readable || device.error || device.hangup || udp.readable {
+package: ironafs-rx-lab
+test: mount::adapter::tests::f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported
+
+guard: F94 the idle wait rests the helper
+file: crates/ironafs-rx-lab/src/mount/helper.rs
+anchor: self.device.waiting();
+change: self.device.waiting(); if self.serving == Serving::Idle { return; }
+package: ironafs-rx-lab
+test: mount::tests::f97b_helper_rests_then_bounds_held_idle_closing
+
+guard: F97a owner stop closes the socket before the owed read reply
+file: crates/ironafs-client/src/owner.rs
+anchor: close_transport(&mut self.io);
+change: drop(close_transport);
+package: ironafs-rx-lab
+test: mount::adapter::tests::sockets::f97a_read_stop_purges_a_callback_and_completion_ack
+
+guard: F97b stopping from idle arms the helper before Closing
+file: crates/ironafs-rx-lab/src/mount/helper.rs
+anchor: self.device.stopping();
+change: self.device.stopping(); if self.serving == Serving::Idle { return; }
+package: ironafs-rx-lab
+test: mount::tests::f97b_helper_rests_then_bounds_held_idle_closing
+
+guard: F97c stop after a claim lets one device write complete
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: let entries = reply.directory_entries();
+change: if self.idle_service && let Some(cause) = core.stopped() { return Err(FrameEnd::Stop(cause, None)); } let entries = reply.directory_entries();
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_finishes_a_claimed_device_write_before_honouring_stop
+
+guard: F97c an already received release finishes during ordinary stop
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: }) => Some(self.release(core, fh, kind, node, reply)),
+change: }) => { let _ = (fh, kind, node, reply); None },
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_finishes_received_release_and_forget_during_stop
+
+guard: F97c an already received forget finishes during ordinary stop
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: Some(Owed::Binding(operation)) => {
+change: Some(Owed::Binding(operation)) => { if cause == StopCause::Signal { return DirectEnded { offered: self.offered, negotiated: self.negotiated, stopped, writes_accepted }; }
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_finishes_received_release_and_forget_during_stop
+
+guard: F97e a short final write fails without retry
+file: crates/ironafs-fuse/src/driver.rs
+anchor: written,
+change: written: { let _ = device.send(bytes); written },
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_does_not_retry_a_short_final_device_reply
+
+guard: F97f device hangup still gets one receive
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: if device.readable || device.error || device.hangup {
+change: if device.readable || device.error {
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_device_hints_require_one_receive_and_signal_wins
+
+guard: F97f ENODEV is a clean device end
+file: crates/ironafs-fuse/src/driver.rs
+anchor: Err(error) if is_enodev(&error) => Ok(Received::End(EndReason::DeviceGone)),
+change: Err(error) if is_enodev(&error) => Err(DriverError::Receive(error)),
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_device_hints_require_one_receive_and_signal_wins
+
+guard: F97f a latched stop wins over a receive error or device end
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: let cause = StopCause::first(core.stopped(), cause);
+change: let cause = StopCause::first(None, cause);
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_device_hints_require_one_receive_and_signal_wins
+
+guard: F97f an invalid device is a wait failure before receive
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: if device.invalid {
+change: if device.invalid { return IdleStep::ReadDevice; } if device.invalid {
+package: ironafs-rx-lab
+test: mount::adapter::tests::f97f_binding_wait_failure_stops_without_receiving_or_retrying
+
+guard: F97f a descriptor or stop channel I/O failure ends the first wait
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: return self.wait_failed(IdleWaitFailure::Io(kind));
+change: return IdleStep::TurnAgain;
+package: ironafs-rx-lab
+test: mount::adapter::tests::f97f_binding_wait_failure_stops_without_receiving_or_retrying
+
+guard: F97h DESTROY cannot write before Closing
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: let stopped = core.stop(cause);
+change: let mut owed = owed; if cause == StopCause::Destroy && let Some(Owed::Reply(reply)) = owed.take() { writes_accepted &= self.submit(device, reply).is_ok(); } let stopped = core.stop(cause);
+package: ironafs-rx-lab
+test: mount::adapter::tests::sockets::f97h_destroy_closes_the_socket_before_the_device_reply
+
+guard: VR1 the adapter actually installs the kept-route store
+file: crates/ironafs-client/src/mount.rs
+anchor: runner.owner.install_routes()?;
+change: if names.is_empty() { runner.owner.install_routes()?; }
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_routes_cold_and_repeat_requests_by_name
+
+guard: F97g a Closing veto precludes a successful device end
+file: crates/ironafs-rx-lab/src/mount.rs
+anchor: ) && ended.stopped.closing_clean
+change: ) && (ended.stopped.closing_clean || ended.stopped.cause == StopCause::DeviceEnd)
+package: ironafs-rx-lab
+test: mount::tests::f97f_child_success_requires_a_clean_device_end_and_accepted_writes
+
+# Hosted-only plants. Build and run each ignored case in the hosted mount
+# fixture after applying just its replacement.
+# F93 | crates/ironafs-fuse/src/driver/direct.rs
+# Replace 'probe = IdleProbe::Empty;' with
+# 'break (StopCause::DeviceEnd, None, false, true);'.
+# Test withdrawal::kept_routes_serve_the_request_after_a_withdrawn_device_read.
+# F97g | crates/ironafs-rx-lab/src/mount/linux/timed.rs
+# Replace 'else if status.success() {' with
+# 'else if status.success() || status.signal() == Some(15) {'.
+# Test lab_shutdown::kept_routes_outside_unmount_succeeds_and_signal_fails.
+# VR1.a6/a7 and VR1.f6 | crates/ironafs-rx-lab/src/bin/*/main.rs
+# Flip KEEP_ROUTES independently in the ordinary main and the trial main.
+# Test lab::cold_and_repeat_listing_count_calls_through_both_programs.
+# VR1 mode evidence | crates/ironafs-rx-lab/src/mount/linux/entry.rs
+# Remove the serving child's 'mount mode' diagnostic.
+# Test lab::cold_and_repeat_listing_count_calls_through_both_programs.
+# VR1 command surface (Linux userspace) | crates/ironafs-rx-lab/src/mount/linux/entry.rs
+# Delete '!KEEP_ROUTES && ' from each model-command guard, one at a time.
+# Test mount_programs::routes_executable_refuses_model_commands.
