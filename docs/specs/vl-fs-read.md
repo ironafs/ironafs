@@ -1229,9 +1229,9 @@ rules below state when an unresolved value stops an operation.
    An abort evicts nothing by itself (ADR 0006 D1.5). Outside the route
    trial a refresh it prompts starts a new query. The trial makes no refresh.
 
-   Bind each use to the entry's selected site, partition, release
-   state, actual peer and provenance. Compare the route under
-   [volume-incarnation.md](volume-incarnation.md), 5.4, point 3.
+   Bind each use to the entry's selected site, release state, actual peer
+   and provenance, and to the partition outside the route trial. Compare
+   the route under [volume-incarnation.md](volume-incarnation.md), 5.4, point 3.
    The first-read mount keeps its own run-wide ticket and location
    values (first-read-only-mount.md, 5.2 and 5.6). Bound entries, bytes
    and lookups per context and in all before enabling reuse. Use the
@@ -1240,9 +1240,8 @@ rules below state when an unresolved value stops an operation.
 
    The route trial keeps a qualified pair under
    [first mount §5.6](first-read-only-mount.md#56-where-the-volume-is).
-   Compare its fresh entries there before site refusal. The 533 reply
-   must still name the requested UUID and supply the configured peer.
-   Q10 still governs abort meanings.
+   The 533 reply must still name the requested UUID and supply the
+   configured peer. Q10 still governs abort meanings.
 
 ### 5.7 Operation grants
 

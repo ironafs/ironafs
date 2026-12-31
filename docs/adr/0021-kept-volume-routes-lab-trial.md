@@ -27,11 +27,13 @@ Routing needs no file server promise. File replies still need their checks.
    all later calls and proofs end by the earliest borrowed route end. The
    [mount's route rules](../specs/first-read-only-mount.md#56-where-the-volume-is)
    give the checks at selection, hand-off, use and claim.
-3. **Firm.** Compare fresh entries under first mount §5.6 points 4–5 before
-   site refusal. A difference ends the handle and bars admission. File
-   failures give no location evidence or refresh. A matched abort keeps
-   its link and pair. A lost call or malformed reply retires the file link
-   under §5.10 point 2 and ends both pairs. The next request asks again.
+3. **Firm.** An identity refusal under first mount §5.6 point 2 or 5 bars
+   admission. Stop before 533, and before site refusal when the entry
+   alone decides. A handle whose open values differ gets `Stale` and ends
+   with its cookies. A valid borrowed pair stays. File failures give no
+   location evidence or refresh. A matched abort keeps its link and pair.
+   A lost call or malformed reply retires the file link under §5.10 point 2
+   and ends both pairs.
 4. **Working.** Charge exactly 240 bytes per kept pair, at most two, to
    the process byte account. Reserve fresh work first. Serve fresh and
    keep nothing from an admission that lacks room. Under ADR 0004 C3 point 2
@@ -69,6 +71,8 @@ These exceptions take effect on approval, for this trial alone.
 1. Apply C6 point 3 to the sections used and their dependencies. Show the
    first mount §10.5 VR cases. Every plant must fail its named assertion
    with the older checks still in place.
+   Only the [detached allocation probe](../reviews/2026-12-30-66-mount-fixed-storage.md#known-limits)
+   outside the tree catches “allocate in cleanup”.
 2. Show ADR 0015 rows 1, 1a and 2 on the exact running revision, including
    the route, any dependent work, final drain, settlement and stop. Name
    the revision's loss source and network observer. Use the direct-owner

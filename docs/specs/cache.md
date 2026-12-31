@@ -17,7 +17,7 @@ the reader's context and the volume's incarnation.
 | ADR 0004 C18.1, C19.1, C22.5–7, C24 | Firm | Private proof stays with its reader and generation. “Resuming an enumeration needs a current rights grant on the live directory”. A cookie names its own snapshot. Weak evidence only lowers trust. |
 | ADR 0004 C25.2–5, C26.1–3, C27.4, C32.2 | Working | Reuse only matching, current evidence. Bound age and storage. |
 | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1 and 5 | Working, Firm | “Ordinary use needs its own approval.” “Use separate builds for the two trials.” |
-| ADR 0021, points 2 and 3 | Firm | “A hit never renews it. An earlier-sent answer never displaces a later-sent one.” “A difference ends the handle and bars admission.” |
+| ADR 0021, points 2 and 3 | Firm | “A hit never renews it. An earlier-sent answer never displaces a later-sent one.” “An identity refusal under first mount §5.6 point 2 or 5 bars admission.” |
 | ADR 0021, point 4 | Working | “Charge exactly 240 bytes per kept pair, at most two, to the process byte account.” |
 | ADR 0016 points 1 and 3, ADR 0019 | Firm and Working as marked | The open's incarnation check and fresh-page rules stand subject to the trial's listed exceptions. |
 
@@ -128,9 +128,12 @@ age, admission order, expiry and comparison are pure state in
    | 527 and 533 call ids, location and file link connection ids, location and file link permit ids, endpoint generation, network generation, route serial and boot end, eight bytes each | 80 |
    | Selected server UUID | 16 |
    | Peer address of either family (16 bytes), family tag (1 byte) and port (2 bytes) | 19 |
-   | Read/write id, read-only id and selected partition, four bytes each, and site row index, one byte | 13 |
+   | Read/write id and read-only id, four bytes each, and site row index, one byte | 9 |
+   | Padding to 8-byte alignment | 4 |
    | Total | 240 |
 
+   The 236 bytes of fields omit the partition because
+   [VL/FS §5.1.3](vl-fs-read.md#513-common-values) leaves its place open.
    Admission fixes the read/write type and unflagged release state. Check
    layout and usable capacity on target. Reserve fresh and safety room
    first. With both replies checked and the file link live, charge the
@@ -145,7 +148,8 @@ age, admission order, expiry and comparison are pure state in
    stamp nor end. Assign the route serial in 527 first-send order. On admission
    compare 527 boot stamps, using the serial to order equal stamps. A fresh
    accepted pair replaces an unborrowed pair for its name only from a later
-   send. A difference under first mount §5.6 point 5 bars admission.
+   send. An identity refusal under first mount §5.6 point 2 or 5 bars
+   admission.
 4. `[OWN]` Request proof borrows a named slot by its unique route serial,
    with no copy of the saved pair. A fresh candidate lives in the charged
    request workspace. Keep at most one qualification in flight. Never

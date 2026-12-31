@@ -542,7 +542,8 @@ in this order `[OWN]`:
    `epoch`, is no outcome of this section, and tells no other context anything.
    Use [first mount §5.6 point 5](first-read-only-mount.md#56-where-the-volume-is)
    for comparison and retirement, including the listing trial's rule.
-   The route trial uses the ordinary comparison. Its slots add no table entry.
+   In the route trial a borrowed pair can supply entry evidence. Its slot
+   adds no table entry.
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
