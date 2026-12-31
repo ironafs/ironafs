@@ -421,7 +421,7 @@ since that cutoff exists only in the lab mode.
 - Basis for carrying the review forward: the join brought #667 (the kept-route
   trial's text) and #668 (cache code). The added and removed lines of this
   change stayed the same. `docs/specs/seams-and-scheduling.md`, ADR 0020 and
-  FM §5.3 to §5.5 did not change. What #667 changed in FM §5.2 and §5.10
+  FM §5.3 to §5.5 and §5.10 did not change. What #667 changed in FM §5.2
   concerns only the lab's kept routes, not the order of stops, waits, control
   or deadlines that the tables use.
 
