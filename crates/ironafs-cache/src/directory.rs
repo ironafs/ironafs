@@ -747,7 +747,7 @@ impl<'a> DirectoryStore<'a> {
         }
     }
 
-    /// Applies T8, then whole-fetch comparison, before changing file state.
+    /// Applies T8, compares granted directory bytes, then applies status.
     fn observe(
         &mut self,
         status: DirectoryStatus,
@@ -769,6 +769,7 @@ impl<'a> DirectoryStore<'a> {
             operation, length, ..
         } = phase
             && decision == Decision::Granted
+            && status.kind == ObjectKind::Directory
         {
             let Some(bytes) = self.fresh.storage.get(..length).filter(|_| {
                 usize::try_from(status.extent) == Ok(length)
@@ -776,13 +777,11 @@ impl<'a> DirectoryStore<'a> {
             }) else {
                 return ObservationUse::Reject(VfsError::Protocol);
             };
-            if status.kind == ObjectKind::Directory
-                && self.images.iter().flatten().any(|image| {
-                    image.status.same_object(status)
-                        && image.status.version == status.version
-                        && (image.status.extent != status.extent || image.bytes.storage != bytes)
-                })
-            {
+            if self.images.iter().flatten().any(|image| {
+                image.status.same_object(status)
+                    && image.status.version == status.version
+                    && (image.status.extent != status.extent || image.bytes.storage != bytes)
+            }) {
                 self.retire();
                 return ObservationUse::Retire;
             }

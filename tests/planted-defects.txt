@@ -785,6 +785,13 @@ change: if matches!(phase, StatusPhase::Data { .. }) && status.kind != ObjectKin
 package: ironafs-cache
 test: directory::tests::changed_kind_in_a_whole_reply_defeats_proof_and_gives_stale
 
+guard: a checked whole reply's wrong kind wins over its changed extent
+file: crates/ironafs-cache/src/directory.rs
+anchor: && status.kind == ObjectKind::Directory
+change: && (status.kind == ObjectKind::Directory || usize::try_from(status.extent) != Ok(length))
+package: ironafs-cache
+test: directory::tests::changed_kind_in_a_whole_reply_defeats_proof_and_gives_stale
+
 guard: a retained directory open needs directory kind
 file: crates/ironafs-cache/src/directory.rs
 anchor: || status.kind != ObjectKind::Directory

@@ -929,18 +929,24 @@ fn open_refuses_non_directory_and_extent_over_the_image_cap() {
 #[test]
 fn changed_kind_in_a_whole_reply_defeats_proof_and_gives_stale() {
     let account = Account::new(TRIAL_BYTES);
-    let mut store = store(&account);
     let first = status(key(), 1);
-    install(&mut store, HANDLE, first, 1);
-    let changed = DirectoryStatus {
-        kind: ObjectKind::File,
-        ..first
-    };
-    assert_eq!(
-        store.fetched_for_page(HANDLE, changed, Decision::Granted, fence(false), 2),
-        ObservationUse::Reject(VfsError::Stale)
-    );
-    assert!(store.local_page(HANDLE, &live(first.key)).is_none());
+    for extent in [first.extent, first.extent + 1] {
+        let mut store = store(&account);
+        install(&mut store, HANDLE, first, 1);
+        let pin = store.pin(HANDLE).unwrap();
+        let changed = DirectoryStatus {
+            kind: ObjectKind::File,
+            extent,
+            ..first
+        };
+        assert_eq!(
+            store.fetched_for_page(HANDLE, changed, Decision::Granted, fence(false), 2),
+            ObservationUse::Reject(VfsError::Stale),
+            "reply extent {extent}"
+        );
+        assert!(store.image(pin.slot).unwrap().defeated);
+        assert!(store.local_page(HANDLE, &live(first.key)).is_none());
+    }
 }
 
 #[test]
