@@ -1495,8 +1495,14 @@ fn fill_staging_checks_open_and_image_proof() {
         },
         ..current
     };
-    for (case, reply, expected) in [
-        ("control", granted, ObservationUse::Proceed),
+    let mut incarnation_reply = granted;
+    incarnation_reply.status.incarnation = 2;
+    incarnation_reply.proof = proof(incarnation_reply.status, true);
+    let mut vnode_reply = granted;
+    vnode_reply.status.key.file.vnode = Vnode(20);
+    let later = status(first.key, 2);
+    for (case, reply, readmit, expected) in [
+        ("control", granted, false, ObservationUse::Proceed),
         (
             "open right lost",
             FillReply {
@@ -1506,6 +1512,7 @@ fn fill_staging_checks_open_and_image_proof() {
                 },
                 ..granted
             },
+            false,
             ObservationUse::FreshOnly,
         ),
         (
@@ -1514,6 +1521,29 @@ fn fill_staging_checks_open_and_image_proof() {
                 proof: proof_at(first, &other_fence, true, CAP),
                 ..granted
             },
+            false,
+            ObservationUse::FreshOnly,
+        ),
+        (
+            "reply and proof for another incarnation",
+            incarnation_reply,
+            false,
+            ObservationUse::FreshOnly,
+        ),
+        (
+            "reply status for another vnode",
+            vnode_reply,
+            false,
+            ObservationUse::FreshOnly,
+        ),
+        (
+            "reply for the re-admitted open",
+            FillReply {
+                status: later,
+                proof: proof(later, true),
+                ..granted
+            },
+            true,
             ObservationUse::FreshOnly,
         ),
     ] {
@@ -1523,8 +1553,25 @@ fn fill_staging_checks_open_and_image_proof() {
             ObservationUse::Proceed
         );
         assert!(store.begin_fill(HANDLE, &current));
+        if readmit {
+            store.release(HANDLE);
+            // Releasing the last open also drops the location record.
+            assert_eq!(
+                store.observe_location(Some(&WORDS), true, false),
+                LocationUse::Kept
+            );
+            assert_eq!(
+                store.admit_open(HANDLE, later, Some(proof(later, false)), &current),
+                ObservationUse::Proceed
+            );
+        }
         store.fresh_bytes()[..2].fill(1);
+        let charge = account.reserved();
         assert_eq!(store.fetched_for_start(&reply), expected, "{case}");
+        if expected == ObservationUse::FreshOnly {
+            assert!(store.start_page(&reply.live).is_none(), "{case}");
+            assert_eq!(account.reserved(), charge, "{case}");
+        }
     }
 }
 

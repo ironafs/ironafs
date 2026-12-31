@@ -1079,6 +1079,20 @@ change: || { let _ = handle; false }
 package: ironafs-cache
 test: directory::tests::fill_staging_checks_open_and_image_proof
 
+guard: staging requires the reply status to agree with the reserved plan
+file: crates/ironafs-cache/src/directory.rs
+anchor: if reply.status != plan
+change: if false
+package: ironafs-cache
+test: directory::tests::fill_staging_checks_open_and_image_proof
+
+guard: staging checks the reserved plan's key and incarnation as well as version and extent
+file: crates/ironafs-cache/src/directory.rs
+anchor: if reply.status != plan
+change: if reply.status.version != plan.version || reply.status.extent != plan.extent
+package: ironafs-cache
+test: directory::tests::fill_staging_checks_open_and_image_proof
+
 guard: the staged image proof must match the live checks
 file: crates/ironafs-cache/src/directory.rs
 anchor: || !proof.matches(
