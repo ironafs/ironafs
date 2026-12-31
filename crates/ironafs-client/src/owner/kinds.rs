@@ -17,14 +17,14 @@ use ironafs_vfs::NodeKind;
 
 use super::{
     Connection, Owner, SECOND,
-    calls::{Active, Call, CallError, PublishError, Ticket, check_time, rpc},
+    calls::{Active, Call, CallError, PublishError, Ticket, check_time},
 };
 use crate::{Context, Datagram, Server};
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(super) use tests::link_failure;
+pub(super) use tests::{link_failure, network_veto};
 
 const MIN_INTERVAL: Duration = Duration::from_millis(500);
 const RECORD_TTL: Duration = Duration::from_secs(3_600);
@@ -314,26 +314,27 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.drain_sends(&[]);
         let mut call = self.active.take()?;
         let outcome = call.outcome.take()?;
-        let now = self.kind_settlement(&call, &outcome);
+        let settlement = self.kind_settlement(&call, &outcome);
         let decoded = match &outcome {
             Outcome::Completed(reply) => Some(request.decode(&reply.bytes)),
             _ => None,
         };
-        let (now, late) = match now {
-            Ok(settled) => settled,
-            Err(cause) => {
-                self.retire_refused_call(
-                    &call,
-                    &outcome,
-                    &rpc(cause, call.handed),
-                    decoded.as_ref().is_some_and(Result::is_err),
-                );
-                return Some(Batch::Local(cause));
+        if call.must_retire(&outcome, decoded.as_ref().is_some_and(Result::is_err)) {
+            if settlement.is_err() {
+                // A local refusal already ends the page. No claim needs its link.
+                let _ = self.retire(call.link.wire.handle);
+            } else {
+                self.deferred_file_retirement = Some(call.link.wire.handle);
             }
+        }
+        let (now, late) = match settlement {
+            Ok(settled) => settled,
+            Err(cause) => return Some(Batch::Local(cause)),
         };
         let batch = match decoded {
             Some(Err(_)) => {
-                self.defer_kind_failure(call.link, KindFailure::Skip, Some(now));
+                self.kind_records
+                    .record(call.link.into(), KindFailure::Skip, now.boot);
                 Batch::Stop
             }
             Some(Ok(_))
@@ -350,14 +351,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             Some(Ok(_)) if late => Batch::Late,
             Some(Ok(Ok(kinds))) => Batch::Accepted(kinds),
             Some(Ok(Err(_))) => Batch::Doubtful,
-            None => {
-                if let Outcome::Failed(failure, sent) = outcome
-                    && self.deferred_file_retirement != Some(call.link.wire.handle)
-                {
-                    self.retire_refused_call(&call, &outcome, &call.failure(failure, sent), false);
-                }
-                Batch::Stop
-            }
+            None => Batch::Stop,
         };
         Some(batch)
     }
@@ -414,11 +408,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
         &self,
         id: CallId,
         result: &Outcome,
+        now: Option<Stamp>,
     ) -> Option<(Connection<'a>, KindFailure)> {
         let call = self.active.as_ref()?;
         if call.id != id
             || call.kind_hand_off.is_none()
-            || !call.handed
+            || !call.must_retire(result, false)
             || call.cancel.is_set()
             || self
                 .check(Server::File, Some(call.link.wire), true)
@@ -440,7 +435,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return None;
         };
         let failure = match call.failure(*failure, *sent) {
-            CallError::Rpc(RpcError::NoReply(NoReplyCause::PeerLost | NoReplyCause::Deadline)) => {
+            CallError::Rpc(RpcError::NoReply(NoReplyCause::PeerLost)) => KindFailure::Silence,
+            // The send margin can end a repeat before the kind deadline.
+            CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline))
+                if check_time(call.deadline, now?, Duration::ZERO)
+                    == Err(NotSentCause::Deadline) =>
+            {
                 KindFailure::Silence
             }
             CallError::Rpc(RpcError::NoReply(

@@ -8,10 +8,6 @@ use crate as client;
 use ironafs_time::Clock;
 
 #[path = "../../../../tests/it/vl_fs.rs"]
-#[expect(
-    dead_code,
-    reason = "rule 15: the shared listing fixture also serves integration tests"
-)]
 pub(in crate::owner) mod fixture;
 #[path = "../../../../tests/it/script.rs"]
 #[expect(

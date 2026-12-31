@@ -2480,8 +2480,8 @@ test: owner::listing::crossing::proof::tests::trial::staged_failures_outlive_rou
 
 guard: abort keeps the working file link
 file: crates/ironafs-client/src/owner/calls.rs
-anchor: if bad_discard
-change: if matches!(outcome, Outcome::Aborted(..)) || bad_discard
+anchor: bad_reply || self.handed
+change: matches!(outcome, Outcome::Aborted(..)) || bad_reply || self.handed
 package: ironafs-client
 test: mount::crossings::routes::break_defeats_file_only_and_abort_keeps_pair
 
@@ -2690,8 +2690,8 @@ test: owner::listing::crossing::proof::tests::trial::period_loss_and_unlink_inva
 
 guard: a failed handed call retires even after a route veto
 file: crates/ironafs-client/src/owner/calls.rs
-anchor: && (self.route_vetoed(call.id)
-change: && (false
+anchor: if call.must_retire(&outcome, bad_discard) {
+change: if !self.route_vetoed(call.id) && call.must_retire(&outcome, bad_discard) {
 package: ironafs-client
 test: mount::crossings::routes::expiry_on_handoff_or_wait_cancels_and_retires
 
@@ -2760,7 +2760,7 @@ test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_th
 
 # Two-name route settlement and claim.
 
-guard: retire a handed call on the crossed repeat prefix
+guard: mark the veto on the crossed repeat prefix even when retirement is unconditional
 file: crates/ironafs-client/src/owner/transport.rs
 anchor: trial.veto = Some(action.call);
 change: let _ = trial;
@@ -3163,7 +3163,7 @@ test: owner::listing::crossing::proof::tests::trial::single_checks_parent_before
 
 guard: a cancelled single status is not a crossed success
 file: crates/ironafs-client/src/owner/calls.rs
-anchor: && (!self.single_trial() || matches!(outcome, Outcome::Completed(_)))
+anchor: && matches!(outcome, Outcome::Completed(_))
 change: && true
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::single_does_not_retry_a_cancelled_status
@@ -3202,3 +3202,89 @@ anchor: !trial.choices.iter().flatten().eq(&ledger.routes)
 change: !ledger.routes.is_empty() && !trial.choices.iter().flatten().eq(&ledger.routes)
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::single_drops_old_choices_and_rejects_a_missing_one
+
+# Required and optional call retirement.
+
+guard: a crossed data plan still retires the handed trial call
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.handed && matches!(outcome, Outcome::Failed(..))
+change: self.handed && matches!(outcome, Outcome::Failed(..)) && self.link.kind != Server::File
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::trial_crossed_fetch_data_retires
+
+guard: a network change after 533 hand-off retires the location link
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: matches!(outcome, Outcome::Failed(..))
+change: matches!(outcome, Outcome::Failed(..)) && self.link.kind != Server::Location
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::trial_crossed_address_retires
+
+guard: plain single retires unanswered data without a sending mark
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: let _ = self.retire(call.link.wire.handle);
+change: if self.send_limit.is_some() { let _ = self.retire(call.link.wire.handle); }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_crossed_fetch_data_retires
+
+guard: plain two-volume retires a lost planned call without a store
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: call.must_retire(&outcome, bad_discard)
+change: call.must_retire(&outcome, bad_discard) && (call.planning.is_none() || self.has_trial())
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::two_volume_crossed_fetch_data_retires
+
+guard: silent service retires a lost planned call without idle service
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.retire(call.link.wire.handle)
+change: if self.send_limit.is_some() && self.idle.is_none() { Ok(()) } else { self.retire(call.link.wire.handle) }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::silent_crossed_fetch_data_retires
+
+guard: idle service retires the file link without a route veto
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: if call.must_retire(&outcome, bad_discard)
+change: if (self.idle.is_none() || self.route_vetoed(call.id)) && call.must_retire(&outcome, bad_discard)
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::idle_crossed_fetch_data_retires
+
+guard: network veto during a kind call keeps the file link through the write
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: if settlement.is_err() {
+change: if settlement.is_err() || self.route_vetoed(call.id) {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::kind_network_veto_waits_for_write
+
+guard: a crossed kind repeat still retires after possible hand-off
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: self.deferred_file_retirement = Some(call.link.wire.handle);
+change: if call.accepted.is_some() { self.deferred_file_retirement = Some(call.link.wire.handle); }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::kind_repeat_veto_waits_for_write
+
+guard: a late malformed kind reply still costs its link
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: decoded.as_ref().is_some_and(Result::is_err)
+change: false
+package: ironafs-client
+test: owner::kinds::tests::f78_late_completion_checks_framing_without_taking_hints
+
+guard: a handed kind timeout records silence before settlement
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: || !call.must_retire(result, false)
+change: || true
+package: ironafs-client
+test: owner::kinds::tests::f78_noncompletion_ack_at_kind_deadline_records_silence
+
+guard: a local repeat margin before the kind deadline cannot record silence
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: if check_time(call.deadline, now?, Duration::ZERO)
+change: if check_time(call.deadline, now?, self.margin)
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::kind_repeat_margin_is_not_silence
+
+guard: a real deadline still records kind silence at equality
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: == Err(NotSentCause::Deadline) =>
+change: != Err(NotSentCause::Deadline) =>
+package: ironafs-client
+test: owner::kinds::tests::f74_f77_internal_kind_cancel_records_the_refusal

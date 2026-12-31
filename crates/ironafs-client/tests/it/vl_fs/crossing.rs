@@ -19,6 +19,18 @@ pub(crate) fn trial_owner<'a>(
     account: &'a ironafs_budget::Account,
     cutoff: &'a dyn Cutoff,
 ) -> Owner<'a, Script> {
+    sending_owner(owner, time, cutoff)
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap()
+        .with_safety(account)
+        .unwrap()
+}
+
+pub(crate) fn sending_owner<'a>(
+    owner: Owner<'a, Script>,
+    time: &Time,
+    cutoff: &'a dyn Cutoff,
+) -> Owner<'a, Script> {
     let limit = SendLimit::new(
         SocketAddrV4::new(VL, 7003),
         SocketAddrV4::new(FILE, 7000),
@@ -28,12 +40,7 @@ pub(crate) fn trial_owner<'a>(
         cutoff,
     )
     .unwrap();
-    owner
-        .with_send_limit(limit)
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap()
-        .with_safety(account)
-        .unwrap()
+    owner.with_send_limit(limit)
 }
 
 pub(crate) const DEPTH: usize = 32;

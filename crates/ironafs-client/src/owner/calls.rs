@@ -230,6 +230,11 @@ pub(super) struct Active<'a> {
 }
 
 impl Active<'_> {
+    /// Only the outcome of this attempt counts, even after a crossed reply.
+    pub(super) fn must_retire(&self, outcome: &Outcome, bad_reply: bool) -> bool {
+        bad_reply || self.handed && matches!(outcome, Outcome::Failed(..))
+    }
+
     pub(super) fn refusal(&self) -> Option<&CallError> {
         self.refusal.as_ref()
     }
@@ -407,7 +412,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             fence,
             ListingFence::Legacy(_) | ListingFence::RetryChecked(_)
         ) && !self.route_vetoed(call.id)
-            && (!self.single_trial() || matches!(outcome, Outcome::Completed(_)))
+            && matches!(outcome, Outcome::Completed(_))
             && !bad_discard
             && matches!(verdict, Err(CallError::Stale))
             && call.planning.is_none()
@@ -435,8 +440,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 Err(_) => return Some(Err(CallError::Stale)),
             }
         }
-        if let Err(error) = &verdict {
-            self.retire_refused_call(&call, &outcome, error, bad_discard);
+        if call.must_retire(&outcome, bad_discard) {
+            let _ = self.retire(call.link.wire.handle);
         }
         Some(verdict.and_then(|()| match outcome {
             Outcome::Completed(reply) => Ok(ResultReply {
@@ -445,23 +450,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
             }),
             _ => Err(rpc(NotSentCause::ProtocolViolation, call.handed)),
         }))
-    }
-
-    pub(super) fn retire_refused_call(
-        &mut self,
-        call: &Active<'_>,
-        outcome: &Outcome,
-        error: &CallError,
-        bad_discard: bool,
-    ) {
-        if bad_discard
-            || (call.handed
-                && matches!(outcome, Outcome::Failed(..))
-                && (self.route_vetoed(call.id)
-                    || matches!(error, CallError::Rpc(RpcError::NoReply(_)))))
-        {
-            let _ = self.retire(call.link.wire.handle);
-        }
     }
 
     fn verdict(

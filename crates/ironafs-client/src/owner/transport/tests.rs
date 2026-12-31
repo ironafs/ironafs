@@ -24,6 +24,35 @@ use crate::{
 
 pub(in crate::owner) mod send_limit;
 
+/// The machine releases DATA on acceptance. Present the same request to the
+/// owner again, then deliver the refusal through the live call's cancellation.
+pub(in crate::owner) fn refuse_retransmission(
+    owner: &mut Owner<'_, script::Script>,
+    server: Server,
+) {
+    let mut bytes = [0; PACKET_MAX];
+    let send = owner
+        .machine
+        .next_send(&mut bytes, &mut |_| panic!("unexpected call end"))
+        .unwrap();
+    owner.send(send, &bytes[..send.len], &[]);
+    assert!(owner.active.as_ref().unwrap().handed);
+    match server {
+        Server::File => assert!(owner.advance_count()),
+        Server::Location => owner.network_changed(),
+    }
+    let mut pre = None;
+    let (error, missing) = owner.pre_send(send, &mut pre, &[]).unwrap_err();
+    assert_eq!((&error, missing), (&CallError::Stale, false));
+    assert!(!owner.route_vetoed(send.call));
+    owner.active.as_mut().unwrap().record_refusal(error, false);
+    owner.step(Input::Cancel(send.call), pre);
+    assert!(matches!(
+        owner.active.as_ref().unwrap().outcome,
+        Some(Outcome::Failed(_, true))
+    ));
+}
+
 #[test]
 fn f74_refused_callback_answer_defers_a_handed_kind_protocol_failure() {
     let site = Site::new();

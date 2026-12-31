@@ -117,6 +117,21 @@ const FID: FileId = FileId {
     uniquifier: Uniquifier(12),
 };
 
+// Split the batch at hand-off so the owner can observe a network change.
+pub(in crate::owner) fn network_veto(owner: &mut Owner<'_, script::Script>, time: &script::Time) {
+    let connection = owner.file_connection.unwrap().0;
+    let call = script::call(connection, time.deadline_in(SECOND), None);
+    queue_batch(owner, call);
+    owner.drain_sends(&[]);
+    let call = owner.active.as_ref().unwrap();
+    assert!(call.handed);
+    let id = call.id;
+    owner.network_changed();
+    owner.turn();
+    assert!(owner.route_vetoed(id));
+    assert!(matches!(take(owner), Batch::Stop));
+}
+
 fn setup(site: &Site) -> (Owner<'_, Socket>, ConnId) {
     let mut owner = site.owner();
     let connection = open(&mut owner, Server::File);
@@ -126,14 +141,20 @@ fn setup(site: &Site) -> (Owner<'_, Socket>, ConnId) {
 
 #[track_caller]
 fn queue_kind(owner: &mut Owner<'_, Socket>, site: &Site, connection: ConnId, cancel: WatchRef) {
-    let ids = [FID];
-    let request = InlineBulkStatus::new(&ids).unwrap();
-    let bytes = request.encode().unwrap();
     let mut call = site.read(connection, Server::File, SECOND);
-    call.bytes = &bytes;
+    call.cancel = cancel;
+    queue_batch(owner, call);
+}
+
+fn queue_batch(owner: &mut Owner<'_, impl Datagram>, call: Call<'_>) {
+    let request = InlineBulkStatus::new(&[FID]).unwrap();
+    let bytes = request.encode().unwrap();
+    let mut call = Call {
+        bytes: &bytes,
+        ..call
+    };
     call.request_cap = bytes.len();
     call.reply_cap = request.reply_cap();
-    call.cancel = cancel;
     owner
         .begin_call(
             call,
@@ -162,7 +183,7 @@ fn stage_reply(owner: &mut Owner<'_, Socket>, body: &[u8]) {
 }
 
 #[track_caller]
-fn take(owner: &mut Owner<'_, Socket>) -> Batch {
+fn take(owner: &mut Owner<'_, impl Datagram>) -> Batch {
     owner
         .take_kind_batch(&InlineBulkStatus::new(&[FID]).unwrap(), &[])
         .unwrap()
@@ -416,6 +437,9 @@ fn f74_f77_internal_kind_cancel_records_the_refusal() {
         // The transport stores the refusal before cancelling the Rx call.
         call.record_refusal(rpc(cause, true), false);
         let id = call.id;
+        if cause == NotSentCause::Deadline {
+            site.advance(SECOND);
+        }
         let now = site.clock.sample().unwrap();
         owner.step(Input::Cancel(id), Some(now));
         assert_eq!(
@@ -974,6 +998,8 @@ fn f90_each_batch_checks_the_original_page_tickets() {
 
 #[test]
 fn socket_gap_ends_kind_work_without_a_record_or_retirement() {
+    use crate::owner::calls::rpc;
+
     let site = Site::new();
     let (mut owner, connection) = setup(&site);
     queue_kind(&mut owner, &site, connection, Arc::new(Flag::default()));

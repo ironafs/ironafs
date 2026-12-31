@@ -81,16 +81,7 @@ fn service_for(
         Err(VfsError::OutOfRange)
     );
     owner.bind_routes(&cfg, names, (17, 11)).unwrap();
-    for (call, entry) in [1, 3]
-        .into_iter()
-        .zip(crossing_entries(&frames))
-        .take(names.len())
-    {
-        queue_location(&io, &frames, &entry, call);
-    }
-    for call in [1, 2].into_iter().take(names.len()) {
-        queue_body(&io, call, endpoint(2), &frames.replies[2]);
-    }
+    queue_start(&io, &frames, names.len());
     owner
         .start_crossing(
             &inputs(&time, &frames, Arc::new(Flag::default())),
@@ -634,7 +625,8 @@ fn crossed_repeat_retires_the_unanswered_file_call() {
         let before = owner.io.writes().len();
         owner.drain_sends(&check.tickets);
         assert_eq!(owner.io.writes().len(), before + 1);
-        assert!(owner.active.as_ref().unwrap().handed);
+        let call = owner.active.as_ref().unwrap();
+        assert!(call.handed && owner.route_vetoed(call.id));
         assert_eq!(owner.take().unwrap().unwrap_err(), crate::CallError::Stale);
         assert!(!owner.machine.is_open(file));
         assert_eq!(account.reserved(), base + FRESH);
@@ -1118,5 +1110,215 @@ fn single_does_not_retry_a_cancelled_status() {
         active.record_refusal(crate::CallError::Stale, false);
         active.outcome = Some(Outcome::Failed(Failure::Cancelled, true));
         assert!(matches!(owner.take(), Some(Err(crate::CallError::Stale))));
+    });
+}
+
+fn queue_start(io: &Script, frames: &Frames, count: usize) {
+    for (call, entry) in [1, 3].into_iter().zip(crossing_entries(frames)).take(count) {
+        queue_location(io, frames, &entry, call);
+    }
+    for call in [1, 2].into_iter().take(count) {
+        frames.queue(io, 2, call);
+    }
+}
+
+fn opened(
+    mode: &str,
+    two: bool,
+    test: impl FnOnce(&mut MountRunner<'_, '_, Script>, &Arc<Time>, &Frames),
+) {
+    let time = Arc::new(Time::new());
+    let (draw, name, io) = (Draw::new(), cell(), fixture::driver());
+    let account = Account::new(ROOM);
+    let owner = owner_with_budget(&time, &draw, &name, io.clone(), 300_000);
+    let stop = &crate::owner::tests::Stop;
+    let mut owner = match mode {
+        "plain" => owner,
+        "silent" => fixture::crossing::sending_owner(owner, &time, stop)
+            .with_safety(&account)
+            .unwrap(),
+        _ => fixture::crossing::trial_owner(owner, &time, &account, stop),
+    };
+    let frames = Frames::new(0);
+    let cfg = config(&frames);
+    let names = if two { NAMES } else { &NAMES[..1] };
+    queue_start(&io, &frames, names.len());
+    let rng = &SeededRng::new(42);
+    let cancel = Arc::new(Flag::default());
+    let mut mount = if mode == "trial" {
+        MountRunner::start_routes(&mut owner, cfg, names, (17, 11), Mint::new(), rng, cancel)
+    } else if two {
+        MountRunner::start_two_volumes(&mut owner, cfg, SECOND, Mint::new(), rng, cancel)
+    } else {
+        MountRunner::start(&mut owner, cfg, Mint::new(), rng, cancel)
+    }
+    .unwrap();
+    test(&mut mount, &time, &frames);
+}
+
+fn lost_call(mode: &str, two: bool, server: Server) {
+    opened(mode, two, |mount, time, frames| {
+        let owner = mount.test_owner();
+        let file = owner.file_connection.unwrap().0;
+        let location = owner.location_connection.unwrap();
+        let (link, other, step, number) = match server {
+            Server::File => (file, location, 2, if two { 3 } else { 2 }),
+            Server::Location => (location, file, 0, if two { 5 } else { 3 }),
+        };
+        let deadline = time.deadline();
+        let call = |i: usize| crate::Call {
+            server,
+            bytes: &frames.requests[i],
+            reply_cap: 4096,
+            ..script::call(link, deadline, None)
+        };
+        if owner.send_limit.is_some() {
+            owner.io.would_block();
+        }
+        frames.queue(&owner.io, step, number);
+        let ticket = owner.fetch(call(step)).unwrap().ticket.unwrap();
+        let mut dependent = call(step + 1);
+        dependent.planning = Some(&ticket);
+        owner.begin(dependent).unwrap();
+        crate::owner::transport::tests::refuse_retransmission(owner, server);
+        assert_eq!(owner.take().unwrap().unwrap_err(), crate::CallError::Stale);
+        assert!(!owner.machine.is_open(link));
+        assert!(owner.machine.is_open(other));
+    });
+}
+
+#[test]
+fn trial_crossed_fetch_data_retires() {
+    lost_call("trial", true, Server::File);
+}
+
+#[test]
+fn trial_crossed_address_retires() {
+    lost_call("trial", false, Server::Location);
+}
+
+#[test]
+fn single_crossed_fetch_data_retires() {
+    lost_call("plain", false, Server::File);
+}
+
+#[test]
+fn two_volume_crossed_fetch_data_retires() {
+    lost_call("plain", true, Server::File);
+}
+
+#[test]
+fn silent_crossed_fetch_data_retires() {
+    lost_call("silent", false, Server::File);
+}
+
+#[test]
+fn idle_crossed_fetch_data_retires() {
+    lost_call("idle", true, Server::File);
+}
+
+#[test]
+fn kind_network_veto_waits_for_write() {
+    kind_veto("network");
+}
+
+#[test]
+fn kind_repeat_veto_waits_for_write() {
+    kind_veto("prefix");
+}
+
+#[test]
+fn kind_repeat_margin_is_not_silence() {
+    kind_veto("margin");
+}
+
+fn kind_veto(cause: &str) {
+    use crate::owner::kinds;
+    use ironafs_vfs::{Cookie, ListingBudget};
+
+    let repeat = cause == "prefix";
+    let margin = cause == "margin";
+    opened("trial", false, |mount, time, frames| {
+        let io = mount.test_owner().io.clone();
+        let node = mount.root();
+        let entry = &crossing_entries(frames)[0];
+        let accepted = SettledReply::Accepted { entries: 0 };
+        let (env, cap) = arrival(mount, 1);
+        let caller = &cap;
+        io.would_block();
+        queue_location(&io, frames, entry, 3);
+        frames.queue(&io, 2, 2);
+        let open = MountRequest::OpenDirectory { caller, node };
+        let Reply::DirectoryOpened(handle) = mount.answer(&env, open).outcome.unwrap() else {
+            panic!("expected directory open");
+        };
+        assert_eq!(mount.check_idle(HeldReply::Answer), Ok(None));
+        mount.settle(accepted);
+        assert!(!mount.end());
+
+        // Use a fresh location prefix for the repeat, a borrow for the network veto.
+        if repeat {
+            mount.test_owner().network_changed();
+        }
+        let (env, _) = arrival(mount, 2);
+        io.would_block();
+        if repeat {
+            queue_location(&io, frames, entry, 5);
+        }
+        frames.queue(&io, 2, 3);
+        let mut data = frames.replies[3].clone();
+        data[fixture::STATUS_START..].copy_from_slice(&frames.replies[2]);
+        queue_body(&io, 4, endpoint(2), &data);
+        let page = MountRequest::ReadDirectory {
+            handle: &handle,
+            node,
+            cookie: Cookie::START,
+            budget: ListingBudget::new(4096).unwrap(),
+        };
+        mount.answer(&env, page).outcome.unwrap();
+        let file = mount.test_owner().file_connection.unwrap().0;
+        let before = io.writes().len();
+        if repeat || margin {
+            io.send_result(crate::Io::Error(std::io::ErrorKind::Interrupted));
+            let clock = time.clone();
+            io.after_next_send(move || {
+                if margin {
+                    clock.advance(Duration::from_millis(951));
+                } else {
+                    let mut stamp = clock.sample().unwrap();
+                    stamp.doubt.awake += 1;
+                    clock.scripted((0..512).map(|_| script::Sample::Exact(stamp)));
+                }
+            });
+            assert_eq!(mount.directory_kinds(1), Ok(vec![None]));
+        } else {
+            kinds::network_veto(mount.test_owner(), time);
+        }
+        assert_eq!(io.writes().len(), before + 1);
+        assert!(mount.test_owner().machine.is_open(file));
+        assert_eq!(kinds::link_failure(mount.test_owner(), file), None);
+        let claim = mount.check_idle(HeldReply::Answer);
+        assert_eq!(claim, Ok((!margin).then_some(VfsError::Stale)));
+        // At the write of the page or replacement error its link is still live.
+        assert!(mount.test_owner().machine.is_open(file));
+        mount.settle(if margin {
+            SettledReply::Accepted { entries: 1 }
+        } else {
+            SettledReply::NotAccepted
+        });
+        assert!(!mount.test_owner().machine.is_open(file));
+        assert!(!mount.end());
+
+        let (env, caller) = arrival(mount, 3);
+        io.would_block();
+        queue_location(&io, frames, entry, if repeat { 7 } else { 5 });
+        let (peer, service, _) = endpoint(2);
+        frames.queue_from(&io, 2, 1, (peer, service, 12));
+        let caller = &caller;
+        let status = MountRequest::GetAttributes { caller, node };
+        mount.answer(&env, status).outcome.unwrap();
+        assert_eq!(mount.check_idle(HeldReply::Answer), Ok(None));
+        mount.settle(accepted);
+        assert!(!mount.end());
     });
 }

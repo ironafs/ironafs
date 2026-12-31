@@ -865,7 +865,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 result = Outcome::Failed(Failure::Cancelled, sent);
             }
         }
-        if let Some((link, failure)) = self.kind_transport_failure(id, &result) {
+        if let Some((link, failure)) = self.kind_transport_failure(id, &result, now) {
             self.defer_kind_failure(link, failure, now);
         }
         if let Callbacks::Sponsored(rx, _) = &mut self.acceptor {
