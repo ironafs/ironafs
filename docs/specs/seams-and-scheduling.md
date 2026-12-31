@@ -2560,8 +2560,9 @@ role. The owner takes its samples through the clock driver of 5.2.
    as for its other descriptors. A wait that includes UDP may use row 31
    with the control peer in the stop slot, once first mount 5.4a, point 8
    admits it. The personal model has no UDP role and needs its own approved
-   wait (ADR 0020, decision 4). Apply the device and bounded turn rules
-   below.
+   wait (ADR 0020, decision 4). First mount 5.4a, point 7 gives the order
+   between device or UDP wait failures and the control step. Apply the
+   device and bounded turn rules below.
 
    For the lab stop wake, use a standard-library nonblocking Unix stream
    pair with a sole writer.

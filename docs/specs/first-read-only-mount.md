@@ -639,7 +639,12 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    go on, stop or failure. Only the serving loop answers. Skip the step
    while stopping or once the turn finds a terminal stop or an expired
    startup or request deadline. Precedence follows 5.4, point 5 and 5.10,
-   point 3. Run it:
+   point 3. On one personal wait return, after seams 5.7a, point 2's
+   clock checks, take a wait failure of the device or, where the wait
+   includes it, of the UDP socket before the control step. It puts the
+   loop into stopping, so the control step is skipped: no answer is sent
+   and a stop in the same return does not replace the failure (point 4).
+   Run it:
 
    - after the mode switch and before startup calls;
    - on idle and live-call turns, using the waits in seams 5.7a;
@@ -2274,6 +2279,7 @@ Accept the launcher specification required by ADR 0020 decision 4 before writing
 | During healthy service stall at idle, drain, call, claim or write. Separately delay the loop 2 s or keep a call progressing for more than 10 s after a check arrives, within its request deadline. Resume after expiry with an answer, or request stop just before expiry | Keep serving through the 2 s delay or the progressing slow call. Reject an expired answer and give no grace on expiry alone. Cut by 25 s even with late-stop grace. Measure a real held write separately (Q1) | M/E/H | Use a 1 s answer limit. Let a helper answer. Wait for the server before answering. Accept a late answer or give grace on timeout |
 | Send stop with a check outstanding. Cross its old expiry with one late answer. Separately send a second answer, or let the worker close cooperatively within grace | Ignore the old timer and first answer. Cut at the original grace limit or immediately on the second answer. A cooperative worker sends only the allowed error and exits nonzero. End by 13 s | M/E/H | Keep the check timer armed. Cut or reset grace on the first answer. Accept the second. Return zero on cooperative stop |
 | Queue check with stop, EOF or a wrong octet, or deliver a bad control flag. Repeat at a batch boundary and before hand-off, claim and local dispatch. Separately queue a valid check during the final drain, or stop on a turn with expiry or a terminal fault | No answer or new work on stop or failure. Keep TimedOut or terminal stop ahead of a queued stop. Answer a valid check from the final drain at the next eligible step outside it | M/E/H | Answer before draining. Ignore bad input or flags. Skip the batch or local checkpoint. Let stop mask expiry or a clock fault. Answer inside the final drain |
+| Return a device wait failure on one personal wait return together with a waiting check, and separately with a waiting stop. Where the wait includes UDP, repeat both pairs with a UDP wait failure | Skip the control step on each pair: write no answer, take stopping, and report the wait failure as the stop cause | M/E/H | Run the control step before checking device or UDP wait failures |
 | Fill either control direction, close its peer or force a short or interrupted write. Prove an unsuppressed closed-peer write raises SIGPIPE. Separately interrupt a control read once or twice, interrupt an idle wait, or let the worker write without end | A failed write cuts without grace or signal death. One interrupted read retries without pause, two fail control. Interruption keeps the deadline. Stop at the first forbidden octet and cut despite the flood | M/E/H | Coalesce full. Omit closed-peer protection. Retry a short or interrupted write. Skip the read retry or retry twice. Pause inside control or renew a deadline. Keep reading forbidden input |
 | Stop with a real held write and keep the parent's diagnostic sink blocked | Detach before waiting for reap or output. Pending calls fail by the applicable bound. No purge success on connection end | M/E/H | Wait for reap or stderr. Report purge success |
 | Clean worker exit with original mount present. Trace process and program starts | Cut without grace and confirm detach. At serve the parent's device copy is closed. The launcher starts only the worker, which starts no process or program | M/E/H | Skip detach after clean exit. Retain the parent's copy. Start a helper from either process or run another program in the worker |
