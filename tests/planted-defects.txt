@@ -3460,7 +3460,7 @@ change: (self.trial || observation.ticket.binds(ticket))
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
 
-guard: an identity refusal finishes its handle before an unaccepted write
+guard: identity finish is immediate; no post-settlement finish path exists in MountRunner
 file: crates/ironafs-client/src/mount/operations.rs
 anchor: if outcome.finished {
 change: if outcome.finished && outcome.answer.is_ok() {
@@ -3487,3 +3487,32 @@ anchor: if reply.is_err() {
 change: if reply.is_err() && self.file_connection.is_none_or(|(file, _)| file != connection) {
 package: ironafs-client
 test: mount::crossings::routes::retirement::file_failure_keeps_pair_only_on_matched_abort
+
+
+guard: rebind stops serving rather than merely changing the reply class
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: fn record_stop(&mut self, cause: OwnerStop) -> bool {
+change: fn record_stop(&mut self, cause: OwnerStop) -> bool { if cause == OwnerStop::Rebind { return false; }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::live_borrow_requires_both_clocks_network_and_location
+
+guard: draining a receive loss cannot preserve file evidence
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if let Io::Error(kind) = received
+change: if let Io::Error(kind) = received && false
+package: ironafs-client
+test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_without_retiring_bare_pairs
+
+guard: a borrowed listing also checks the period half of its file fence
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: .is_some_and(|fence| fence != (self.count, self.period))
+change: .is_some_and(|fence| fence.0 != self.count)
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::borrowed_listing_period_is_checked_at_claim
+
+guard: child exit releases the binding node and handle holds
+file: crates/ironafs-client/src/mount_tables.rs
+anchor: impl MountTables {
+change: impl Drop for MountTables { fn drop(&mut self) { core::mem::forget(core::mem::replace(&mut self.handles.records, ironafs_budget::SortedMap::new())); core::mem::forget(core::mem::replace(&mut self.nodes.records, ironafs_budget::SortedMap::new())); } } impl MountTables {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::start_routes_releases_binding_holds_before_child_exit
