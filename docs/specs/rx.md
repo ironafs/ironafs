@@ -1326,8 +1326,8 @@ wire fact, since it governs only what IronAFS sends.
       on the awake clock at `rx.rto_initial` (1 s) from `post.awake`,
       doubling up to `rx.rto_max` (10 s): 1, 2, 4, 8 and 10 s (1, 3, 7
       and 15 s inside 20 s without sleep; no RTT sample). Publish
-      pending RTO in `Machine::due()` for the owner's waits and the idle
-      receive batch; clear it on readiness or disarm, rearm once from a
+      pending RTO in `Machine::due()` for the owner's waits and its
+      receive batches; clear it on readiness or disarm, rearm once from a
       good post sample. A late tick sends one copy. An overflow of the
       due time turns the timer off for the rest of the call and changes
       no verdict. The checks before a resend are in
@@ -2402,8 +2402,8 @@ call, so an event the queue does not hold never loses an outcome.
    call ends. A definite `WouldBlock` or refusal does none of these. If
    either bracket sample of a first hand-off is missing, in doubt or at
    or past deadline, the machine counts it late and ends the call as
-   `DeadlineExceeded`. A pre sample later than the post sample on the
-   awake clock or on the call's deadline clock is a clock failure. A
+   `DeadlineExceeded`. There, a pre sample later than the post sample on
+   the awake clock or on the call's deadline clock is a clock failure. A
    resend that returns `WouldBlock` or an OS error is lost
    (non-`WouldBlock` error counts one hint), its post sample follows
    seams 5.4, point 4, and interruption keeps the socket layer's
