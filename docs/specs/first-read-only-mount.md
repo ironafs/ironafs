@@ -50,6 +50,10 @@ this mount only.
 | [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6 | among them point 2: "A connection that is no longer permitted ends, and nothing more is sent on it" | Firm | 5.4, 5.10 |
 | ADR 0015, "Prerequisites" | Lab mount evidence for rows 1, 1a and 2 on the exact revision and the owner's approval for each run | Working | 5.11 |
 | ADR 0016, point 3, lab crossing | Bounded chains with their own identity and lifetime, and the open handle's location evidence for each chain volume, under ADR 0015 | Working | 5.1, 5.2, 5.6 to 5.8 |
+| [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1 and 5 | “Use the existing venue, endpoints, cutoff and approval of each run.” “Use separate builds for the two trials.” | Working, Firm | 2, 5.6, 5.11 |
+| ADR 0021, point 2 | “Its age limit is 30 boot seconds from the first send of 527.” “Once a request borrows a pair, all later calls and proofs end by the earliest borrowed route end.” | Firm | 5.2, 5.6 |
+| ADR 0021, point 3 | “A handle whose open values differ gets `Stale` and ends with its cookies. A valid borrowed pair stays.” “File failures give no location evidence or refresh.” | Firm | 5.6 |
+| ADR 0021, point 4 | “Charge exactly 240 bytes per kept pair, at most two, to the process byte account.” “Reserve fresh work first.” | Working | 5.6, 6 |
 | [ADR 0019](../adr/0019-kept-listings-lab-trial.md), points 1 and 2 | “Each page, including EOF, needs current listing authority” and a checked incarnation change has one retirement rule. | Firm | 5.2, 5.6 |
 
 **Not kept, and so a limit on use (5.11).** C15, point 2, and the last sentence
@@ -68,7 +72,7 @@ purges, writes, other systems or layers in their own process.
 ## 2. Scope
 
 1. **Covered** `[OWN]`: a read-only, anonymous Linux mount. Outside the
-   lab trial of ADR 0019 it keeps no server answer between requests.
+   lab trials of ADRs 0019 and 0021 it keeps no server answer between requests.
    It serves one read/write volume, or two named read/write volumes of
    one cell on one fileserver in the models and lab case of 5.11. Only
    the two-volume case crosses mount points (5.8).
@@ -95,6 +99,7 @@ purges, writes, other systems or layers in their own process.
    keeps the bounded record of kind-call failures (5.10, point 1) and, with
    idle service, the bounded state of 5.10, point 3. The lab trial of
    ADR 0019 keeps the location record (5.6) and [retained proof and images](cache.md).
+   The separate route trial of ADR 0021 keeps only the pairs in 5.6, point 9.
 
 ## 4. Terms
 
@@ -157,7 +162,8 @@ purges, writes, other systems or layers in their own process.
    cannot be reserved. No replay keeps whole
    directory buffers or mount-text buffers for the last check. The checked
    observations and their links to the calls suffice. Release the proof at
-   settlement. The read, directory and Rx buffer limits still apply.
+   settlement. The read, directory and Rx buffer limits still apply. In the
+   route trial allow one candidate under A10a.
 9. **Kind time** `[OWN]`. The initial interval for kind work is at
    least 500 ms (5.9, point 9).
 
@@ -204,10 +210,11 @@ here within the account and allocate cleanup and safety storage at start.
    7. for an open, a full handle table: `Busy`.
 5. **Fetch** `[OWN]`. Drain the sockets (5.10, point 5). In the lab
    trial of ADR 0019, select a page under
-   [cache §5.6.3](cache.md#563-pages). For fresh work
-   ask for location, status and data by calls made for this request. In two-volume
-   mode, follow 5.8, point 10 for the order of location checks, replay and
-   the final operation. In the one-volume case follow 5.6 and 5.8 in order.
+   [cache §5.6.3](cache.md#563-pages). For fresh work ask for status and data
+   by calls made for this request. Qualify locations under 5.6, including
+   point 9 in the route trial. In two-volume mode, follow 5.8, point 10
+   for the order of location checks, replay and the final operation.
+   In the one-volume case follow 5.6 and 5.8 in order.
 6. **Prepare the reply** `[OWN]`. Build it. If it gives away a reference, a
    handle or a listing's place, set aside all that recording it needs,
    including any chain record and users (5.7). Reserve the room, the
@@ -244,7 +251,9 @@ here within the account and allocate cleanup and safety storage at start.
       `Stale`. A link held for deferred retirement (5.10, point 2) is
       still checked for liveness and permission here.
       Compare the count now, after the final drain in point 7.1,
-      with the count bound at first hand-off.
+      with the count bound at first hand-off. In the route trial also
+      compare each used kept pair under 5.6, point 9. A fresh location
+      refusal keeps the ticket and prefix that decided it.
       The [receive rule](callbacks.md#which-datagrams-raise-the-count)
       applies through that drain. On this mount the run-wide count
       stands in for the daemon's object, volume and server counters in
@@ -832,47 +841,56 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    Keep only the first root's `FileId` and the configured names.
    Discard both location answers and the second root's identity. A qualified
    replacement of the second volume before its first crossing can be entered.
-2. **Every server-backed request asks again** `[OWN]`. In the one-volume
-   case look up the configured name. The new entry alone chooses the server.
-   If its read/write id is known (point 4) and differs from the volume of
-   the node or handle at hand, the name now stands for another volume:
-   `Stale`, and no file server is called.
-   The node does not change. Use point 5 for handle operations and
-   for every trial request before using or refusing the entry.
+2. **Every server-backed request qualifies its route** `[OWN]`. Apply
+   point 9 in the route trial. For the binding name and each reached
+   second name, apply the recorded-id, distinct-id and matching-UUID
+   checks below and point 5 to a borrowed pair or fresh replies before
+   replay or any file call through that name.
+
+   With one name use the configured name. In the route trial apply point
+   5 at the entry check. A known read/write id (point 4) must match the
+   binding root and any node or handle at hand. A mismatch gives `Stale`.
+   Stop at an entry refusal before site refusal or 533. The node does not
+   change. Outside the route trial use point 5 for handle operations and
+   every listing-trial request.
 
    In two-volume mode qualify the binding name before replay. During a
-   request ask for the second name only at step 5 of the first edge that
-   selects it (5.8, point 10). Reuse a qualified pair only within this
-   request. To qualify a name, stop at the first failure in this order:
+   request qualify the second name only at step 5 of the first edge that
+   selects it (5.8, point 10). Qualify each reached name once per request.
+   Stop at the first failure in this order:
 
-   1. Fetch and decode one fresh entry by exact configured name. A failed
-      call ends qualification with its settled error (point 6).
-   2. For a handle use, apply point 5 to this entry. Then check a known
-      read/write id against every recorded identity for the name in the
-      binding root, node or handle, and chain. For the second name,
-      compare its known id with the binding name's and require distinct
-      ids. A mismatch or duplicate gives `Stale`.
+   1. For fresh qualification, fetch and decode one entry by exact
+      configured name. A failed call ends qualification with its settled
+      error (point 6).
+   2. For a handle use or in the route trial, apply point 5 to the entry.
+      Then check a known read/write id against every recorded identity
+      for the name in the binding root, node or handle, and chain. For the
+      second name, require its known id to differ from the binding name's.
+      A mismatch or duplicate gives `Stale`.
    3. Require a known read/write id, all three known values for an open
       or handle use (point 4), and a usable read/write site. Missing
       evidence gives `Offline`. For the second name, then require the
       site's qualified UUID to match the binding name's, else `Stale`.
-   4. Look up the address using the entry's site and UUID. A failed call
-      ends qualification with its settled error (point 6). Check the
-      fixed peer from the accepted reply and configured port. No usable
-      address or a disallowed peer gives `Offline`. In the two-volume case
-      configure exactly one file-service address and one port and qualify both
-      names against that peer.
+   4. For fresh qualification, look up the address using the entry's site
+      and UUID. A failed call ends qualification with its settled error
+      (point 6). Check the fixed peer from the accepted reply and configured
+      port. No usable address or a disallowed peer gives `Offline`. In the
+      two-volume case configure exactly one file-service address and one
+      port and qualify both names against that peer.
 
    Before first file contact register callbacks and record the peer as in
    callbacks.md, 5.1.1. Both send guards still apply (5.10 and 5.11).
-3. **How C33, point 7, is read here** `[ADR 0004 C33.7: Working]`. The lifetime
-   of a location used to choose a server is zero. In the lab trial of
-   ADR 0019, a location pair also supplies retained proof under 5.2.
+3. **How C33, point 7, is read here** `[ADR 0004 C33.7: Working]`. Outside the
+   route trial the lifetime of a location used to choose a server is zero.
+   In the lab trial of ADR 0019, a location pair also supplies retained
+   proof under 5.2.
    **Nothing is tried again after a server's refusal,** also with time left:
    no abort code has an established meaning yet (vl-fs-read.md, Q1, row 9), and
-   each new try would hold up all other programs.
+   each new try would hold up all other programs. The route trial keeps
+   pairs under point 9 and omits C33.7's refresh on “moved” or “offline”.
 4. **An open notes three values** `[ADR 0004 C13.1: Firm; ADR 0016, point 1:
-   Firm]` from the entry of its own request, and fails without all three.
+   Firm]` from its own entry or a pair borrowed under point 9. It fails
+   without all three.
    In the lab crossing it takes these from each distinct volume on the
    chain, including the binding volume. A value can be known only from a
    reply that the decoder accepted as a whole.
@@ -886,34 +904,33 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    | the read-only volume id, which does not say that such a version exists | not 0, and below 2³¹ | the volume was made anew |
    | the server's identity, from the row with flag 0x14 | the entry has one of the layouts that vl-fs-read.md, 5.4, point 11, qualifies for the read/write version | the volume moved, or was restored elsewhere |
 5. **Every later operation of the handle compares them** `[ADR 0016, point 1:
-   Firm]` with its own entry: each read, each page, the empty last one too, and
-   attributes through the handle. All known values are compared before any
-   error about the site or the address is given. **One difference decides:**
+   Firm]` with its own entry or a pair borrowed under point 9: each read,
+   each page, the empty last one too, and attributes through the handle.
+   All known values are compared before any error about the site or the
+   address is given. **One difference decides:**
    the answer is `Stale` and the handle is finished at once, for good, with all
    its cookies. This does not wait for the write, since it only takes away.
    Other handles and the node are not touched `[ADR 0004 C24.3: Firm]`, and the
    file can be opened anew. Another address of the same server is no
    incarnation difference, but the two-volume case still needs the fixed
-   peer. In that case compare all known values of each accepted entry
-   with the handle's own values for that name at point 2's entry check.
-   A known difference decides even if another value in that entry is
-   missing or the route would be unusable. Keep the deciding entry ticket
-   for the last check. A binding-name refusal stops before replay. A
-   refusal during replay before the second name is reached leaves that
-   name unexamined. A second-name difference or other checked location
-   refusal needs the selecting edge's proof (5.2, point 7).
-   Outside the trial:
+   peer. Compare each name with the handle's values for it. A known
+   difference decides even if another value is missing or the route would
+   be unusable. Keep the deciding ticket or pair for the last check. A
+   binding-name refusal stops before replay. A refusal during replay before
+   the second name is reached leaves that name unexamined. A second-name
+   difference or other checked location refusal needs the selecting edge's
+   proof (5.2, point 7).
 
-   **Advance for an owner with idle service.** Compare a qualified
-   entry against this request's earlier checked evidence and the
-   current handle's open evidence for the named volume. Use
+   **Idle service outside the listing trial.** Compare the entry with
+   this request's earlier checked evidence and the handle's open evidence
+   for the name. Outside the route trial require a qualified entry. Use
    [volume-incarnation.md](volume-incarnation.md), 5.4, point 3 and
    5.6's T1 to T4, only for values that both observations establish.
-   The handle comparisons above still apply. After checking the entry's
-   own ticket, raise the run-wide count once for any known difference
-   before using the new location, including when the request will
-   fail. A change of address for the same site, ranking alone, a failed
-   or unqualified lookup and a missing value supply no difference.
+   After checking the entry's ticket or the borrowed pair, raise the
+   run-wide count once for any known difference before using the new
+   location, including when the request will fail. A change of address
+   for the same site, ranking alone, a failed lookup and a missing value
+   supply no difference.
    Handle retirement is as above.
 
    **Lab trial of ADR 0019** `[ADR 0019, point 2: Firm]`. Keep one
@@ -964,7 +981,8 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    names the entry call it was planned from. Its reply must repeat the
    server identity it asked for. The last check also requires that
    - the entry's volume is that of the `FileId` used in every file server call;
-   - every file server call went to the address that this request obtained.
+   - every file server call went to the address from this request's own
+     location calls or its pair borrowed under point 9.
 
    For two volumes bind each entry ticket to the exact configured name,
    decoded read/write id and UUID. Bind each address ticket to that name,
@@ -982,6 +1000,32 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 8. **What is not seen** `[OWN]`: a move or restore between lookup and open; a
    restore in place under an open handle, which changes none of the three
    values; a move there and back between two uses; replies forged on the path.
+
+9. **Route trial** `[ADR 0021, points 1–4]`. Keep no startup pair. At point
+   2 borrow a live pair for the exact name or use fresh tickets. A pair
+   with less than 3 s left at selection is a miss `[OWN]`. An identity
+   refusal under point 2 or 5 bars admission. A handle difference leaves
+   a valid borrowed pair in place. Keep only a checked ticket pair with
+   all open values, a qualified read/write layout, no release flag and a
+   live file link to the qualified peer ([cache §5.5a](cache.md#55a-kept-volume-routes)).
+
+   - **Bound.** Before each later hand-off, use and claim, check the slot,
+     reader, binding, name, generations, clock, links and permits. Match
+     volume, site and peer under point 7. Cap every later call, including
+     the second name's location calls, and all proof at the earliest borrowed
+     end. That bound alone gives `Stale` at required calls, use or claim.
+     An earlier deadline or stop decides first. Shorten kind work under
+     5.9 point 9. Keep published identities and rights ceilings. Never
+     attach fresh proof to earlier file replies.
+   - **Early end.** Observed network or endpoint change, clock fault or
+     doubt change, loss of either link or permit, Closing or stop ends the
+     pair. Fence network changes even between 527 and 533.
+   - **Count and period.** Break, reset, loss report or socket gap can
+     defeat file tickets alone (callbacks §5.1.1, 5.2 point 7). A period
+     change ends the file admission and link.
+   - **File failure.** No location evidence or call. A matched abort keeps
+     its link and pair. Loss or malformed reply retires the file link under
+     5.10 point 2 and ends both pairs. The next request asks again.
 
 ### 5.7 Nodes and handles
 
@@ -1159,9 +1203,9 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    before admission `[OWN]`.
 
    **Calls.** The directory-change tests returned `EACCES`
-   `[B10, 12.1: OBSERVED]`. Each execute-only ACCESS that reaches
-   the status call costs two location calls for the binding name and one
-   final file status call, plus five file calls per replayed edge and two
+   `[B10, 12.1: OBSERVED]`. With fresh routes, each execute-only ACCESS that
+   reaches the status call costs two location calls for the binding name and
+   one final file status call, plus five file calls per replayed edge and two
    location calls on first use of the second name (5.6, point 2 and
    point 10). This is separate from any LOOKUP, attributes or listing calls.
    The empty mask already costs the same. The two local refusals add no
@@ -1425,10 +1469,12 @@ The fit and cookie rules apply to both kinds.
    A matched abort ends these calls for this page and leaves the record alone.
 
    **Leave time for the page.** Use one boot-clock deadline for all
-   optional work. After the fit take a fresh sample. End the kind work
-   at the earlier of 1 s from that sample and 1 s before the request's
-   effective deadline (5.2, point 2). Use checked arithmetic. Skip all
-   kind calls if the arithmetic fails, the initial interval is below
+   optional work. After the fit take a fresh sample. The limit is the
+   request's effective deadline (5.2, point 2) or the earliest end of a
+   borrowed route, whichever comes first.
+   End kind work at the earlier of 1 s from the sample and 1 s before
+   that limit. Use checked arithmetic. Skip all kind calls if the
+   arithmetic fails, the initial interval is below
    the minimum in 5.1, point 9, or the owner's hand-off margin cannot
    be met. Pass that deadline to every
    batch. Start a batch only while at least half the original kind
@@ -1437,8 +1483,9 @@ The fit and cookie rules apply to both kinds.
    would-block. Check the page's tickets before each batch and the
    kind deadline before taking its kinds. Settle each call in the
    owner's order under 5.10, point 2. A slow complete reply can leave
-   too little time to send another batch. Leave those kinds unknown and
-   use the request's original deadline for the last check. The usual
+   too little time to send another batch. Skipping or stopping kind work
+   leaves unfinished kinds unknown. Check the page at claim under the
+   request's original deadline and any borrowed route end. The usual
    clock, cancel and process checks still apply.
 
    **Use only the kinds.** An absent, refused or discarded reply leaves
@@ -1654,7 +1701,8 @@ real-server permission.
    crate may depend; `serve_direct` is compiled outside tests for that program
    alone. `ironafsd` uses none of it. Before it mounts, the mount program says
    that what it shows is not authenticated. In the lab trial of ADR 0019,
-   it also identifies the retained anonymous mode.
+   it also identifies the retained anonymous mode. The separate route trial
+   identifies its mode and follows the gates in ADR 0021.
 4. **User documentation** `[ADR 0016, point 2: Firm]` comes with the mount
    program. It says that access and change times are not known; that every reply
    has the modification time in their place; that STATX also marks them as
@@ -1781,7 +1829,7 @@ real-server permission.
    crossing chains, the bounded kind-call failure records of 5.10, point 1,
    and with idle service the bounded state of 5.10, point 3. Beyond these keep
    no answer of a server, no grant and no trust, subject to the lab
-   trial of ADR 0019. Use a host UUID for this
+   trials of ADRs 0019 and 0021. Use a host UUID for this
    run and throw it away after it. No login, write or shipped build uses this
    path.
 7. **What to show** `[OWN]`. Show again on the running revision any evidence
@@ -1871,6 +1919,7 @@ hosted probes (F98e, F98f).
 | A8 | chain records and bytes | at most 65,536 records, with 512 bytes per slot including 255 bytes for a component and up to 64 for a target name; 65,536 × 512 = 33,554,432 bytes. The rest covers fixed fields and index storage, with reserved slots charged too |
 | A9 | chain users | at most 65,536 node users + 1,024 handle users + one prefix user per record (65,536), or 132,096, including reservations within those limits. The empty chain needs no user |
 | A10 | tickets and proof for one crossing request | up to 2 × 2 location calls, 5 × 32 edge calls, and 1 status + 4 exact fetches for the final read = 169 tickets. A refused edge 33 can add at most 4 calls to the prefix; it has no root call. Budget 170 × 1,024 = 174,080 bytes of proof in all, including the relations checked at claim |
+| A10a | route-trial staging | One 240-byte candidate ([cache §5.5a](cache.md#55a-kept-volume-routes)). Reserve fresh room first. If staging cannot fit, serve fresh. With A10, 174,320 bytes. Transport and decoder buffers have separate charges. |
 | A11 | open location values | 2 volumes × (4 + 4 + 16) bytes for the two ids and UUID = 48 bytes of values per handle, at most 49,152 bytes of values within the existing 1,024 handles |
 | A12 | kind calls for a page (5.9, point 9) | at most 51 + 24 × 63 = 1,563 entry slots (directory-format.md, 5.1, points 5 and 7); at most 49 batches. A 4,096-byte READDIR fits at most 128 records of at least 32 bytes each, so at most 4 batches |
 
@@ -2036,8 +2085,10 @@ F34, F35 and F57 exercise the same send guards past qualification.
 ## 8. Security
 
 1. **Someone on the path** can forge every answer: false names and bytes for
-   the one permitted user, refused requests, finished handles. No other user,
-   token or cached state is reached `[ADR 0004 C19.1: Firm]`.
+   the one permitted user, refused requests, finished handles. In the route
+   trial a forged pair can route this user's later requests until its end
+   (5.6, point 9). Tokens and other users' state stay isolated
+   `[ADR 0004 C19.1: Firm]`.
 2. **A host off the path** can raise the suspect count or fill the socket, and
    so stop the mount from serving. It fails closed. ADR 0015, row 3, keeps the
    port unreachable until that is bounded.
@@ -2095,6 +2146,10 @@ Section 1 names the section that keeps each; these are the tests.
 | Outside cutoff and detach, 5.4, point 6 | F98 |
 | ADR 0019, points 1 and 2 | [CA3 and CA4](cache.md#105-acceptance-cases) check trial retirement and the local kept page's last check. |
 | Personal stop, 5.4a (C13.4, L7.3, L37.1) | 10.5 tests passed handles, failure on the old connection and detach timing on recorded builds. Q2–Q3 carry the cache and mapping gates (C15.5), and Q7 carries C18.7. The launcher specification required by ADR 0020 decision 4 owns privilege, flag and target checks. ADR 0005 points 2 and 7 gate direct calls in 5.4a point 8 and Q9. |
+| ADR 0021, points 1 and 5 | VR1 |
+| ADR 0021, point 2 | VR1–VR6, VR9 |
+| ADR 0021, point 3 | VR7–VR8 |
+| ADR 0021, point 4 | VR9 |
 | Bounded kind-call record, 5.10, point 1 | F74, F77, F78, F82, F83, F87, F88 |
 
 ## 10. Tests
@@ -2108,6 +2163,52 @@ machine; `cookie_round_trip` covers its largest mark and position, and
 F41 what is refused.
 
 ### 10.5 Acceptance cases
+
+#### Kept volume routes
+
+Run each plant separately on the direct owner with models and older checks
+in place. Assert in pure state where owner checks could mask a plant. Run
+applicable F92 to F97 cases with a pair and dependent work present.
+
+| Case | Must be seen | Planted fault |
+|---|---|---|
+| VR1 Scope | Startup misses. Two names share one peer. Check key, peer and replay of holder, text, root and rights. Listing and personal builds route fresh. The trials require separate builds. | Retain a startup pair. Return the other name's slot. Skip each key, peer or replay check. Enable reuse in each other build or combine trials. |
+| VR2 Bound | Block 527, hand off, retransmit, delay 533 and hit twice. Assert stamps, stored end and bad stamp or overflow refusal in pure state. Live before expiry, expired at equality. Miss below point 9's threshold, hit at it. Check each later call's cap, including second-name 527 and 533 and later reads, and proof with either borrowed end first. Expiry alone gives `Stale` at required calls, use and claim. Earlier deadline or stop wins. Shorten kinds and allow a live page with unknown kinds. | Stamp on block, retransmission, 533 (for 527) or reply. Ignore either invalid stamp, overflow or the mark. Use 31 s, renew on hit or accept equality. Use the send margin at selection or reject equality there. Cap only the first later call or take the later end. Skip each expiry check, change its error or let expiry trump deadline or stop. Ignore the kind cap or refuse a live page for unsent kinds. |
+| VR3 Admission | Only a later send replaces an unborrowed pair, including at equal boot stamps. Refuse expiry, incomplete pair, unknown open values, unqualified layout and release flag. | Keep the older pair, accept an earlier or duplicate send, ignore serial order, replace a borrowed slot or admit each refused candidate. |
+| VR4 Network and clock | Fence network or endpoint change between calls, after a hit and at final drain. After a network change at final drain, the next request for that name finds the slot gone. Fault, doubt change and sleep across expiry defeat proof. Assert the final-drain network fence, endpoint change and clock fault in pure state. Rebind stops the run. | Skip each fence at each stage. Ignore fault or doubt, use awake time or continue on rebind. |
+| VR5 Count and period | Break, reset, loss and gap defeat file tickets while bare pairs survive. Period loss closes the link and ends its pairs. In pure state, Closing and stop fence pairs. Check listing count and period. | Skip each file fence, drop bare pairs on count advance, keep the link on period loss, allow use in Closing or stop or skip either listing check. |
+| VR6 Links and claim | Admit paired checked calls and a live qualified file link. Assert UUID matching for admission in pure state. Check links, permits and serial at selection and claim. Check proof at hand-off, use and claim of success, object errors and EOF. Claimed writes can finish. Published identities and rights ceilings stand. | Admit early. Accept a swapped 527 and 533 pair or skip UUID matching. Select a replaced file link or skip each link, permit or serial check in pair state. Skip each proof check, attach new proof to old replies or recheck after claim. Change an identity or widen a rights ceiling on refresh. |
+| VR7 File failure | On miss and hit, matched abort keeps link and pair. Loss or malformed reply ends link and slots, after write for deferred kinds. No location evidence or refresh. Later requests miss after retirement. | Record a file failure as location evidence. Evict on abort or refresh on any failure. Skip link retirement or slot invalidation. Retire early for kinds. |
+| VR8 Identity comparison | On miss, a known handle difference, recorded-id mismatch or equal ids gives `Stale` before site refusal or 533. Unequal usable site UUIDs give `Stale` before 533. On hit, an old handle gets `Stale` against a newer pair installed by a request without a handle. Vary the read-only id, read/write id and UUID separately in one-volume and second-name cases. Use pure state for the one-volume read/write id and second-name UUID changes. Only the affected handle and cookies end, even on write failure. The valid borrowed pair stays. In pure state compare earlier entries alone and assert that a rejected pair stays out. Missing or malformed evidence proves no difference. | Skip a known value or the hit comparison, compare only open values or compare after site refusal. Evict the valid pair, retire all handles, leave handle or cookies live, wait for the write, admit the rejected pair or treat missing or malformed evidence as change. |
+| VR9 Bytes | Check layout and capacity on target, one slot per name. At full load fresh and safety room come first. Serve fresh on staging, slot or allocation refusal or excess. Free ended slots at selection or link retirement. Cancel releases staging. At stop fence then free. Return charges after freeing. Only the [detached allocation probe](../reviews/2026-12-30-66-mount-fixed-storage.md#known-limits) outside the tree catches “allocate in cleanup”. | Take a slot first, skip each room or allocation check, allow two slots for a name, omit each cleanup, free before fencing, return a charge early or late, or allocate in cleanup. |
+
+Pair model and lab replays on one volume with clean replies, a stable
+network and the same kernel, utility, fixture and request mix. Record page
+counts and READ lengths. Count logical calls outside startup and teardown,
+with retransmissions and service traffic separate. Cold starts empty. The
+repeat estimates assume a live pair throughout. Measure misses, expiry-only
+`Stale`, time and memory under [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md#trial-measurement).
+
+Fresh LOOKUP costs 5 calls (pair, parent status and data, child status).
+GETATTR, STATX and OPENDIR cost 3 (pair and status). READDIR costs 4 plus
+one kind call per group of up to 32 names when time allows (5.9), none at
+EOF. OPEN and READ up to 262,144 bytes cost 4 (pair, status and fetch or
+read proof). Larger reads can add calls (§6). Subtract 2 on a hit.
+
+| Command and trace used for the estimate | Fresh routes | Kept routes cold | Kept routes repeat |
+|---|---:|---:|---:|
+| `ls` 768, B10 GNU model mix: 2 LOOKUP, 3 status-only requests and 3 pages including EOF | 31 + kinds | 17 + kinds | 15 + kinds |
+| `ls` 768, same non-page mix with six pages of 128 names and EOF | 71 | 49 | 47 |
+| `ls -l` 768, lab call mix: 1,543 LOOKUP, 771 status-only requests, 7 pages and 24 kind calls | 10,080 | 5,440 | 5,438 |
+| 64 small files, each with 2 LOOKUP, OPEN, one data READ and one EOF READ | 1,408 | 770 | 768 |
+| One 4,500,000-byte file, 2 LOOKUP, OPEN, 1,099 data READs of up to 4,096 bytes and one EOF READ | 4,414 | 2,210 | 2,208 |
+
+Add 24 or 25 kind calls for B10's page split, or four per nonempty page
+with 128 names. `ls -l` has 2,321 pairs and 1,550 whole directory fetches.
+Small and large file traces need 320 and 1,103 fresh pairs. Record actual
+traces, including any extra stat calls or refreshes.
+
+#### Mount service
 
 For idle service, record the wait, receipt, claim and stop order. Use
 [seams 5.7a, point 8](seams-and-scheduling.md#57a-the-linux-mount-owners-wait)
@@ -2304,6 +2405,12 @@ Accept the launcher specification required by ADR 0020 decision 4 before writing
   source with and without a read-only copy of the target. Record the entry,
   text, accepted locations and first root call or refusal (#80).
 - ADR 0016 changes: 5.6, 5.7, 5.8, point 8, and 5.9 rest on it.
+- ADR 0021 point 1: the venue or the reader changes, or the paired run
+  saves too few calls.
+- ADR 0021 point 4: the charged layout or measured peak fails the
+  account's limits.
+- Before any use outside the trial, decide how the client learns of a move
+  sooner.
 
 ## 12. Sources
 
@@ -2325,6 +2432,7 @@ Accept the launcher specification required by ADR 0020 decision 4 before writing
 | D13 | DECISION | [ADR 0020](../adr/0020-personal-read-only-mount.md) | Personal scope notes in 1, 5.1, 5.11, 5.13, 8 and 13 |
 | D14 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md), points 2 and 7, closed list and changes | 5.4a |
 | P1 | OBSERVED | Emulated notice trials, kernel builds and results in 12.1 | 5.4a |
+| D15 | DECISION | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1–5, Gates and Trial measurement | 1–3, 5.1–5.2, 5.6, 5.8–5.9, 5.11, 6, 8–11 |
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
 | B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |

@@ -11,6 +11,9 @@ design issue of its own. The record was amended 2026-12-27 (#606)
 and 2026-12-29 (#625). Partly superseded by
 [ADR 0019](0019-kept-listings-lab-trial.md), 2026-12-29 (#41), for the lab
 trial alone, as its "What it supersedes" states.
+Partly superseded by [ADR 0021](0021-kept-volume-routes-lab-trial.md),
+2026-12-30 (#41), for the kept-route trial alone, as its "What it supersedes"
+states.
 Class S. Where nothing may be kept between requests, it partly supersedes C22,
 point 7 (Firm), and C20, point 1 (Working), of
 [ADR 0004](0004-architecture.md). It also says how L1, point 2 (Firm), and C46,
@@ -82,6 +85,8 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      known difference ends the handle, also when other evidence is missing.
      Missing evidence is never taken for a match; alone, it refuses the
      operation and leaves the handle.
+     In the route trial a pair borrowed under [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes)
+     counts as the request's own evidence.
    - **Rights.** Every page needs a current rights grant on the live directory
      (C22, point 6).
    - **Left to the specification of each such mount:** how cookies are told
@@ -149,6 +154,9 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      purpose keeps its opener's (C18, point 3). No request made under a
      credential uses it (C19, point 1). Kept location evidence chooses no
      server: that stays with C33, point 7.
+     [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes) lets
+     the route trial keep a pair and use it to choose a server. A handle's
+     open evidence only compares.
    - **Left to the specification of each such mount:** how a lookup is recorded
      and checked, and how the binding's reference is checked when an open claims
      its reply. vfs-contract.md, section 13, Q11 and Q12, stay open here. No
@@ -229,6 +237,9 @@ C22, point 6, and the last sentence of C22, point 7, are applied.
 
 The lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) records its
 exceptions to points 1 and 3 in its supersession sweep.
+
+The separate route trial of [ADR 0021](0021-kept-volume-routes-lab-trial.md#supersession-sweep)
+records its exceptions to points 1 and 3 in its supersession sweep.
 
 **Who decides.** As the status line says. All of the text but the owner's two
 paragraphs was written by `claude-code:claude-opus-5-6`.
