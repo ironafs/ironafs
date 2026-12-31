@@ -195,6 +195,16 @@ slots and 240 B for one candidate (first mount §6, A10a), up to 720 B more
 for a sized peak of 55,487,993 B. Measure decoder, transport and reply
 storage too.
 
+[Proposed ADR 0022](../adr/0022-kept-directory-names.md) uses the
+[224 KiB allowance](cache.md#52-caps), plus one 240-byte route slot
+and one 240-byte candidate. Adding all three charges to the base peak
+bounds the sized items at 55,717,129 B. Include staged images in the
+two slots. The whole-fetch comparison buffer, proof references and
+fixed state use the allowances in cache §5.2. Kind calls share the
+existing one-batch workspace. Measure steady charge, overlapping peak
+and anonymous RSS with the exact revision, and observe receipts at
+refusal and teardown as in A2–A4 and KN4.
+
 [OWN] 128 MiB is the smallest evaluated ceiling that fits the sized full
 lab workload. Open safety layouts in 4.2, allocator excess, simultaneous
 requests, startup and reload, long-lived queues, first kept answers and

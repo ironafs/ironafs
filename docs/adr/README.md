@@ -28,6 +28,7 @@ decides anything that is hard to change later.
 | [0019](0019-kept-listings-lab-trial.md) | Kept listings in the anonymous lab trial | accepted 2026-12-29 (#41), in effect with the owner's approval of its merge |
 | [0020](0020-personal-read-only-mount.md) | A personal, read-only Linux mount | accepted 2026-12-29 (#634) |
 | [0021](0021-kept-volume-routes-lab-trial.md) | Kept volume routes in the anonymous lab trial | accepted 2026-12-30 (#41), in effect with the owner's approval of its merge |
+| [0022](0022-kept-directory-names.md) | Names from kept directories in one lab build | proposed 2026-12-31 (#41) |
 
 ## How an ADR is made
 

@@ -19,6 +19,7 @@ the reader's context and the volume's incarnation.
 | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1 and 5 | Working, Firm | “Ordinary use needs its own approval.” “Use separate builds for the two trials.” |
 | ADR 0021, points 2 and 3 | Firm | “A hit never renews it. An earlier-sent answer never displaces a later-sent one.” “An identity refusal under first mount §5.6 point 2 or 5 bars admission.” |
 | ADR 0021, point 4 | Working | “Charge exactly 240 bytes per kept pair, at most two, to the process byte account.” |
+| [ADR 0022](../adr/0022-kept-directory-names.md) | Firm and Working as marked | Proposed combined build. Use §§5.2 and 5.6 for proof, slots and name answers. |
 | ADR 0016 points 1 and 3, ADR 0019 | Firm and Working as marked | The open's incarnation check and fresh-page rules stand subject to the trial's listed exceptions. |
 
 ## 2. Scope
@@ -26,7 +27,8 @@ the reader's context and the volume's incarnation.
 In the [lab trial of ADR 0019](../adr/0019-kept-listings-lab-trial.md),
 use the one-volume mode without crossing replay. LOOKUP stays fresh.
 The separate [route trial](../adr/0021-kept-volume-routes-lab-trial.md)
-uses §5.5a alone. Other modes follow the [first mount](first-read-only-mount.md).
+uses §5.5a alone. The proposed combined build of ADR 0022 uses both
+sections and §5.6.4 in the one-volume mode. Other modes follow the [first mount](first-read-only-mount.md).
 
 ## 3. The design in short
 
@@ -82,14 +84,27 @@ No wire or disk layout is introduced.
    Use the [process byte account](process-byte-account.md), §§2–4,
    for capacity, overlapping allocations and startup safety storage.
    Charge the driver's encoding scratch and reply copy under §3 of
-   that specification. Reserve fresh room first. Retention pressure
-   takes the fresh path. Required nodes and handles still without room
+   that specification. In the combined build use exactly 16 bytes per
+   index record: 4 each for name offset, vnode and uniquifier, 2 for
+   name length and 2 for padding. For checked extent B and N records,
+   charge B bytes of raw image and 16 × N for the index. Maximum
+   capacities are 51,200 and 25,600 bytes, or 76,800 per image including
+   zero kept kind bytes. A 768-name image with both dots uses 12,320
+   index bytes at exact capacity. Fixed state uses the existing metadata
+   allowance. Reserve fresh room first. Retention pressure takes the
+   fresh path. Required nodes and handles still without room
    after eligible eviction give `Busy` (C11.10).
 2. `[ADR 0019 point 3: Working]` Apply the first-send bound to each
    supporting observation, including location pairs, grants and image data.
    Each proof expires at its earliest such deadline or earlier promise,
-   grant, permit or lab expiry. Expiry takes effect at equality. Later
-   observations do not renew it.
+   grant, credential, permit or lab expiry. Expiry takes effect at equality. Later
+   observations do not renew it. In the combined build retain each
+   borrowed route's serial and end with the dependent proof and check the
+   same live slot at use and claim. Replacement or removal ends proof
+   that names its serial. A bare route can survive a count change;
+   an open or image made using it still needs the count and period
+   from that route's original 527. A crossed route can select a server
+   under §5.5a only for fresh work and supplies no new retained proof.
 
 ### 5.3 Versions
 
@@ -175,6 +190,25 @@ age, admission order, expiry and comparison are pure state in
    slot or reserves the oldest defeated or expired unpinned slot.
    Reservation leaves its image available for the whole-fetch comparison.
    Free expired unpinned images in idle work subject to §5.6.2 point 3.
+4. **Combined build.** In place of the run-fixed choice, admit ordinary
+   directories, including the volume root, by the full key. Extend the
+   [44-byte incarnation record key](volume-incarnation.md#512-the-evidence-record)
+   with binding, security class, level and suite, local incarnation and
+   vnode and uniquifier. Match the full key, including all 16 configuration
+   generation octets. Retain the checked directory version and extent
+   alongside it. One eligible image can serve both operations if it
+   independently qualifies for each.
+   Prefer an eligible matching image. Use at most one image per full
+   directory key. For a fill replace that key's unpinned, unreserved
+   image first. If the key is new, take a free slot, then the oldest
+   defeated or expired unpinned and unreserved image, then the oldest
+   eligible one that is unpinned and unreserved. Order by accepted
+   installation. Hits leave the order alone. Compare under §5.6.2
+   before reclaim. Use the comparison buffer until a slot and its
+   capacity are available. When the slot is protected or room is
+   refused, serve fresh. A working listing keeps its pin
+   through expiry and EOF until the endings in point 2 or ADR 0019
+   point 2. A LOOKUP holds its own slot reservation through settlement.
 
 #### 5.6.2 Evidence and comparison
 
@@ -192,7 +226,10 @@ age, admission order, expiry and comparison are pure state in
    defeats kept listing grants for that directory. Apply T8 first to a
    lower version than any image under wide suspicion. Otherwise a listing
    refusal under [first mount §5.8 point 2](first-read-only-mount.md#58-operations)
-   gives `Access` before a version-based `Stale`. Apply C25.4 and
+   gives `Access` before a version-based `Stale`. In the combined build
+   defeat a kept Lookup grant on checked denial or undecided Lookup
+   on that same directory. For LOOKUP apply the same T8, rights and
+   version ordering. Apply C25.4 and
    [ADR 0019 point 2](../adr/0019-kept-listings-lab-trial.md#decision)
    even on `Access`.
 3. `[ADR 0019 point 2: Firm]` Compare each authorised whole fetch,
@@ -224,9 +261,37 @@ age, admission order, expiry and comparison are pure state in
    for listing, including EOF. Apply §5.6.2 to each reply. If fresh proof
    passes, equal incarnation, version, extent and bytes permit this server-backed page
    alone under its single-use grant. The pin remains and gains no new proof.
+   In the combined build first mount §5.6 point 10 permits a live route
+   for that fresh fetch.
 3. `[OWN]` Use [first mount §5.5](first-read-only-mount.md#55-what-the-driver-must-offer)
    for retry, claim and settlement. Spend any drawn mark even if the
    attempt is unaccepted.
+
+#### 5.6.4 Kept name lookup
+
+1. After request admission and drain, check the exact parent and a
+   positive, live `Lookup` grant of this reader in the proof metadata
+   before consulting the image bytes or name index. Use only the complete directory validated under
+   §5.4 and §5.6.2. Compare the requested component as in a fresh lookup.
+   An exact miss gives `NotFound` with the parent proof. An exact hit
+   supplies the child's full file id for the fresh child status and the
+   ordinary kind, extent, attributes and refusal checks. A child
+   refusal does not prove absence from the parent. Use neither a
+   kind hint nor the parent's grant as child authority. Special names
+   and crossings follow the first mount's existing rules.
+2. An authorised fresh LOOKUP can fill its parent's image, with its
+   planning and agreeing data statuses, checked whole bytes and positive
+   Lookup grants and qualified promises on both. A fresh listing fill
+   can also qualify for Lookup, and a lookup fill for pages, by
+   independently checking both statuses for that operation. Missing or
+   undecided authority for another operation grants nothing for it.
+   Use §5.6.2 before staging. Install only on accepted claim and
+   settlement of the original answer, including a checked absence.
+   The answer keeps its fresh evidence if a fill cannot be installed.
+3. Recheck the parent after waits and with the child's proof at the last
+   check in [first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
+   A fresh-work retry uses first mount §5.5. A bare cache miss or missing
+   grant goes directly to the fresh path and asserts no absence.
 
 ## 6. Arithmetic
 
@@ -258,6 +323,7 @@ or a forged answer can leave visible.
 | ADR 0021 points 1 and 5, trial scope and separate builds | 2, 5.5a | [VR1](first-read-only-mount.md#kept-volume-routes) |
 | ADR 0021 points 2–3, age, admission order and comparison | 5.5a | VR2–VR8 |
 | ADR 0021 point 4, pure state and bounded capacity | 5.5a | Byte account A1, VR9 |
+| ADR 0022, combined proof, names and slot order | 5.2, 5.6 | [KN1–KN6](first-read-only-mount.md#kept-directory-names) |
 
 ## 10. Tests
 
@@ -324,6 +390,7 @@ Also revisit if a fitted reply exceeds its bounds or if:
 | A | DECISION | [ADR 0004](../adr/0004-architecture.md), points in §1; [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3; [ADR 0019](../adr/0019-kept-listings-lab-trial.md) | 1–9 |
 | B | DECISION | [Callbacks](callbacks.md#the-single-threaded-mount), §§5.1.1, 5.1.4 and Q1; [first mount](first-read-only-mount.md), §§5.2, 5.5–5.11 and 12.1; [incarnation](volume-incarnation.md), §§4, 5.4 and 5.6 | 4–10 |
 | C | DECISION | [VL/FS reads](vl-fs-read.md#57-operation-grants), §5.7 | 5.4, 5.6, 7 |
+| E | PROPOSED | [ADR 0022](../adr/0022-kept-directory-names.md) | 1–5, 9 |
 | D | DECISION | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md#decision), points 1–5 | 1, 2, 5.5a, 9, 11 |
 
 What was not used. No source of another implementation was used. This
@@ -339,6 +406,7 @@ The trial call counts are predictions for that request stream.
 The [ADR's named gates](../adr/0019-kept-listings-lab-trial.md#gates) hold
 the trial until the specified evidence exists. TODO(#41) Track promise
 qualification and the paired runs with their call counts and memory.
+ADR 0022 specifies the measurements for kept names and kind qualification.
 
 ## 14. Review
 
