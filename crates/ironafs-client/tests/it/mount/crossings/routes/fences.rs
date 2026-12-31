@@ -9,7 +9,10 @@ use crate::script::callback;
 #[test]
 fn object_refusals_and_read_end_require_the_borrow_through_claim() {
     for single in [true, false] {
-        for case in ["absent", "denied", "eof", "empty"] {
+        for (event, case) in ["live", "end", "after", "break"]
+            .into_iter()
+            .flat_map(|event| ["absent", "denied", "eof", "empty"].map(|case| (event, case)))
+        {
             let rig = Rig::new();
             let account = Account::new(ROOM);
             let mut service = owner(&rig, &account);
@@ -23,8 +26,10 @@ fn object_refusals_and_read_end_require_the_borrow_through_claim() {
                 rig.fs(&proof);
                 let file = rig.open_prepared_file(&mut mount, node);
                 let before = rig.calls().len();
+                rig.time.advance(Duration::from_secs(27));
                 rig.script.would_block();
                 rig.fs(&status);
+                receive_before_end(&rig, 30_000_000_000);
                 rig.fs(&proof);
                 let Reply::Data(data) = rig.read(&mut mount, &file, node, 4, 1).outcome.unwrap()
                 else {
@@ -36,8 +41,10 @@ fn object_refusals_and_read_end_require_the_borrow_through_claim() {
                 let handle = rig.open_directory(&mut mount);
                 let cookie = identity::directory_cookie(&rig, &mut mount, &handle, ROOT);
                 let (status, data) = rig.directory(21);
+                rig.time.advance(Duration::from_secs(27));
                 rig.script.would_block();
                 rig.fs(&status);
+                receive_before_end(&rig, 30_000_000_000);
                 rig.fs(&data);
                 let before = rig.calls().len();
                 assert_eq!(
@@ -48,7 +55,9 @@ fn object_refusals_and_read_end_require_the_borrow_through_claim() {
             } else {
                 fill(&rig, &mut mount);
                 let before = rig.calls().len();
+                rig.time.advance(Duration::from_secs(27));
                 rig.script.would_block();
+                receive_before_end(&rig, 30_000_000_000);
                 let (status, data) = rig.directory(21);
                 if case == "absent" {
                     rig.fs(&status);
@@ -64,13 +73,21 @@ fn object_refusals_and_read_end_require_the_borrow_through_claim() {
                     assert_eq!(&rig.calls()[before..], [132]);
                 }
             }
-            rig.script.read(suspect());
-            assert_eq!(
-                mount.check(HeldReply::Answer),
-                Err(VfsError::Stale),
-                "{case}"
-            );
-            mount.settle(SettledReply::NotAccepted);
+            if event == "break" {
+                rig.script.read(suspect());
+            }
+            let (at, expected) = match event {
+                "live" => (29_999_999_999, Ok(())),
+                "end" => (30_000_000_000, Err(VfsError::Stale)),
+                "after" => (30_000_000_001, Err(VfsError::Stale)),
+                _ => (29_999_999_999, Err(VfsError::Stale)),
+            };
+            claim_at(&rig, &mut mount, at, expected);
+            mount.settle(if expected.is_ok() {
+                ACCEPTED
+            } else {
+                SettledReply::NotAccepted
+            });
             assert!(!mount.end());
         }
     }
@@ -132,10 +149,24 @@ fn final_drain_fences_status_and_listing_without_retiring_bare_pairs() {
                 });
                 assert!(!mount.end());
                 let next = rig.calls().len();
+                if event == "break" {
+                    rig.script.would_block();
+                    rig.abort(-1);
+                    refused(attributes(&rig, &mut mount), VfsError::Protocol);
+                    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+                }
                 warm(&rig);
                 attributes(&rig, &mut mount).outcome.unwrap();
                 finish(&mut mount, HeldReply::Answer, ACCEPTED);
-                assert_eq!(&rig.calls()[next..], [132], "{event}");
+                assert_eq!(
+                    &rig.calls()[next..],
+                    if event == "break" {
+                        &[132, 132][..]
+                    } else {
+                        &[132][..]
+                    },
+                    "{event}"
+                );
             }
         }
     }

@@ -65,6 +65,29 @@ fn warm(rig: &Rig) {
     rig.fs(&rig.frames.replies[2]);
 }
 
+// Refresh empty-receive evidence while the final file reply is still pending.
+fn receive_before_end(rig: &Rig, end: u64) {
+    let mut at = rig.time.sample().unwrap().boot.as_nanos();
+    while at < end - 500_000_000 {
+        at = (at + 500_000_000).min(end - 500_000_000);
+        let time = rig.time.clone();
+        rig.script.after_queued_reads(move || {
+            time.advance(Duration::from_nanos(
+                at - time.sample().unwrap().boot.as_nanos(),
+            ));
+        });
+        rig.script.would_block();
+        rig.script.would_block();
+    }
+}
+
+fn claim_at(rig: &Rig, mount: &mut Runner<'_, '_>, at: u64, expected: Result<(), VfsError>) {
+    rig.time.advance(Duration::from_nanos(
+        at - rig.time.sample().unwrap().boot.as_nanos(),
+    ));
+    assert_eq!(mount.check(HeldReply::Answer), expected, "claim at {at}");
+}
+
 #[test]
 fn cold_then_borrow_then_drop_before_end() {
     for single in [true, false] {
@@ -73,7 +96,6 @@ fn cold_then_borrow_then_drop_before_end() {
         let mut owner = owner(&rig, &account);
         let before = account.reserved();
         let mut mount = trial_for(&rig, &mut owner, single);
-        let started = rig.calls().len();
         assert_eq!(account.reserved(), before);
         rig.queue(&[&rig.frames.replies[2]]);
         attributes(&rig, &mut mount).outcome.unwrap();
@@ -82,7 +104,13 @@ fn cold_then_borrow_then_drop_before_end() {
         assert_eq!(account.reserved(), before + 240);
         warm(&rig);
         attributes(&rig, &mut mount).outcome.unwrap();
-        assert_eq!(&rig.calls()[started..], [527, 533, 132, 132]);
+        let mut expected = if single {
+            vec![527, 533, 132]
+        } else {
+            vec![527, 533, 527, 533, 132, 132]
+        };
+        expected.extend([527, 533, 132, 132]);
+        assert_eq!(rig.calls(), expected);
         assert_eq!(mount.check(HeldReply::Answer), Ok(()));
         drop(mount);
         assert_eq!(account.reserved(), before);
@@ -237,7 +265,7 @@ fn expiry_on_handoff_or_wait_cancels_and_retires() {
 #[test]
 fn expiry_at_claim_and_original_deadline() {
     for single in [true, false] {
-        for (seconds, expected) in [(3, VfsError::Stale), (20, VfsError::TimedOut)] {
+        for offset in [-1_i64, 0, 1, 17_000_000_000] {
             let rig = Rig::new();
             let account = Account::new(ROOM);
             let mut owner = owner(&rig, &account);
@@ -245,12 +273,27 @@ fn expiry_at_claim_and_original_deadline() {
             fill(&rig, &mut mount);
             let before = rig.calls().len();
             rig.time.advance(Duration::from_secs(27));
-            warm(&rig);
+            rig.script.would_block();
+            receive_before_end(&rig, 30_000_000_000);
+            rig.fs(&rig.frames.replies[2]);
             attributes(&rig, &mut mount).outcome.unwrap();
             assert_eq!(&rig.calls()[before..], [132]);
-            rig.time.advance(Duration::from_secs(seconds));
-            assert_eq!(mount.check(HeldReply::Answer), Err(expected));
-            mount.settle(SettledReply::NotAccepted);
+            let expected = match offset {
+                -1 => Ok(()),
+                17_000_000_000 => Err(VfsError::TimedOut),
+                _ => Err(VfsError::Stale),
+            };
+            claim_at(
+                &rig,
+                &mut mount,
+                30_000_000_000_u64.checked_add_signed(offset).unwrap(),
+                expected,
+            );
+            mount.settle(if expected.is_ok() {
+                ACCEPTED
+            } else {
+                SettledReply::NotAccepted
+            });
             assert!(!mount.end());
         }
     }
@@ -258,7 +301,7 @@ fn expiry_at_claim_and_original_deadline() {
 
 #[test]
 fn repeat_rechecks_route_margin() {
-    for single in [true, false] {
+    for single in [false, true] {
         for remaining in [49, 50] {
             let rig = Rig::new();
             let account = Account::new(ROOM);
@@ -278,12 +321,25 @@ fn repeat_rechecks_route_margin() {
             let attempts = &trace[before..];
             let first = &attempts[0].0;
             assert_eq!(
-                attempts
-                    .iter()
-                    .filter(|(p, _)| p[4..12] == first[4..12])
-                    .count(),
-                if remaining == 49 { 1 } else { 2 },
-                "single={single}, {remaining} ms left"
+                (
+                    rig.calls().len() - before,
+                    attempts
+                        .iter()
+                        .filter(|(p, _)| p[4..12] == first[4..12])
+                        .count()
+                ),
+                (
+                    if remaining == 49 {
+                        1
+                    } else if single {
+                        3
+                    } else {
+                        2
+                    },
+                    if remaining == 49 { 1 } else { 2 }
+                ),
+                "single={single}, {remaining} ms left: {:?}",
+                &rig.calls()[before..]
             );
         }
     }
@@ -553,6 +609,18 @@ fn open_difference_finishes_one_handle_and_keeps_the_pair() {
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         refused(rig.page(&mut mount, &old, ROOT, cookie), VfsError::Stale);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        let calls = rig.calls().len();
+        assert_eq!(
+            (
+                rig.page(&mut mount, &old, ROOT, Cookie::START)
+                    .outcome
+                    .err(),
+                rig.calls().len()
+            ),
+            (Some(VfsError::Stale), calls),
+            "finished handle refuses START without a call",
+        );
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
         if let Some(sibling) = sibling {
             warm(&rig);
             rig.information(&mut mount, &sibling, ROOT).outcome.unwrap();
@@ -726,7 +794,10 @@ fn every_later_chunk_and_target_location_call_observes_the_end() {
 
 #[test]
 fn earliest_of_two_borrows_wins_in_both_orders() {
-    for renew in [false, true] {
+    for (renew, offset) in [false, true]
+        .into_iter()
+        .flat_map(|renew| [-1_i64, 0, 1].map(|offset| (renew, offset)))
+    {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut owner = owner(&rig, &account);
@@ -741,11 +812,26 @@ fn earliest_of_two_borrows_wins_in_both_orders() {
         if renew {
             rig.location(&rig.frames.replies[0], Some(&rig.frames.replies[1]));
         }
-        edge(&rig, false);
+        let end = if renew {
+            35_000_000_000
+        } else {
+            30_000_000_000
+        };
+        rig.script.would_block();
+        replay::queue_holder(&rig, TARGET);
+        receive_before_end(&rig, end);
+        rig.fs(&rig.directory(31).0);
         entry(lookup(&rig, &mut mount, ROOT));
-        rig.time
-            .advance(Duration::from_secs(if renew { 7 } else { 3 }));
-        assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
+        claim_at(
+            &rig,
+            &mut mount,
+            end.checked_add_signed(offset).unwrap(),
+            if offset < 0 {
+                Ok(())
+            } else {
+                Err(VfsError::Stale)
+            },
+        );
     }
 }
 

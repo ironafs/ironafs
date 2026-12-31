@@ -549,6 +549,10 @@ fn first_send_order_and_borrow_prevent_wrong_replacement() {
     let mut request = restart_request(&mut routes, RequestMode::Serving);
     borrow_root(&mut request, &now, deadline(u64::MAX), serial);
     assert_eq!(
+        install(&mut request, &replies(ROOT, 1, 4 * SECOND), &now),
+        Ok(None)
+    );
+    assert_eq!(
         install(&mut request, &replies(ROOT, 4, 5 * SECOND), &now),
         Ok(None)
     );
