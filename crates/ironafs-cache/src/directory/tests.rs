@@ -371,15 +371,15 @@ fn checked_fetch_compares_defeated_and_staged_images() {
     }
 }
 
-#[test]
-fn fill_cannot_install_if_comparison_image_was_reclaimed() {
-    let account = Account::new(TRIAL_BYTES);
-    let mut store = store(&account);
-    let first = status(key(), 1);
+#[track_caller]
+fn begin_fill_then_reclaim_comparison_image(
+    store: &mut DirectoryStore<'_>,
+    first: DirectoryStatus,
+) -> (LiveProofs, usize, usize) {
     let mut live = live(first.key);
-    install_with_cap(&mut store, HANDLE, first, 1, &live, Duration::from_secs(8));
+    install_with_cap(store, HANDLE, first, 1, &live, Duration::from_secs(8));
     assert_eq!(
-        observe(&mut store, first, None, Decision::Denied, false),
+        observe(store, first, None, Decision::Denied, false),
         ObservationUse::Reject(VfsError::Access)
     );
     store.release(HANDLE);
@@ -395,8 +395,18 @@ fn fill_cannot_install_if_comparison_image_was_reclaimed() {
     );
     assert!(!store.begin_reuse(HANDLE, &live));
     assert!(store.begin_fill(HANDLE, &live));
+    let before_reclaim = store.account.reserved();
     live.now = seconds(9);
     store.reclaim_expired(live.now);
+    (live, before_reclaim, store.account.reserved())
+}
+
+#[test]
+fn fill_cannot_install_if_comparison_image_was_reclaimed() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = store(&account);
+    let first = status(key(), 1);
+    let (live, ..) = begin_fill_then_reclaim_comparison_image(&mut store, first);
     assert!(!store.settle_start(false));
     assert!(!store.begin_fill(HANDLE, &live));
     assert_eq!(
@@ -1609,34 +1619,23 @@ fn request_end_unblocks_start_after_an_unfinished_fill() {
     let first = status(key(), 1);
     for reclaim in [false, true] {
         let mut store = store(&account);
-        let mut live = live(first.key);
-        let base = account.reserved();
-        if reclaim {
-            install_with_cap(&mut store, HANDLE, first, 1, &live, Duration::from_secs(8));
+        let live = if reclaim {
+            let base = account.reserved();
+            let (live, before_reclaim, after_reclaim) =
+                begin_fill_then_reclaim_comparison_image(&mut store, first);
+            assert_eq!(before_reclaim, base + IMAGE_BYTES);
+            assert_eq!(after_reclaim, base);
+            live
+        } else {
+            let live = live(first.key);
             assert_eq!(
-                observe(&mut store, first, None, Decision::Denied, false),
-                ObservationUse::Reject(VfsError::Access)
+                store.admit_open(HANDLE, first, Some(proof(first, false)), &live),
+                ObservationUse::Proceed
             );
-            store.release(HANDLE);
-            live.now = seconds(8);
-        }
-        assert_eq!(
-            store.admit_open(
-                HANDLE,
-                first,
-                Some(proof_at(first, &live, false, CAP)),
-                &live
-            ),
-            ObservationUse::Proceed
-        );
-        assert!(!store.begin_reuse(HANDLE, &live));
-        assert!(store.begin_fill(HANDLE, &live));
-        if reclaim {
-            assert_eq!(account.reserved(), base + IMAGE_BYTES);
-            live.now = seconds(9);
-            store.reclaim_expired(live.now);
-            assert_eq!(account.reserved(), base);
-        }
+            assert!(!store.begin_reuse(HANDLE, &live));
+            assert!(store.begin_fill(HANDLE, &live));
+            live
+        };
         assert!(!store.begin_fill(HANDLE, &live), "reclaimed: {reclaim}");
         store.end_request();
         assert!(store.begin_fill(HANDLE, &live), "reclaimed: {reclaim}");
