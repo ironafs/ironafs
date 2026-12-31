@@ -1230,6 +1230,7 @@ encoding is the simulator's specification's.
    |---|---|---|---|---|---|---|
    | Open | Yes | Yes | FS | FS | N7 now | — |
    | Outgoing DATA hand-off | Yes | Yes | FS | FS | Yes | Yes |
+   | Outgoing DATA 1 retransmission | Yes | Yes | FS | FS | Yes | Yes |
    | ACK for request-ack (reason 1) | Yes | Yes | FS | FS | Yes | Yes |
    | Pace or delay ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
    | PING response ACK (reason 7) | Yes | Yes | FS | FS | Yes | Yes |
@@ -1254,7 +1255,14 @@ encoding is the simulator's specification's.
      sample before any later action. Check the
      planning ticket before hand-off and the fileserver fence on
      success ([callbacks.md](callbacks.md#511-framing-and-registration),
-     5.1.1, point 2). For DATA apply the send bracket and margin below.
+     5.1.1, point 2). For first DATA hand-off apply the send bracket
+     and margin below. For an outgoing DATA 1 retransmission, check
+     deferred retirement, cancel, fresh sample, doubt and deadline
+     with zero margin; skip the first-send margin, socket-gap
+     freshness and planning or earlier-ticket rebinding, and keep
+     `first_sent` and the handed ticket unchanged. `WouldBlock` drops
+     the retransmission under [rx.md](rx.md), 5.12, point 4; a guard
+     refusal ends the handed call as `NoReply`.
      A missing or doubtful post sample, or one at or past the deadline,
      fixes the handed send's verdict at `NoReply(Deadline)`. A clock
      failure after an on-time hand-off gives `NoReply(ClockFailed)`.
@@ -1522,7 +1530,8 @@ encoding is the simulator's specification's.
    (default false; only the direct Linux IPv4 link opts in, and an
    opted-in transport remembered as clock-only stays out); a socket
    wait is a candidate only with an opted-in transport, a live handed
-   call, pacing clear, and every present due (saved and current) at
+   call, pacing clear, and every present due (saved and current,
+   including any awake request DATA 1 retransmission due) at
    least 10 ms away from the tick sample; otherwise (including the
    default, model and non-Linux transports) go directly to the existing
    clock wait unchanged (at most 1 ms, same arrival stamp, constructor

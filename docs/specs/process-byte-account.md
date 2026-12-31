@@ -175,7 +175,10 @@ It models the capped replacements in 3.5 and startup storage in 4.2.
 Allocate the currently growing kind-failure queue at its existing cap at
 startup and the replay, ticket and proof buffers to their caps at request
 admission within `PROOF_BYTES`. The read and listing envelopes count both
-copies when Rx payload or listing scratch grows. Use capped doubling for
+copies when Rx payload or listing scratch grows. Retaining up to
+1,416 B of single-packet request payload in Rx until receipt of
+sequence 1 is proven or the call ends adds no peak above the existing
+request-start envelope when released before reply storage grows. Use capped doubling for
 the core listing and ID vectors and the FUSE borrowed dirent index. Core
 vectors finish growing before the index starts. Their combined allowance
 covers the index's growth and the optional kind hints. FUSE grows
