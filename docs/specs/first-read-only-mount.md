@@ -47,7 +47,10 @@ this mount only.
 | [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6 | among them point 2: "A connection that is no longer permitted ends, and nothing more is sent on it" | Firm | 5.4, 5.10 |
 | ADR 0015, "Prerequisites" | Lab mount evidence for rows 1, 1a and 2 on the exact revision and the owner's approval for each run | Working | 5.11 |
 | ADR 0016, point 3, lab crossing | Bounded chains with their own identity and lifetime, and the open handle's location evidence for each chain volume, under ADR 0015 | Working | 5.1, 5.2, 5.6 to 5.8 |
-| [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md) | Bounded anonymous route reuse in the isolated lab. | Firm and Working as marked | 5.2, 5.6, 10.5 |
+| [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1 and 5 | “Use the existing venue, endpoints, cutoff and approval of each run.” “Use separate builds for the two trials.” | Working, Firm | 2, 5.6, 5.11 |
+| ADR 0021, point 2 | “Its age limit is 30 boot seconds from the first send of 527.” “Once a request borrows a pair, all later calls and proofs end by the earliest borrowed route end.” | Firm | 5.2, 5.6 |
+| ADR 0021, point 3 | “A differing entry retires and is never installed.” “A failed file call supplies no location evidence, evicts no pair and prompts no location call.” | Firm | 5.6 |
+| ADR 0021, point 4 | “Charge exactly 1,024 bytes per kept pair, at most two, to the process byte account.” “Reserve fresh work first.” | Working | 5.6, 6 |
 | [ADR 0019](../adr/0019-kept-listings-lab-trial.md), points 1 and 2 | “Each page, including EOF, needs current listing authority” and a checked incarnation change has one retirement rule. | Firm | 5.2, 5.6 |
 
 **Not kept, and so a limit on use (5.11).** C15, point 2, and the last sentence
@@ -157,7 +160,7 @@ purges, writes, other systems or layers in their own process.
    directory buffers or mount-text buffers for the last check. The checked
    observations and their links to the calls suffice. Release the proof at
    settlement. The read, directory and Rx buffer limits still apply. In the
-   route trial allow a separate 3,072-byte request workspace under A10a.
+   route trial allow one candidate under A10a.
 9. **Kind time** `[OWN]`. The initial interval for kind work is at
    least 500 ms (5.9, point 9).
 
@@ -668,8 +671,8 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    Discard both location answers and the second root's identity. A qualified
    replacement of the second volume before its first crossing can be entered.
 2. **Every server-backed request asks again** `[OWN]`, subject to
-   point 9 in the route trial. In the one-volume
-   case look up the configured name. The new entry alone chooses the server.
+   point 9 in the route trial. In the one-volume case look up the
+   configured name. The new entry alone chooses the server.
    If its read/write id is known (point 4) and differs from the volume of
    the node or handle at hand, the name now stands for another volume:
    `Stale`, and no file server is called.
@@ -706,11 +709,11 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    ADR 0019, a location pair also supplies retained proof under 5.2.
    **Nothing is tried again after a server's refusal,** also with time left:
    no abort code has an established meaning yet (vl-fs-read.md, Q1, row 9), and
-   each new try would hold up all other programs. For the separate route
-   trial see point 9 for the bounded fresh location check.
+   each new try would hold up all other programs. The route trial keeps
+   pairs under point 9 and omits C33.7's refresh on “moved” or “offline”.
 4. **An open notes three values** `[ADR 0004 C13.1: Firm; ADR 0016, point 1:
-   Firm]` from the entry of its own request, and fails without all three.
-   In the route trial the request can obtain that entry under point 9.
+   Firm]` from its own entry or a pair borrowed under point 9. It fails
+   without all three.
    In the lab crossing it takes these from each distinct volume on the
    chain, including the binding volume. A value can be known only from a
    reply that the decoder accepted as a whole.
@@ -794,8 +797,7 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    any of its values. Use 5.10, point 2 for the link and 5.8, point 9 for
    the call error. A malformed reply, an unmapped abort or a timeout
    supplies only the generic call failure, even at the target. Do not
-   continue replay or try another location call after it. Point 9 allows one
-   fresh qualification after a fileserver call fails in the route trial.
+   continue replay or try another location call after it.
 7. **Location tickets** `[OWN]`. The entry call and the address call each need
    one, taken at hand-off: owner, connection, call, permit, deadline and its
    doubt. They carry no suspect count or period, since a file server's break
@@ -809,7 +811,8 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    names the entry call it was planned from. Its reply must repeat the
    server identity it asked for. The last check also requires that
    - the entry's volume is that of the `FileId` used in every file server call;
-   - every file server call went to the address that this request obtained.
+   - every file server call went to the address from this request's own
+     location calls or its pair borrowed under point 9.
 
    For two volumes bind each entry ticket to the exact configured name,
    decoded read/write id and UUID. Bind each address ticket to that name,
@@ -828,73 +831,38 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    restore in place under an open handle, which changes none of the three
    values; a move there and back between two uses; replies forged on the path.
 
-9. **Route trial** `[ADR 0021, points 1–4]`. Start with empty slots.
-   At each point 2 qualification, use a live pair for the exact configured
-   name or qualify it fresh. In two-volume mode keep the order of binding
-   name, replay and first use of the second name. Check recorded ids,
-   distinct ids, the common server UUID and the fixed peer on hits too.
-   Replay still checks the current holder, text, target root and rights.
-   A pair obtained on a miss can serve that request under its fresh tickets.
-   The retained limit applies to each use made by borrowing a saved pair.
-   Retain only a whole accepted pair with known open values, the qualified
-   read/write layout and a selected site without a release flag. Check the
-   original tickets, their links to each other and the live file connection
-   before retention. Neither startup pair is retained.
+9. **Route trial** `[ADR 0021, points 1–4]`. Keep no startup pair. At each
+   point 2 qualification, borrow a live pair for the exact name or qualify
+   it fresh. A pair with less than the send margin left at selection is a
+   miss. Keep point 2's order and identity checks, and the replay checks
+   of 5.8. On a miss the fresh tickets serve the request. Compare every
+   fresh checked entry under point 5 before any site refusal or 533.
+   Retain only a whole accepted pair with all open values, a qualified
+   read/write layout and no release flag on the selected site. Check both
+   original tickets and their pairing. Retain only with a live file link
+   to the qualified peer as in [cache §5.5a](cache.md#55a-kept-volume-routes).
 
-   - **Bound.** Follow [cache §5.5a](cache.md#55a-kept-volume-routes) for
-     slot identity and age. Before each dependent send attempt, use and
-     claim, check the slot and pair, name, reader, generation, binding,
-     endpoint and network, clock, links and permits. Match the selected
-     volume, site and peer to the call as in point 7. A dependent call's
-     deadline is the earlier of its usual deadline and the route end.
-     Apply all route ends to work that used more than one pair, including
-     replay and the final check. An unusable pair before work is a miss.
-     If it ends during work, refuse the dependent result as `Stale` unless
-     the request's deadline or stop rule decides first. Never attach fresh
-     proof to earlier file replies. A published node or handle is still an
-     identity and, for a handle, a ceiling on rights. On its next use the
-     route, own incarnation and fresh rights checks apply again.
-   - **Early end.** End the pair on an observed network change, clock fault
-     or changed clock doubt, endpoint change, loss of either server link or
-     permit, Closing or stop. The network hook records the change before
-     further use and fences a fresh pair in flight, even between 527 and
-     533. Use the fixed lab network and the owner's observation of changes.
-     A needed rebind stops the run. Apply point 5 to every fresh checked
-     entry before address selection or any missing-site refusal. The fixed
-     peer check still applies to 533 and has no second incarnation test.
-   - **Count and period.** Point 7 leaves a bare route's location tickets
-     independent of the suspect count and admission period. A file break
-     says nothing about a location reply. A count advance for a break,
-     reset, loss report or socket gap by itself can cross dependent file
-     tickets under callbacks §5.1.1 and 5.2 point 7, while the pair can
-     route new work. A count advance that also records a route-ending
-     event above ends the pair for that reason. A period change ends the
-     old admission and its file link. The retained proofs in ADR 0019
-     still bind both count and period at 527 under point 7.
-   - **Failed file call.** At settlement, a matched abort or a handed file
-     call with no reply or abort calls for fresh 527 and, if it qualifies,
-     533 for that call's volume. Spend one allowance for the entire mount
-     request before starting 527, even if nothing is sent. Use its original
-     deadline and cancellation, both send guards and the usual ordered
-     qualification. If a stop, send veto or lack of time prevents this,
-     finish under the rule that prevented it. Deferred kind retirement's
-     send stop in 5.10, point 2 also applies. A kind abort can use the
-     allowance before claim, with the affected kinds still unknown. Keep
-     the existing startup and file-repeat rules of 5.10, point 2. An abort
-     or missing reply gives no permission to repeat the file call. No
-     further location refresh follows a failure of the refresh itself.
-   - **Settlement.** An abort or lost call alone neither evicts a route nor
-     retires a handle or establishes a move. Apply normal link retirement
-     independently. Compare a fresh reply under point 5 even after link
-     loss, using the old words if held by this request. A checked difference
-     takes the `Stale` path with its deciding evidence. Otherwise preserve
-     the original settled error or held page, subject to its last check.
-     With a live file link, fresh qualification can supply a later route.
-     Keep the proof on any reply already held. After link loss do not open
-     a file connection solely to retain the result of this refresh. A forged abort can cost at most two
-     extra logical calls per request, including with two volumes or several
-     kind batches. The normal transport repeat caps apply within those
-     calls. No packets from this path are solicited while idle.
+   - **Bound.** Check the pair's slot, reader, binding, name, generations,
+     clock, links and permits before each later hand-off, use and claim.
+     Match volume, site and peer under point 7. Cap every later call of
+     the request, including the second name's location calls, and all
+     dependent proof by the earliest borrowed route end. A call prevented
+     or ended solely by that bound gives `Stale`. An ended route gives
+     `Stale` at use or claim unless the request deadline or stop decides first.
+     Never attach fresh proof to earlier file replies. A published node
+     or handle keeps its identity and the handle its rights ceiling.
+   - **Early end.** An observed network or endpoint change, clock fault or
+     changed clock doubt, loss of either link or permit, Closing or stop
+     ends the pair. The network hook fences use and in-flight pairs,
+     including between 527 and 533.
+   - **Count and period.** Point 7 leaves bare location tickets independent
+     of count and period. A break, reset, loss report or socket gap can
+     defeat file tickets alone under callbacks §5.1.1 and 5.2 point 7.
+     A period change ends the old file admission and its link.
+   - **File failure.** An abort, lost call or optional kind failure asks
+     for no location, evicts no pair and supplies no location evidence.
+     Settle as in 5.8–5.10. The pair can still route until it ends. If
+     normal settlement retires a link, the pair ends on that link loss.
 
 ### 5.7 Nodes and handles
 
@@ -1413,9 +1381,7 @@ The fit and cookie rules apply to both kinds.
    is stale at settlement, under the original deadline and with the same
    cancellation watch, location tickets and send guards. Discard only
    the crossed fileserver ticket. A crossed repeat refuses startup.
-   The route trial can make a fresh location qualification under 5.6,
-   point 9 after settling a call. The one-volume call retry follows
-   callbacks.md, 5.1.1, point 2.
+   The one-volume call retry follows callbacks.md, 5.1.1, point 2.
    It gives no new proof for any earlier ticket. A refusal at the last
    check ends the request under 5.2, point 7.
    An abort keeps its link under the rules above. For a required call,
@@ -1787,7 +1753,7 @@ hosted probes (F98e, F98f).
 | A8 | chain records and bytes | at most 65,536 records, with 512 bytes per slot including 255 bytes for a component and up to 64 for a target name; 65,536 × 512 = 33,554,432 bytes. The rest covers fixed fields and index storage, with reserved slots charged too |
 | A9 | chain users | at most 65,536 node users + 1,024 handle users + one prefix user per record (65,536), or 132,096, including reservations within those limits. The empty chain needs no user |
 | A10 | tickets and proof for one crossing request | up to 2 × 2 location calls, 5 × 32 edge calls, and 1 status + 4 exact fetches for the final read = 169 tickets. A refused edge 33 can add at most 4 calls to the prefix; it has no root call. Budget 170 × 1,024 = 174,080 bytes of proof in all, including the relations checked at claim |
-| A10a | route-trial refresh and staging | Two extra qualification observations at 1,024 bytes each and one 1,024-byte candidate, at most 3,072 bytes apart from A10. Reserve fresh room first. The transport and decoder buffers have their own charges. |
+| A10a | route-trial staging | One 1,024-byte candidate in the cache §5.5a layout. A10 covers the original tickets. Transport and decoder buffers have their own charges. Reserve fresh room first. If staging cannot fit, serve fresh and keep nothing. A10 and A10a total 175,104 bytes. |
 | A11 | open location values | 2 volumes × (4 + 4 + 16) bytes for the two ids and UUID = 48 bytes of values per handle, at most 49,152 bytes of values within the existing 1,024 handles |
 | A12 | kind calls for a page (5.9, point 9) | at most 51 + 24 × 63 = 1,563 entry slots (directory-format.md, 5.1, points 5 and 7); at most 49 batches. A 4,096-byte READDIR fits at most 128 records of at least 32 bytes each, so at most 4 batches |
 
@@ -2011,6 +1977,10 @@ Section 1 names the section that keeps each; these are the tests.
 | ADR 0016, point 3, lab crossing | F62 to F72 and the crossing cases in 10.5 |
 | Outside cutoff and detach, 5.4, point 6 | F98 |
 | ADR 0019, points 1 and 2 | [CA3 and CA4](cache.md#105-acceptance-cases) check trial retirement and the local kept page's last check. |
+| ADR 0021, points 1 and 5 | VR1 |
+| ADR 0021, point 2 | VR1–VR6, VR9 |
+| ADR 0021, point 3 | VR7–VR8 |
+| ADR 0021, point 4 | VR9 |
 | Bounded kind-call record, 5.10, point 1 | F74, F77, F78, F82, F83, F87, F88 |
 
 ## 10. Tests
@@ -2032,15 +2002,15 @@ applicable F92 to F97 cases with a pair and dependent work present.
 
 | Case | Must be seen | Planted fault |
 |---|---|---|
-| VR1 Trial scope | Start empty on each run. Two named volumes use two slots at the same peer. Reject swapped slot, binding, reader, generation, UUID, peer and call pairing. Replay rechecks the holder, text, root and rights. Prove neither listing retention nor a personal mount enables route reuse. | For each binding field, match without it. Skip replay or allow the other mode. |
-| VR2 First send and age | Block the first 527 hand-off, then retransmit it. Delay 533 and hit twice. A claim just below the bound can succeed; equality fails. Delay work across expiry before a send, use, or claim. Include a read with several range calls and a two-name replay with unequal ends. | Start age at the blocked attempt, a retransmit, the address reply or the last hit. Test only at selection or use the later of two ends. |
-| VR3 Admission order | Try to install an earlier-sent positive pair after a later one, also at an equal boot reading. Drop an unqualified candidate, a duplicate and a candidate that expired before installation. | Use reply order, replace on a duplicate, or install an incomplete pair. |
-| VR4 Network and clock | Observe an address or route change between 527 and 533, after a hit and at the final drain. Fail each clock read, change each clock doubt and cross the bound during sleep. No late proof installs or serves. Rebind ends the run. | Count the change only for file tickets, accept a recovered clock with old proof, or use awake time. |
-| VR5 Count, period and service | A file break, reset, loss report or socket gap crosses a held file ticket and permits new work on a still live bare pair. An already counted change, Closing, stop or loss of the old admitted file link prevents its reuse. Keep the count and period checks for listing proof in that separate build. | Drop bare pairs on every count, skip the file-ticket fence, keep a pair across link loss, or drop the listing-proof fence. |
-| VR6 Links and last check | Lose each server link or permit before reuse and at claim. Substitute the link, planned entry/address pair or slot serial on a held reply. Cover success and object-dependent errors, including EOF. An already claimed write can finish. | Accept a replacement link, or check only the success path or only before the last drain. |
-| VR7 Bounded refresh | On a fresh route and on a hit, match an abort or lose a handed file call. Draw at most one 527 and one 533 for the failed call's name. Show an equal reply after abort, an error or deadline during refresh, and a differing reply after link loss. Test both volumes, an optional kind abort and kind retirement's send veto. Show no extra file retry or eviction inferred from abort, and no refresh on an unsent call or for an unsolicited packet. | Evict on abort, bypass a send veto, retry a failed file call, omit the refresh after link loss, or spend another pair on a second failure. |
-| VR8 One retirement rule | Alter each of w65 to w261 alone, including an unused word and a whole accepted layout with no selected site. Test a change in a reached second name. Compare before missing-site refusal and discard both slots and retire handles and cookies at once. Equal words, a malformed entry and a missing address alone retire nothing by comparison. A refused write leaves the retirement in force. | Compare only selected fields, compare an unaccepted record, compare after 533, or wait for the write before retiring. |
-| VR9 Byte pressure | Fill both slots and reserve fresh work, including the maximum replay and the refresh workspace. Deny slot reservation and allocation and inject excess capacity. Complete fresh work without an install. Expire unborrowed slots while idle; keep a defeated borrowed slot only through settlement. Cancel, stop and return all charges in order. | Allocate before charging, stage a second allocation for one name, spend fresh room on retention, or free a borrowed record before comparison. |
+| VR1 Scope | First request after startup misses. Two names hold distinct slots at the same peer. Refuse mismatched slot, reader, generation, binding, UUID, peer or call pair. Replay rechecks holder, text, root and rights. Server routing stays fresh in listing and personal builds. | Retain a startup pair. |
+| VR2 Bound | Block first 527, retransmit, delay 533 and hit twice. Only first hand-off starts age. Claim just before the end can pass, equality expires, the earlier sending mark caps age, and overflow keeps nothing. Below the send margin, miss. Cap later calls, including range reads and the second name's 527 and 533, at the earliest borrowed end. Route-only expiry at call, use or claim gives `Stale`. | Ignore the sending mark in the pair's bound. |
+| VR3 Admission | Earlier and duplicate sends lose, including equal clock readings. An expired candidate, incomplete pair, zero read-only id or release-flagged site keeps nothing. | Admit a pair without a known read-only id. |
+| VR4 Network and clock | Fence an observed address or route change between 527 and 533, after a hit and at final drain. Clock fault, doubt or sleep across expiry defeats old proof. Rebind stops the run. | Let a pair in flight survive a network change. |
+| VR5 Count and period | Break, reset, loss report and socket gap defeat held file tickets while live bare pairs can route again. Period loss closes the old file link. Closing and stop end all pairs. The separate listing build still checks both count and period. | Drop bare pairs on every count advance. |
+| VR6 Links and claim | Keep a pair on a miss only after both checked replies and a live file link. Lose either link or permit before reuse and at claim. Reject a replacement link, swapped ticket pair or changed slot serial. Check success, errors and EOF. A claimed write can finish. | Accept a replacement file link at claim. |
+| VR7 File failure | An abort, lost file call or failed kind adds zero location calls and does not change the slot on its own. Check a miss and a hit. Only normal link retirement ends a pair on link loss. | Evict or refresh on abort. |
+| VR8 Retirement | Force a margin miss with a live slot. Change each of w65–w261 alone. Include an unused word, an accepted entry with no usable site and a reached second name. Require `Stale` before 533, both slots cleared, and every handle and cookie ended even if the write fails. The differing entry never installs. Equal words, a malformed entry and a missing address alone prove no difference. | Retire only the current handle. |
+| VR9 Bytes | Reserve fresh and safety room first with both slots and a maximal request. Refuse staging, slot room, allocation and excess capacity. Serve fresh without keeping. Wake at idle expiry, free unborrowed slots, hold defeated borrows until settlement. Cancel and stop return charges after freeing storage. | Omit the earliest route end from the idle wait. |
 
 For paired model and lab replays use a single volume and record the actual
 request mix, record counts per page and READ lengths. Count logical calls
@@ -2048,10 +2018,12 @@ separately from retransmissions and incoming service traffic. Exclude
 mount startup and teardown from command counts. Cold means an empty route
 table at the command. Repeat begins with the same live route and completes
 within its bound for the estimates below. Use clean replies and a stable
-network. For the timed runs record expiry, refresh and other misses, wall
+network. For the timed runs record expiry and other misses, wall
 elapsed time, peak and settled account bytes and anonymous memory beside
 calls. Use the same kernel, utility, fixture and request mix with route
 reuse disabled and enabled. A long repeat or late expiry can add pairs.
+Use [ADR 0021 Gate 3](../adr/0021-kept-volume-routes-lab-trial.md#gates)
+for each command's comparison with the usual client and the remaining gap.
 
 Successful found LOOKUP costs 5 calls: a pair, parent status and whole
 parent data, then child status. GETATTR, STATX and OPENDIR cost 3 each:
@@ -2244,6 +2216,12 @@ induced failed item.
   source with and without a read-only copy of the target. Record the entry,
   text, accepted locations and first root call or refusal (#80).
 - ADR 0016 changes: 5.6, 5.7, 5.8, point 8, and 5.9 rest on it.
+- ADR 0021 point 1: the venue or the reader changes, or the paired run
+  saves too few calls.
+- ADR 0021 point 4: the charged layout or measured peak fails the
+  account's limits.
+- Before any use outside the trial, decide how the client learns of a move
+  sooner.
 
 ## 12. Sources
 
@@ -2262,6 +2240,7 @@ induced failed item.
 | D10 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, point 5 | 5.10 |
 | D11 | DECISION | [config-syntax.md](config-syntax.md), 5.7 | 5.8 |
 | D12 | DECISION | [ADR 0019](../adr/0019-kept-listings-lab-trial.md), points 1 and 2 | 5.2, 5.6 |
+| D13 | DECISION | [ADR 0021, proposed](../adr/0021-kept-volume-routes-lab-trial.md), points 1–5 and Gates | 2, 5.2, 5.6, 5.11, 6, 9–11 |
 | D13 | DECISION | [ADR 0020](../adr/0020-personal-read-only-mount.md) | Personal scope notes in 1, 5.1, 5.11, 5.13, 8 and 13 |
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |

@@ -16,7 +16,9 @@ the reader's context and the volume's incarnation.
 | ADR 0004 C13.2, C16.2–3 | Firm | Check the live open and current rights. “A reply that fails its fence is never served.” |
 | ADR 0004 C18.1, C19.1, C22.5–7, C24 | Firm | Private proof stays with its reader and generation. “Resuming an enumeration needs a current rights grant on the live directory”. A cookie names its own snapshot. Weak evidence only lowers trust. |
 | ADR 0004 C25.2–5, C26.1–3, C27.4, C32.2 | Working | Reuse only matching, current evidence. Bound age and storage. |
-| ADR 0021 | Firm and Working as marked | Keep a bounded anonymous route pair and fence every use. |
+| [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1 and 5 | Working, Firm | “Ordinary use needs its own approval.” “Use separate builds for the two trials.” |
+| ADR 0021, points 2 and 3 | Firm | “A hit never renews it. An earlier-sent answer never displaces a later-sent one.” “A differing entry retires and is never installed.” |
+| ADR 0021, point 4 | Working | “Charge exactly 1,024 bytes per kept pair, at most two, to the process byte account.” “the pair's record, age, admission order, expiry and comparison are pure state in `ironafs-cache`.” |
 | ADR 0016 points 1 and 3, ADR 0019 | Firm and Working as marked | The open's incarnation check and fresh-page rules stand subject to the trial's listed exceptions. |
 
 ## 2. Scope
@@ -107,20 +109,25 @@ fit, position and cookie encoding, including EOF.
 
 ### 5.5a Kept volume routes
 
-1. `[ADR 0021: Firm]` The direct owner has one slot per configured name.
+Under ADR 0004 C1 the pair's record, age, admission order, expiry and
+comparison are pure state in `ironafs-cache`. `ironafs-client` asks,
+installs and uses it. The one or two names, anonymous reader and one peer
+are mount settings. No layer crate depends on either crate. Use the trial
+location comparison in first mount §5.6 point 5. Its 197 words live in
+the pair's record in this trial.
+
+1. `[ADR 0021, points 1–2: Working, Firm]` The direct owner has one slot per configured name.
    The owner and slot together fix the reader, credential generation,
    binding, cell, full configuration generation, exact name, read/write
-   version, protocol and null protection profile. Configuration is fixed
-   at start. Nothing matches by volume number or peer alone. There is no
-   lookup by aliases, no cross-request sharing of in-flight calls and no
-   index apart from the two fixed name slots.
-2. `[ADR 0021: Working]` One occupied slot holds exactly 1,024 bytes.
+   version, protocol and null protection profile. Match the full key, with
+   no aliases or cross-request sharing of in-flight calls.
+2. `[ADR 0021, point 4: Working]` One occupied slot holds exactly 1,024 bytes.
 
    | Contents | Bytes |
    |---|---:|
    | 197 raw entry words | 788 |
    | Two first-send stamps, 56 bytes each, including both doubt counts | 112 |
-   | Two call ids, two connection ids, two permit ids, endpoint generation, network generation, route serial and boot end, eight bytes each | 80 |
+   | 527 and 533 call ids, location and file link connection ids, location and file link permit ids, endpoint generation, network generation, route serial and boot end, eight bytes each | 80 |
    | Selected server UUID | 16 |
    | IPv4 peer and port | 6 |
    | Read/write volume id and selected site row index | 5 |
@@ -128,28 +135,26 @@ fit, position and cookie encoding, including EOF.
    | Total | 1,024 |
 
    The site row and raw words give the remaining checked entry values.
-   Save only the qualified peer from 533. The owner's fixed slot references
-   and inline receipts need no growing table. Check the entry layout and
-   capacity on the running target. Reserve fresh work and safety space
-   first. After both replies pass, the owner reserves the exact slot from
+   Save only the qualified peer from 533. Check layout and capacity on the
+   running target. Reserve fresh work and safety space first. After both
+   replies pass and a live file connection to the qualified peer exists,
+   the owner reserves the exact slot from
    the [process byte account](process-byte-account.md) before allocation
    and publication. Cap reserved and usable slot capacity at 1,024 bytes
    for one name and 2,048 for two. Apply the account’s allocator excess
    rule and discard excess capacity before use. On refusal serve the fresh
    result and keep nothing from that attempt. Never take fresh or safety
    room to hold a slot.
-3. `[ADR 0021: Firm]` Use the checked `first_sent` stamps of 527 and 533.
+3. `[ADR 0021, points 2–3: Firm]` Use the checked `first_sent` stamps of 527 and 533.
    A blocked first hand-off has no stamp. A retransmission holds the
-   original stamp. Compute the end with checked addition of 30 seconds to
-   527's boot stamp and bound use also by the sending mark and the live
-   state in first mount §5.6 point 9. An invalid stamp or arithmetic refuses
-   retention. Equality to an end is expired. A hit changes neither stamp
-   nor end. Assign the route serial in 527 first-send order. On admission
-   compare 527 boot stamps, using the serial to order equal stamps. A duplicate cannot
-   install again. A fresh qualified pair may replace an older equal route
-   only when the older pair is no longer borrowed. A differing fresh entry
-   takes first mount §5.6 point 5's comparison and retirement path before
-   installation can be considered.
+   original stamp. Set the end to the earlier of the sending mark and
+   527's boot stamp plus 30 seconds. An invalid stamp or checked addition
+   overflow refuses retention. Equality is expired. A hit changes neither
+   stamp nor end. Assign the route serial in 527 first-send order. On admission
+   compare 527 boot stamps, using the serial to order equal stamps. Only
+   a later send can replace the same route, and only when it is unborrowed.
+   A differing fresh entry retires under first mount §5.6 point 5 and is
+   never installed. Only a later request's own entry can fill the slot.
 4. `[OWN]` Request proof borrows a named slot by its unique route serial,
    with no copy of the saved pair. A fresh candidate lives in the charged
    request workspace. Keep at most one qualification in flight. Never
@@ -157,10 +162,8 @@ fit, position and cookie encoding, including EOF.
    borrowed slot supplies only comparison evidence; free it at settlement.
    Include the earliest live end in the idle owner’s next wait bound. Free
    unborrowed ended slots on waking and before new route selection.
-   Do not reuse a serial after invalidation or allocate on cleanup. If a
-   fresh pair is ready during a borrow, consider installing it at settlement
-   after dropping the borrow and rechecking the candidate. Stop frees all
-   slots after dependent work has been fenced off.
+   Do not reuse a serial after invalidation or allocate on cleanup. Stop
+   frees all slots after dependent work has been fenced off.
 
 ### 5.6 States and ordering
 
@@ -259,6 +262,9 @@ or a forged answer can leave visible.
 | Live open, reader, rights and claim | 5.6.1–3 | CA3–CA5 |
 | Matching incarnation and immutable pin | 5.6.2–3 | CA3, CA7 |
 | Bounded age, space and work | 5.2, 5.6, 6–7 | CA2, CA4–CA6 |
+| ADR 0021 points 1 and 5, trial scope and separate builds | 2, 5.5a | [VR1](first-read-only-mount.md#kept-volume-routes) |
+| ADR 0021 points 2–3, age, admission order and comparison | 5.5a | VR2–VR8 |
+| ADR 0021 point 4, pure state and bounded capacity | 5.5a | Byte account A1, VR9 |
 
 ## 10. Tests
 
@@ -311,6 +317,12 @@ Also revisit if a fitted reply exceeds its bounds or if:
   intervals serve stale data or cost too many revalidations.
 - ADR 0016 point 3: the specification of such a mount shows that it
   needs something else, or can do with less.
+- ADR 0021 point 1: the venue or the reader changes, or the paired run
+  saves too few calls.
+- ADR 0021 point 4: the charged layout or measured peak fails the
+  account's limits.
+- Before any use outside the trial, decide how the client learns of a move
+  sooner.
 
 ## 12. Sources
 
@@ -319,6 +331,7 @@ Also revisit if a fitted reply exceeds its bounds or if:
 | A | DECISION | [ADR 0004](../adr/0004-architecture.md), points in §1; [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3; [ADR 0019](../adr/0019-kept-listings-lab-trial.md) | 1–9 |
 | B | DECISION | [Callbacks](callbacks.md#the-single-threaded-mount), §§5.1.1, 5.1.4 and Q1; [first mount](first-read-only-mount.md), §§5.2, 5.5–5.11 and 12.1; [incarnation](volume-incarnation.md), §§4, 5.4 and 5.6 | 4–10 |
 | C | DECISION | [VL/FS reads](vl-fs-read.md#57-operation-grants), §5.7 | 5.4, 5.6, 7 |
+| D | DECISION | [ADR 0021, proposed](../adr/0021-kept-volume-routes-lab-trial.md#decision), points 1–5 | 2, 5.5a, 9, 11 |
 
 What was not used. No source of another implementation was used. This
 specification introduces no wire facts.

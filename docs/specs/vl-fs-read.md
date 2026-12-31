@@ -1225,8 +1225,8 @@ rules below state when an unresolved value stops an operation.
    Replace evidence only with a qualified positive result under 5.4,
    points 11 to 13. An earlier-sent result cannot displace a later-sent
    accepted result for the same volume, also across name and id queries.
-   A refresh prompted by an abort starts a new query and evicts nothing
-   by itself (ADR 0006 D1.5).
+   Outside this trial, a refresh prompted by an abort starts a new query
+   and evicts nothing by itself (ADR 0006 D1.5).
 
    Bind each use to the entry's selected site, partition, release
    state, actual peer and provenance. Compare the route under
@@ -1242,7 +1242,7 @@ rules below state when an unresolved value stops an operation.
    Compare the whole accepted entry there before requiring a usable site,
    even when decoding yields an accepted entry without a selected route.
    A malformed entry or unsuccessful call supplies no raw record for
-   comparison. A refreshed 533 must still name the requested UUID and the
+   comparison. The 533 reply must still name the requested UUID and the
    configured peer. Q10 still governs abort meanings.
 
 ### 5.7 Operation grants
