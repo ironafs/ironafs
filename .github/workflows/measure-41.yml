@@ -15,13 +15,13 @@ defaults:
 
 jobs:
   plants:
-    name: plants (shard ${{ matrix.shard }}/2)
+    name: plants (shard ${{ matrix.shard }}/3)
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -50,13 +50,13 @@ jobs:
         timeout-minutes: 1
         run: |
           python3 -I hosted/run_plants.py --check
-          python3 -I hosted/run_plants.py --shard "${{ matrix.shard }}/2" --list
+          python3 -I hosted/run_plants.py --shard "${{ matrix.shard }}/3" --list
 
       - name: Run kernel fault plants
         timeout-minutes: 35
         run: |
           python3 -I hosted/run_plants.py \
-            --shard "${{ matrix.shard }}/2" \
+            --shard "${{ matrix.shard }}/3" \
             --target x86_64-unknown-linux-gnu \
             --logs "$RUNNER_TEMP/measure-41-plants-shard-${{ matrix.shard }}"
 

@@ -48,5 +48,85 @@
    "mount::tests::kernel::lab::cold_and_repeat_listing_count_calls_through_both_programs"
   ],
   "expect": "panicked at"
+ },
+ {
+  "name": "F93-ordinary-probe",
+  "file": "crates/ironafs-fuse/src/driver/direct.rs",
+  "old": "probe = IdleProbe::Empty;",
+  "new": "probe = IdleProbe::First;",
+  "cases": [
+   "mount::tests::kernel::withdrawal::withdrawn_ready_request_returns_driver_to_idle_before_next_request"
+  ],
+  "expect": "returned-to-idle"
+ },
+ {
+  "name": "F93-kept-not-warm",
+  "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/withdrawal.rs",
+  "old": "            let output = request_output(fixture.stat());\n            assert!(output.status.success(), \"{output:?}\");\n            fixture.mark(\"warmed\");\n",
+  "new": "            fixture.mark(\"warmed\");\n",
+  "cases": [
+   "mount::tests::kernel::withdrawal::kept_routes_serve_the_request_after_a_withdrawn_device_read"
+  ],
+  "expect": "route calls before withdrawal"
+ },
+ {
+  "name": "F93-kept-fresh-after",
+  "file": "crates/ironafs-client/src/mount.rs",
+  "old": "runner.owner.install_routes()?;",
+  "new": "if names.is_empty() { runner.owner.install_routes()?; }",
+  "cases": [
+   "mount::tests::kernel::withdrawal::kept_routes_serve_the_request_after_a_withdrawn_device_read"
+  ],
+  "expect": "the request after withdrawal made fresh route calls"
+ },
+ {
+  "name": "LIST-startup-counted",
+  "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/peers.rs",
+  "old": "                if let Some((_, first)) = roots.next() {\n                    end = roots\n                        .find(|(_, packet)| packet.call_key() != first.call_key())\n                        .map(|(index, _)| index + 1);\n                }\n",
+  "new": "                if let Some((index, _)) = roots.next() {\n                    end = Some(index + 1);\n                }\n",
+  "cases": [
+   "mount::tests::kernel::lab::cold_and_repeat_listing_count_calls_through_both_programs"
+  ],
+  "expect": "cold listing procedure counts"
+ },
+ {
+  "name": "F59-stray-packet",
+  "file": "crates/ironafs-rx-lab/src/mount/tests/kernel/peers.rs",
+  "old": "        thread::sleep(Duration::from_millis(100));\n",
+  "new": "        self.fence();\n        let stray = UdpSocket::bind(CLIENT).unwrap();\n        let bytes = packet(FIRST_CONTACT, 1, 1, 5, &IDENTITY_QUESTION);\n        stray.send_to(&bytes, self.sockets[0].local_addr().unwrap()).unwrap();\n        thread::sleep(Duration::from_millis(100));\n",
+  "cases": [
+   "mount::tests::kernel::lab_shutdown::kept_routes_outside_unmount_succeeds_and_signal_fails"
+  ],
+  "expect": "packets arrived after the exit fence"
+ },
+ {
+  "name": "VR1-parent-notice",
+  "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+  "old": "writeln!(io::stderr().lock(), \"mount mode: kept volume routes\")?;",
+  "new": "writeln!(io::stderr().lock(), \"mount mode: fresh routes\")?;",
+  "cases": [
+   "mount::tests::kernel::lab_shutdown::kept_routes_outside_unmount_succeeds_and_signal_fails"
+  ],
+  "expect": "missing parent route mode notice"
+ },
+ {
+  "name": "F97g-detach-complaint",
+  "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+  "old": "writeln!(io::stderr().lock(), \"mount mode: kept volume routes\")?;",
+  "new": "writeln!(io::stderr().lock(), \"mount mode: kept volume routes\")?; writeln!(io::stderr().lock(), \"detach timed out\")?;",
+  "cases": [
+   "mount::tests::kernel::lab_shutdown::kept_routes_outside_unmount_succeeds_and_signal_fails"
+  ],
+  "expect": "detach complaint or cutoff"
+ },
+ {
+  "name": "F97g-cut-off",
+  "file": "crates/ironafs-rx-lab/src/mount/limit.rs",
+  "old": "format_args!(\"mount failed: child exit or detach did not satisfy the run limit\"),",
+  "new": "format_args!(\"mount failed: cut off\"),",
+  "cases": [
+   "mount::tests::kernel::lab_shutdown::kept_routes_outside_unmount_succeeds_and_signal_fails"
+  ],
+  "expect": "detach complaint or cutoff"
  }
 ]
