@@ -1,0 +1,52 @@
+[
+ {
+  "name": "F93-withdrawn-read-ends",
+  "file": "crates/ironafs-fuse/src/driver/direct.rs",
+  "old": "probe = IdleProbe::Empty;",
+  "new": "break (StopCause::DeviceEnd, None, false, true);",
+  "cases": [
+   "mount::tests::kernel::withdrawal::kept_routes_serve_the_request_after_a_withdrawn_device_read"
+  ],
+  "expect": "panicked at"
+ },
+ {
+  "name": "F97g-signal-is-success",
+  "file": "crates/ironafs-rx-lab/src/mount/linux/timed.rs",
+  "old": "else if status.success() {",
+  "new": "else if status.success() || status.signal() == Some(15) {",
+  "cases": [
+   "mount::tests::kernel::lab_shutdown::kept_routes_outside_unmount_succeeds_and_signal_fails"
+  ],
+  "expect": "panicked at"
+ },
+ {
+  "name": "VR1-ordinary-keeps",
+  "file": "crates/ironafs-rx-lab/src/bin/ironafs-rx-mount/main.rs",
+  "old": "const KEEP_ROUTES: bool = false;",
+  "new": "const KEEP_ROUTES: bool = true;",
+  "cases": [
+   "mount::tests::kernel::lab::cold_and_repeat_listing_count_calls_through_both_programs"
+  ],
+  "expect": "panicked at"
+ },
+ {
+  "name": "VR1-trial-fresh",
+  "file": "crates/ironafs-rx-lab/src/bin/ironafs-rx-mount-routes/main.rs",
+  "old": "const KEEP_ROUTES: bool = true;",
+  "new": "const KEEP_ROUTES: bool = false;",
+  "cases": [
+   "mount::tests::kernel::lab::cold_and_repeat_listing_count_calls_through_both_programs"
+  ],
+  "expect": "panicked at"
+ },
+ {
+  "name": "VR1-child-says-nothing",
+  "file": "crates/ironafs-rx-lab/src/mount/linux/entry.rs",
+  "old": "eprintln!(\"mount mode: kept volume routes (serving child)\");",
+  "new": "",
+  "cases": [
+   "mount::tests::kernel::lab::cold_and_repeat_listing_count_calls_through_both_programs"
+  ],
+  "expect": "panicked at"
+ }
+]
