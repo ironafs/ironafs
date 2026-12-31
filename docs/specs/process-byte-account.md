@@ -22,7 +22,7 @@ Kind: behaviour. Class: S.
 | ADR 0004 C16.6 | Firm | “An epoch advance is never dropped: space for it is kept free.” | 4.2–4.3 | A3 |
 | ADR 0004 O10.1 | Working | “Audit has reserved queue capacity apart from diagnostics. When that is exhausted, the daemon emits a gap event with the count lost.” | 4.2–4.3 | A3 |
 | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), point 4 | Working | “Charge exactly 240 bytes per kept pair, at most two, to the process byte account.” “Reserve fresh work first.” | 5 | VR9 |
-| [ADR 0022](../adr/0022-kept-directory-names.md), point 4 | Working, proposed | Fixed image slots and a charged staging index allow an allocation-free swap. | 5 | KN4 |
+| [ADR 0022](../adr/0022-kept-directory-names.md), point 4 | Working | Fixed image slots and a charged staging index allow an allocation-free swap. | 5 | KN4 |
 
 Coding standards rules 2, 3 and 5 govern arithmetic, byte caps and safe Rust.
 
@@ -196,7 +196,7 @@ slots and 240 B for one candidate (first mount §6, A10a), up to 720 B more
 for a sized peak of 55,487,993 B. Measure decoder, transport and reply
 storage too.
 
-[Proposed ADR 0022](../adr/0022-kept-directory-names.md) uses the
+[ADR 0022](../adr/0022-kept-directory-names.md) uses the
 [249 KiB allowance](cache.md#52-caps), plus one 240-byte route slot
 and one 240-byte candidate, for a sized peak of 55,742,729 B.
 The allowance covers two image slots, the whole-fetch buffer and
@@ -227,7 +227,7 @@ allocations fitting together.
 | [ADR 0004](../adr/0004-architecture.md), points in section 1 | Working or Firm as marked | Dependencies, scope, quota and safety invariants |
 | [ADR 0015](../adr/0015-callback-admission.md), point 6 | Firm | Break and reset ordering |
 | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md#decision), point 4 | DECISION | Route slots, fresh priority and pressure fallback, 1, 5, 6 |
-| [ADR 0022](../adr/0022-kept-directory-names.md#decision), point 4 | PROPOSED | Fixed slots, staging and settlement, 1, 5 |
+| [ADR 0022](../adr/0022-kept-directory-names.md#decision), point 4 | DECISION | Fixed slots, staging and settlement, 1, 5 |
 | [E2](README.md), Rust 1.100.0 library documentation for `Vec` | DOCUMENTATION | Fallible exact reservation and the reported usable capacity, 3.4 |
 | [Coding standards](../coding-standards.md), rules 2, 3 and 5 | DECISION | Checked arithmetic, byte limits and safe Rust |
 | Code and specifications in 4.2, plus the [charge inventory](../memory-charge-inventory.md) | SOURCE / OWN | Existing caps and proposed workspaces and charge ownership |

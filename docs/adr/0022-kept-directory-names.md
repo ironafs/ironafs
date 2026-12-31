@@ -3,7 +3,8 @@
 
 # 0022: Names from kept directories in one lab build
 
-Status: proposed (2026-12-31). Raised in issue #41. Class S.
+Status: accepted (2026-12-31), in effect with the owner's approval of this
+record's merge. Raised in issue #41. Class S.
 
 ## Context
 
@@ -66,6 +67,7 @@ On approval, apply these exceptions only in the combined build.
 | [ADR 0015](0015-callback-admission.md#prerequisites) Prerequisites (Working) and [callbacks §5.1.1](../specs/callbacks.md#511-framing-and-registration) direct-owner exception (local) | Apply the existing retention, evidence and fresh-answer exceptions to the state and gates here. |
 | [ADR 0016](0016-uncached-mount-listings-and-times.md#decision) points 1 and 3 (Firm, Working) | Apply the kept-snapshot exceptions and let a borrowed pair count as the request's own location evidence. Extend the closed retained-state list and its allowed uses. |
 | [First mount](../specs/first-read-only-mount.md#56-where-the-volume-is) §§2–3, 5.2 point 5, 5.6 points 2–3 and 7, and 5.11 point 6 (Working and local as marked) | Allow retained route selection, its hand-off and claim evidence, and bounded directory answers. |
+| First mount §5.2 point 7 (Firm, C16.2–3 and C22.6), §5.5 point 2 (local), and §5.9 (Firm, ADR 0016 point 1, and local as marked) | Apply the combined claim, fresh retry and request-local kind rules. |
 | First mount §5.6 points 4–5 (Firm, C13.1 and ADR 0016 point 1), including point 5's “Other handles and the node are not touched” (Firm as marked there) | A borrowed pair supplies the open values and comparison. Use the listing trial's mount-wide retirement. The node stays and C24.3 still protects other contexts and the pool. |
 | [VL/FS](../specs/vl-fs-read.md#56-states-and-ordering) §5.1.4 point 4 (local) and §5.6 point 3 (Working under C20.1) | Allow the qualified pair under first mount §5.6, including for the root's volume id. |
 
@@ -145,11 +147,15 @@ their own decision. The existing optional batches supply page hints.
 
 ## Review
 
+See the [review record](../reviews/2026-12-31-41-kept-names.md).
+
+### Supersession sweep
+
 | Passages | Supersession sweep |
 |---|---|
-| ADRs 0004, 0015, 0016, 0019 and 0021 | Apply the exceptions above. At acceptance add the pointers and mark the superseded passages in the ADR index. |
+| ADRs 0004, 0015, 0016, 0019 and 0021 | The affected passages and the ADR index point to the exceptions above. |
 | Cache §§2, 5, first mount §§2, 5, 10.5, byte account §5 | Mode, selection, whole comparison, claims, retirement, room and evidence. |
 | Callbacks §5.1.1 and Q1, wire-time WT3, incarnation §§5.1.2 and 5.6, VL/FS §§5.6–5.7, VFS contract §5 | Review the applicable promise and record key, route exception, operation grants and unchanged layer contract. |
 
-Round 1 reviewed `b78bc2fb`. Neon returned FAIL with six major and two
-minor findings. This draft addresses those findings. Re-review pending.
+The maintainer approves runs. Contributors implement the trial and its
+tests. Automated checks supply evidence.

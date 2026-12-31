@@ -530,7 +530,10 @@ is broken.
    [last check for a local kept page](first-read-only-mount.md#52-one-request-from-the-device-to-the-device). Discard the promise words and keep
    no reusable status, negative entry, data, listing, fetch or grant
    derived from the request, including in the OS, subject to
-   [the trial's retained proof](cache.md#56-states-and-ordering). Use zero entry and attribute lifetimes, direct file I/O and
+   [the trial's retained proof](cache.md#56-states-and-ordering).
+   [ADR 0022](../adr/0022-kept-directory-names.md#decision) gives the
+   combined trial's exceptions for pages and name answers.
+   Use zero entry and attribute lifetimes, direct file I/O and
    uncached directory reads (ADR 0004 L5, points 1 to 3). Volume
    location keeps C33's own rules.
    [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1
@@ -661,7 +664,8 @@ is broken.
    The trial has one idle owner, one endpoint and one in-process
    binding in the isolated lab. The wider daemon paths for loss,
    overload and binding submission are absent. This exception covers
-   only the trial's images and grants.
+   only the trial's images and grants. The combined trial follows the
+   [gates of ADR 0022](../adr/0022-kept-directory-names.md#gates).
 3. **What never reaches the service.** Rx drops, without a reply and
    counted under its own reasons ([rx.md](rx.md), 5.4 and 5.10, point 1):
    - a call for any service id the client does not register. Among them
@@ -708,7 +712,8 @@ procedure in a jumbo body or later sequence prove none of that.
 
 An idle-service owner keeps no server answer, grant or callback trust between
 requests, subject to the [lab trial of ADR 0019](../adr/0019-kept-listings-lab-trial.md)
-for images and grants and the separate [route trial](../adr/0021-kept-volume-routes-lab-trial.md).
+for images and grants, the separate [route trial](../adr/0021-kept-volume-routes-lab-trial.md)
+and the [combined trial](../adr/0022-kept-directory-names.md).
 The lab mount uses this path only as ADR 0015,
 "Prerequisites", allows.
 Use the [direct owner's turn](seams-and-scheduling.md#54-the-rpc-interface)
@@ -758,8 +763,9 @@ A planned send checks every earlier request ticket.
 Check tickets again on return before use and at claim, including
 for object-dependent errors. Plain location tickets use first mount
 5.6, point 7. That point also defines the listing trial's retained location
-proof. For the separate route trial, first mount 5.6, point 9 governs
-kept pairs and their dependent file tickets. For a local kept page use
+proof. First mount 5.6, points 9 and 10 govern kept pairs and
+their dependent file tickets in the route and combined trials. For
+a local kept page or a kept LOOKUP use
 [first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
 Before claiming a fileserver result, drain to `WouldBlock`
 without sending, within first mount 5.10, point 5's budget. Apply the count

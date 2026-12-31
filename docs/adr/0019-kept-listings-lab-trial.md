@@ -6,6 +6,9 @@
 Status: accepted (2026-12-29), in effect with the owner's approval of this
 record's merge. Raised in issue #41. Class S. ADR 0018 is accepted.
 Number 0020 is reserved for #634.
+Partly superseded by [ADR 0022](0022-kept-directory-names.md),
+2026-12-31 (#41), for the combined trial alone, as its “What it supersedes”
+states.
 
 ## Context
 
@@ -51,6 +54,9 @@ Number 0020 is reserved for #634.
    a retained answer crosses proof that the owner recorded as defeated,
    the evidence no longer covers the running revision, or the idle
    service cannot meet row 2.
+
+[ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+sets the combined trial’s exceptions to point 3.
 
 ### What it supersedes
 
@@ -123,8 +129,8 @@ Reusing locations to choose a server needs its own ADR.
   trial keeps no disk cache or journal. Capacity can force a fresh Start.
 - Without keepalives another writer may wait, as ADR 0015 row 7 records.
 
-The next step, LOOKUP from a kept image, needs its own approval, a current
-reader's lookup grant, a fresh child status and a final check of both proofs.
+[ADR 0022](0022-kept-directory-names.md#decision) covers LOOKUP from a kept image in
+the combined trial.
 
 ## Alternatives considered
 

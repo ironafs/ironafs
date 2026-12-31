@@ -589,8 +589,8 @@ in this order `[OWN]`:
    mount specifies the values and their sources. It makes no cached record or
    `epoch`, is no outcome of this section, and tells no other context anything.
    Use [first mount §5.6 point 5](first-read-only-mount.md#56-where-the-volume-is)
-   for comparison and retirement, including the listing trial's rule.
-   In the route trial a borrowed pair can supply entry evidence. Its slot
+   for comparison and retirement in the listing and combined trials.
+   In the route and combined trials a borrowed pair can supply entry evidence. Its slot
    adds no table entry.
    For trial comparisons, see [cache §5.6.2](cache.md#562-evidence-and-comparison).
 2. **Lookup.** Use the full key of 5.1.2.

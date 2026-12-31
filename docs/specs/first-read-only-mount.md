@@ -55,7 +55,7 @@ this mount only.
 | ADR 0021, point 3 | Handle and pair retirement, subject to ADR 0022. “File failures give no location evidence or refresh.” | Firm | 5.6 |
 | ADR 0021, point 4 | “Charge exactly 240 bytes per kept pair, at most two, to the process byte account.” “Reserve fresh work first.” | Working | 5.6, 6 |
 | [ADR 0019](../adr/0019-kept-listings-lab-trial.md), points 1 and 2 | “Each page, including EOF, needs current listing authority” and a checked incarnation change has one retirement rule. | Firm | 5.2, 5.6 |
-| [ADR 0022](../adr/0022-kept-directory-names.md) | Proposed combined build, full claim for kept names and fills, and one-volume retirement. | Firm and Working as marked | 2–3, 5.2, 5.5–5.6, 5.8–5.9, 5.11, 10.5 |
+| [ADR 0022](../adr/0022-kept-directory-names.md) | Combined trial, full claim for kept names and fills, and one-volume retirement. | Firm and Working as marked | 2–3, 5.2, 5.5–5.6, 5.8–5.9, 5.11, 10.5 |
 
 **Not kept, and so a limit on use (5.11).** C15, point 2, and the last sentence
 of L4, point 2, both Firm, want a file's mapped pages dropped when authority
@@ -101,7 +101,7 @@ purges, writes, other systems or layers in their own process.
    idle service, the bounded state of 5.10, point 3. The lab trial of
    ADR 0019 keeps the location record (5.6) and [retained proof and images](cache.md).
    The separate route trial of ADR 0021 keeps only the pairs in 5.6, point 9.
-   The proposed [combined build of ADR 0022](../adr/0022-kept-directory-names.md)
+   The [combined build of ADR 0022](../adr/0022-kept-directory-names.md)
    uses both in the one-volume lab and adds kept LOOKUP under cache §5.6.4.
 
 ## 4. Terms
@@ -1059,7 +1059,7 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
      its link and pair. Loss or malformed reply retires the file link under
      5.10 point 2 and ends both pairs. The next request asks again.
 
-10. **Combined build** (proposed ADR 0022). Apply point 9 with the
+10. **Combined build** (ADR 0022). Apply point 9 with the
     listing trial's point 5 comparisons before admission. A kept route
     refers to the trial location record checked at qualification. Keep
     that record while its route slot can serve, any image is still held,
@@ -2278,10 +2278,10 @@ mask a plant.
 
 | Case | Must be seen | Planted fault |
 |---|---|---|
-| KN1 Scope and admission | Cold LOOKUP fills the parent. A page or LOOKUP fills the listed directory. Both stay. In pure state vary reader, binding, credential generation, cell, protocol, each configuration half, protection profile, incarnation, vnode and uniquifier separately. Supply one operation's grant without the other's. | Allow crossings or default enablement, require a listing before LOOKUP fill, infer one grant from the other or skip each key comparison. |
+| KN1 Scope and admission | Without trial selection, LOOKUP uses fresh proof and keeps no image or route. Cold LOOKUP fills the parent. A page or LOOKUP fills the listed directory. Both stay. In pure state vary reader, binding, credential generation, cell, protocol, each configuration half, protection profile, incarnation, vnode and uniquifier separately. Supply one operation's grant without the other's. | Allow crossings or default enablement, require a listing before LOOKUP fill, infer one grant from the other or skip each key comparison. |
 | KN2 Claim and time | End each dependency alone at selection, hand-off, after a wait, at installation and at claim, including absence and EOF. Cover all six claim rows and a same-target serial substitution. Block the original 527 before its first send. After a count advance the old bare route serves OPENDIR and LOOKUP fresh but neither retains proof. With less than 3 s left on a held parent route, a positive hit asks fresh 527 and 533 for its child without replacing the parent slot. Check equality and deadline/stop ties. | Skip each check, restamp 527, drop the bare route on break, retain proof from the crossed pair, use the near-end pair for the child or replace the parent slot, renew on replacement or use the later deadline. |
 | KN3 Names and fallback | A hit asks fresh child status. Whole-image absence makes no RPC. Observe zero index access before authority and exercise incomplete images in pure state. Expire or defeat just the parent with the child's ticket still live, then fence just the child. Check the child's object refusal. Try a staged LOOKUP fill with a generic child failure or lower parent version. Show one fresh retry inside answer, none from check, and expiry-only Stale without a new route when the borrow has ended. | Touch the index before grant, infer absence from a prefix, reuse child status, omit either proof, map a child refusal to absence, install on generic failure, lower version, replacement or rejected write, or retry at claim or after route expiry. |
-| KN4 Pins and bytes | Cover same-key replacement, free slot, oldest defeated/expired, oldest eligible unpinned, two pins, a refused restart, EOF, release and comparison pressure. Stage a third directory against two full unpinned slots. Inspect both old images at claim and after an unaccepted write. On acceptance observe the swap and charges, with no allocation. | Duplicate a key, evict a pin, release at EOF, reorder on hit, reclaim before T7, overwrite the destination before accepted settlement, allocate on swap or spend fresh room on retention. |
+| KN4 Pins and bytes | Cover same-key replacement, free slot, oldest defeated/expired, oldest eligible unpinned, two pins, a refused restart, EOF, release and comparison pressure. Stage a third directory against two full unpinned slots. With two eligible slots, a hit on the older leaves it first for replacement. Inspect both old images at claim and after an unaccepted write. On acceptance observe the swap and charges, with no allocation. | Duplicate a key, evict a pin, release at EOF, reorder on hit, reclaim before T7, overwrite the destination before accepted settlement, allocate on swap or spend fresh room on retention. |
 | KN5 Incarnation and rights | Keep the raw record with a route alone, an eligible open alone, and an expired, pinned image after route expiry. Vary raw words after a count advance and with unusable site. On checked differences, T7 and T8, retire all trial handles and the live route pair even on unaccepted write. Check grant defeat and the T8/rights/version order. | Drop the record while a holder remains, rebuild raw evidence from a hit, skip a word or filter by count, retire only the finder, retain or admit the pair, keep a defeated grant or reverse error order. |
 | KN6 Kinds and gate | Run F73–F91 as applicable on kept pages. Give the fitting prefix of known entries on a clean repeat and no batch at EOF. Lose a kind reply and check unknowns, deferred retirement and the next request. Run Ubuntu 26.04 plain `ls` with and without hints. Refuse retention for every unqualified promise form and the zero/negative cases. | Always erase kept-page kinds, retain kind or attributes from a batch, ignore the earlier proof end, retire early or accept each unqualified lifetime. |
 
@@ -2568,7 +2568,7 @@ Accept the launcher specification required by ADR 0020 decision 4 before writing
 | D14 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md), points 2 and 7, closed list and changes | 5.4a |
 | P1 | OBSERVED | Emulated notice trials, kernel builds and results in 12.1 | 5.4a |
 | D15 | DECISION | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1–5, Gates and Trial measurement | 1–3, 5.1–5.2, 5.6, 5.8–5.9, 5.11, 6, 8–11 |
-| D16 | PROPOSED | [ADR 0022](../adr/0022-kept-directory-names.md), Decision, Gates and Trial measurement | 1–3, 5, 9–11 |
+| D16 | DECISION | [ADR 0022](../adr/0022-kept-directory-names.md), Decision, Gates and Trial measurement | 1–3, 5, 9–11 |
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
 | B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |

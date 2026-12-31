@@ -19,7 +19,7 @@ the reader's context and the volume's incarnation.
 | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1 and 5 | Working, Firm | Separate trials and approval, subject to ADR 0022. |
 | ADR 0021, points 2 and 3 | Firm | “A hit never renews it. An earlier-sent answer never displaces a later-sent one.” An identity refusal bars admission. See ADR 0022 for retirement in the combined build. |
 | ADR 0021, point 4 | Working | “Charge exactly 240 bytes per kept pair, at most two, to the process byte account.” |
-| [ADR 0022](../adr/0022-kept-directory-names.md) | Firm and Working as marked | Proposed combined build. Use §§5.2 and 5.6 for proof, slots and name answers. |
+| [ADR 0022](../adr/0022-kept-directory-names.md) | Firm and Working as marked | Combined trial. Use §§5.2 and 5.6 for proof, slots and name answers. |
 | ADR 0016 points 1 and 3, ADR 0019 | Firm and Working as marked | The open's incarnation check and fresh-page rules stand subject to the trial's listed exceptions. |
 
 ## 2. Scope
@@ -27,7 +27,7 @@ the reader's context and the volume's incarnation.
 In the [lab trial of ADR 0019](../adr/0019-kept-listings-lab-trial.md),
 use the one-volume mode without crossing replay. LOOKUP stays fresh.
 The separate [route trial](../adr/0021-kept-volume-routes-lab-trial.md)
-uses §5.5a alone. The proposed combined build of ADR 0022 uses both
+uses §5.5a alone. The combined trial of ADR 0022 uses both
 sections and §5.6.4 in the one-volume mode. Other modes follow the [first mount](first-read-only-mount.md).
 
 ## 3. The design in short
@@ -105,8 +105,9 @@ No wire or disk layout is introduced.
    same live slot at use and claim. Replacement or removal ends proof
    that names its serial. A bare route can survive a count change;
    an open or image made using it still needs the count and period
-   from that route's original 527. A crossed route can select a server
-   under §5.5a only for fresh work and supplies no new retained proof.
+   from that route's original 527. A route whose original 527 count
+   differs from the current count may still select a server under §5.5a
+   for fresh work only and supplies no new retained proof.
 
 ### 5.3 Versions
 
@@ -396,7 +397,7 @@ Also revisit if a fitted reply exceeds its bounds or if:
 | A | DECISION | [ADR 0004](../adr/0004-architecture.md), points in §1; [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3; [ADR 0019](../adr/0019-kept-listings-lab-trial.md) | 1–9 |
 | B | DECISION | [Callbacks](callbacks.md#the-single-threaded-mount), §§5.1.1, 5.1.4 and Q1; [first mount](first-read-only-mount.md), §§5.2, 5.5–5.11 and 12.1; [incarnation](volume-incarnation.md), §§4, 5.4 and 5.6 | 4–10 |
 | C | DECISION | [VL/FS reads](vl-fs-read.md#57-operation-grants), §5.7 | 5.4, 5.6, 7 |
-| E | PROPOSED | [ADR 0022](../adr/0022-kept-directory-names.md) | 1–5, 9 |
+| E | DECISION | [ADR 0022](../adr/0022-kept-directory-names.md) | 1–5, 9 |
 | D | DECISION | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md#decision), points 1–5 | 1, 2, 5.5a, 9, 11 |
 
 What was not used. No source of another implementation was used. This
