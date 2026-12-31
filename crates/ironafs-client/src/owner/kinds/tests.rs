@@ -880,6 +880,42 @@ fn f77_partial_page_keeps_hints_and_record_after_unsent() {
 }
 
 #[test]
+fn doubtful_kind_batch_completes_without_counting_as_accepted() {
+    for followed_by_good in [false, true] {
+        scripted_page(|time, owner, connection, ticket| {
+            let count = if followed_by_good { 32 } else { 1 };
+            let key = owner.links.get(&connection).copied().unwrap().into();
+            owner
+                .kind_records
+                .record(key, KindFailure::Silence, time.sample().unwrap().boot);
+            let io = owner.io.clone();
+            let mut doubtful = bulk_reply(count);
+            fixture::patch(&mut doubtful, 8, 4); // Unknown kind in the first status.
+            io.would_block();
+            fixture::queue_body(&io, 2, (script::peer(), 1, 4), &doubtful);
+            let mut expected = vec![None; count];
+            if followed_by_good {
+                io.would_block();
+                fixture::queue_body(&io, 3, (script::peer(), 1, 4), &one_reply());
+                expected.push(Some(NodeKind::File));
+            }
+            let cancel: WatchRef = Arc::new(Flag::default());
+            let ids = vec![FID; count + usize::from(followed_by_good)];
+            assert_eq!(
+                owner.page_kinds(&ids, &[ticket], time.deadline(), &cancel),
+                (expected, None)
+            );
+            assert!(owner.machine.is_open(connection));
+            assert_eq!(owner.deferred_file_retirement, None);
+            assert_eq!(
+                link_failure(owner, connection),
+                (!followed_by_good).then_some(KindFailure::Silence)
+            );
+        });
+    }
+}
+
+#[test]
 fn f78_only_a_final_late_batch_completes_a_clean_page() {
     for (count, crossed) in [(33, false), (65, false), (33, true)] {
         scripted_page(|time, owner, connection, ticket| {

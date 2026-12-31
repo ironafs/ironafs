@@ -394,22 +394,46 @@ fn oracle_uses_the_claim_boundary_for_stop_and_deadline() {
 #[test]
 fn oracle_claim_is_one_step() {
     case();
-    for inserted in [
-        Input(Receive::Interrupted),
-        Empty,
-        Route,
-        Location(Some(1), Some(2)),
-        Wait(Waited::ClockFailed),
-        Handed(1, 0),
-        Request(2),
-        Claimed,
-    ] {
+    for code in [ResultCode::Value(0), ResultCode::DeviceError(-5)] {
         let mut trace = drained_request();
-        trace.extend([Claimed, Queued(Receive::Interrupted), inserted]);
-        trace.push(Write(1, ResultCode::Value(0), true));
-        let expected = Err(Violation::RequestJournal(1));
-        assert_eq!(check(&trace), expected, "{trace:?}");
+        trace.extend([Claimed, Queued(Receive::Interrupted), Write(1, code, true)]);
+        assert_eq!(check(&trace), Ok(vec![]), "{trace:?}");
+        for inserted in [
+            Sent,
+            Input(Receive::Interrupted),
+            Empty,
+            Route,
+            Location(Some(1), Some(2)),
+            Wait(Waited::ClockFailed),
+            Handed(1, 0),
+            DiscardFileAttempt,
+            Request(2),
+            Claimed,
+        ] {
+            let mut broken = trace.clone();
+            broken.insert(trace.len() - 1, inserted);
+            assert_eq!(
+                check(&broken),
+                Err(Violation::RequestJournal(1)),
+                "{broken:?}"
+            );
+        }
     }
+}
+
+#[test]
+fn oracle_refuses_handoff_during_last_check() {
+    case();
+    let mut trace = drained_request();
+    trace.extend([Claimed, Write(1, ResultCode::Value(0), true)]);
+    assert_eq!(check(&trace), Ok(vec![]));
+
+    let at = trace
+        .iter()
+        .position(|event| matches!(event, Checking))
+        .unwrap();
+    trace.insert(at + 1, Handed(1, 0));
+    assert_eq!(check(&trace), Err(Violation::StaleClaim(1)), "{trace:?}");
 }
 
 #[test]
@@ -798,7 +822,7 @@ fn oracle_allows_a_deadline_only_error_with_a_queued_packet() {
         trace.len() - 1,
         Input(Receive::Packet(crate::idle::wire::question(4, 1, 213))),
     );
-    assert_eq!(check(&trace), Ok(vec![]));
+    assert_eq!(check(&trace), Err(Violation::RequestJournal(1)));
 }
 
 #[test]

@@ -177,11 +177,7 @@ fn claimed_write(tail: &[Observation], id: u64) -> Result<Option<ResultCode>, Vi
     let mut serial = true;
     for event in tail {
         match *event {
-            Write(written, code, _)
-                if written == id && (serial || matches!(code, ResultCode::DeviceError(_))) =>
-            {
-                return Ok(Some(code));
-            }
+            Write(written, code, _) if written == id && serial => return Ok(Some(code)),
             Cutoff if serial => return Ok(None),
             Cutoff | Request(_) | NoReply(_) | CoreEntered | Checking | Claimed | ErrorClaimed
             | TimeoutClaimed | Write(..) => break,
@@ -482,6 +478,7 @@ pub fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
             Observation::Handed(id, version) => {
                 if !submission.requests.on_time(*id, now)?
                     || submission.stop.is_some()
+                    || submission.requests.checked.is_some()
                     || fresh(evidence.empty, now).is_none()
                 {
                     return Err(Violation::StaleClaim(*id));
