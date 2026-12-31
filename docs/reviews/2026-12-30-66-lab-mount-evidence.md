@@ -14,7 +14,7 @@ It follows the form of the
 
 - **What may run:** `ironafs-rx-mount` built from `4fdb5bb98f51c451850d93d54cdfcc47b65c8969` (SHA-256 `eebe5da4b0085eb7ade53221879b54af72bf977ff5daf87abe0d848e9ed9ec5a`), read-only, anonymous, one or two named RW volumes, in the isolated lab on synthetic data only. Decision: see [Review](#review).
 - **What was shown on this code:** full local check (4,450 tests) and CI run `52815019316` on `4fdb5bb98f51c451850d93d54cdfcc47b65c8969` (58 kernel cases on four Linux systems, 59th quiet-minute case on Ubuntu 24.04 x86-64; two further kernel cases are scheduled in both CI workflows at `2d00ae0aa2d8eb4b9da765631317190a52b2881f` and await this change's pull request CI); 91 of 91 recorded plants in `tests/planted-defects.txt` (`4fdb5bb98f51c451850d93d54cdfcc47b65c8969`); 171 of 171 local macOS Arm64 plants (154 on `4fdb5bb98f51c451850d93d54cdfcc47b65c8969`, 15 on `bc8bcab47e798020b5534fe0065b2f409ffa88ab`, and 2 on `bf156d81a881f6d9af0670de04129de057cd2fb7`); 10 of 10 Linux Arm64 container plants (`4fdb5bb98f51c451850d93d54cdfcc47b65c8969`); 45 of 45 hosted Linux kernel plants caught with 12 of 12 unmodified controls passing in GitHub Actions run `52847926242` on `913cc84cd64405d14ae2a2ac4432253ae3b9be3c` (42 prior faults — with `S02-notice-before-pipe` scoped to `io::pipe()` failure — plus 3 new start-failure faults), plus 60 of 60 F98e/F98f rounds and 12 of 12 controls on four systems; the `x86_64-unknown-linux-musl` release kernel run in `52847926242` (61 of 61 cases on Ubuntu 24.04 (`Linux 7.0.0-1020-azure`) with 241 wait returns and `11.6 ms` owner CPU in the quiet minute, 60 of 60 on Ubuntu 26.04 (`Linux 7.0.0-1021-aws`), F60 parent exit `1.12 ms` and child exit `1.14 ms` after `SIGKILL` on 24.04 vs 100 ms limit); real ACPI S3 suspend while serving in a disposable KVM guest (Ubuntu 24.04, kernel `6.8.0-155-generic`, x86-64, GitHub Actions run `52864297961` at `75cfb46af081b727e2e57bed6eb3fb796f3662fd`, 11 of 11 cases including 5 caught faults); the F98a finite model (32 of 32 faults, [#555](evidence/555/README.md)); and the external cut F61 on kernel `6.12.122+deb13-amd64` (2026-12-27, outside the client program).
-- **What stays open before the gate:** review (see [Review](#review)) and the owner's decision.
+- **What stays open:** the readers found the three rows met (see [Review](#review)). Each run still needs the owner's approval.
 - **What is not a condition of an isolated lab run:** target-kernel direct-I/O mapping settlement (`first-read-only-mount.md` §5.11 point 2: a kernel with unsettled mappings does not qualify for use, which is why only isolated tests on synthetic data are allowed); the kernel UDP drop counter and network observer (ADR 0015 "Prerequisites"); dynamic step-b memory accounting (#633); and real-server loss measurement.
 - **What each lab run owes:** arming and recording the external network cut (F61) on an independent clock with margin before the end, owner approval, host and network isolation, synthetic data, per-run host UUID disposal, and real-server traffic capture.
 
@@ -780,7 +780,26 @@ Decision: see [Review](#review).
 
 ## Review
 
-@@REVIEW@@
+| Reader | Revision of this page | Verdict (blocker/major/minor) |
+|---|---|---|
+| `codex:gpt-6.2-sol` (`xhigh`, read-only; wrote no word of this page) | `2b4dddc8` | FAIL 1/8/3, SECURITY FAIL, rows not met |
+| | `4d36b96f` | FAIL 0/7/4, SECURITY FAIL, rows not met |
+| | `e7b53c3d` | FAIL 0/3/1, SECURITY FAIL, rows not met |
+| | `8def9bf0` | FAIL 0/1/3, SECURITY FAIL, rows not met |
+| | `d27ff119` | FAIL 0/0/2, SECURITY PASS, rows met |
+| | `88dbfb27` | FAIL 0/0/1, SECURITY PASS, rows met |
+| | `e2cfa7f0fa7b42c70b888e77729a9cb097f3f477` | **PASS 0/0/0, SECURITY PASS, rows 1, 1a and 2 met** |
+| `claude-code:claude-opus-5-6` (an extra reading; its family wrote parts of this page) | `2b4dddc8` | FAIL 0/1/2, SECURITY PASS, rows not met as recorded |
+| | `4d36b96f` | PASS 0/0/4, SECURITY PASS, rows met |
+| | `e7b53c3d` | PASS 0/0/1, SECURITY PASS, rows met |
+| | `8def9bf0835e6e43e6661900f05f545707157ec7` | PASS 0/0/2, SECURITY PASS, rows met |
+
+Every finding is closed. No reading found a fault in the program. The rows are
+met for the build named at the top of this page, for an isolated run on
+synthetic data, with the external cut (F61) armed and checked for that run and
+the 120-second limit in force. The findings, their dispositions and the reviews
+of the tests are in the
+[review record](2026-12-30-66-lab-evidence-tests.md).
 
 ## 7. Local fault appendix
 
