@@ -1785,6 +1785,8 @@ fn address_ticket_fields_are_checked_independently() {
 #[test]
 fn admission_rejects_file_mismatches() {
     let account = Account::new(4096);
+    let mut routes = routes(&account, 100 * SECOND);
+    let end = deadline(20 * SECOND);
     for field in [
         "qualified UUID",
         "live peer",
@@ -1807,11 +1809,21 @@ fn admission_rejects_file_mismatches() {
             "peer" => input.file.as_mut().unwrap().peer.set_port(7001),
             _ => panic!("unknown test field {field}"),
         }
-        let mut routes = routes(&account, 100 * SECOND);
         let fresh = account.reserve(64).unwrap();
         let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
+        assert_eq!(request.check(&now, end), Ok(end), "{field}, request ready");
         assert_admission(&mut request, &input, &now, Ok(None), field);
+        drop(routes.finish_request().unwrap());
     }
+    let fresh = account.reserve(64).unwrap();
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
+    assert!(
+        install(&mut request, &replies(ROOT, 1, SECOND), &live(5 * SECOND))
+            .unwrap()
+            .is_some(),
+        "the unchanged snapshot can be admitted after both refusals"
+    );
+    drop(routes.finish_request().unwrap());
 }
 
 #[test]

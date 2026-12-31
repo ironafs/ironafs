@@ -6,6 +6,63 @@
 use super::*;
 
 #[test]
+fn claim_defeats_a_changed_accepted_borrow() {
+    let account = Account::new(4096);
+    let now = live(5 * SECOND);
+    let end = deadline(20 * SECOND);
+    let input = replies(OTHER, 2, SECOND);
+    for (why, borrow_binding, changed) in [
+        (
+            "identity refusal",
+            true,
+            IdentityCheck {
+                open: Some(values(3)),
+                ..input.check
+            },
+        ),
+        ("missing binding evidence", false, IdentityCheck::new(false)),
+    ] {
+        let mut routes = routes(&account, 100 * SECOND);
+        let fresh = account.reserve(64).unwrap();
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
+        let binding = borrow_binding.then(|| install_and_borrow_root(&mut request, &now, end));
+        let serial = install(&mut request, &input, &now).unwrap().unwrap();
+        assert_eq!(
+            request.select(key(OTHER), input.check, &now, end),
+            Ok(Some(serial)),
+            "{why}, initial borrow"
+        );
+        let mut request = routes.request().unwrap();
+        if let Some(binding) = binding {
+            borrow_root(&mut request, &now, end, binding);
+        }
+        assert_eq!(
+            request.select(key(OTHER), input.check, &now, end),
+            Ok(Some(serial)),
+            "{why}, same decision"
+        );
+        assert_eq!(
+            request.select(key(OTHER), changed, &now, end),
+            Err(RouteError::Request(VfsError::Stale)),
+            "{why}, changed decision"
+        );
+        assert_eq!(request.check(&now, end), Err(VfsError::Stale), "{why}");
+        assert_eq!(
+            request.pair(key(OTHER), serial, &now, end).unwrap_err(),
+            VfsError::Stale,
+            "{why}, borrow is unusable"
+        );
+        let mut next = restart_request(&mut routes, RequestMode::Serving);
+        assert_eq!(
+            next.select(key(OTHER), input.check, &now, end),
+            Ok(Some(serial)),
+            "{why}, kept pair remains"
+        );
+        drop(routes.finish_request().unwrap());
+    }
+}
+
+#[test]
 fn claim_rechecks_the_original_refusal() {
     let account = Account::new(4096);
     let now = live(5 * SECOND);
@@ -71,7 +128,7 @@ fn claim_rechecks_the_original_refusal() {
         let mut routes = routes(&account, 100 * SECOND);
         let fresh = account.reserve(64).unwrap();
         let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
-        install(&mut request, &replies(name, id, SECOND), &now)
+        let serial = install(&mut request, &replies(name, id, SECOND), &now)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -79,19 +136,32 @@ fn claim_rechecks_the_original_refusal() {
             Err(RouteError::Identity(reason)),
             "{why}, first refusal"
         );
-        if repeat {
+        for (check, expected, step) in [
+            repeat.then_some((initial, Err(RouteError::Identity(reason)), "same refusal")),
+            Some((
+                changed,
+                Err(RouteError::Request(VfsError::Stale)),
+                "changed decision",
+            )),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let mut request = routes.request().unwrap();
             assert_eq!(
-                request.select(key(name), initial, &now, end),
-                Err(RouteError::Identity(reason)),
-                "{why}, same refusal"
+                request.pair(key(name), serial, &now, end).map(|_| ()),
+                Err(VfsError::Stale),
+                "{why}, {step}, refused pair access"
+            );
+            assert_eq!(
+                request.select(key(name), check, &now, end),
+                expected,
+                "{why}, {step}, {initial:?}"
             );
         }
-        assert_eq!(
-            request.select(key(name), changed, &now, end),
-            Err(RouteError::Request(VfsError::Stale)),
-            "{why}, {initial:?}"
-        );
+        let mut request = routes.request().unwrap();
         assert_eq!(request.check(&now, end), Err(VfsError::Stale), "{why}");
+        drop(routes.finish_request().unwrap());
     }
 }
 

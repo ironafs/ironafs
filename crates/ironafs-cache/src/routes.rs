@@ -273,7 +273,9 @@ impl Place<'_> {
 
 /// The configured names and their retained routes. The owner supplies the
 /// mount's approved name count as `N` and funds safety storage before work.
-/// A single active request can qualify one name at a time.
+/// A single active request can qualify one name at a time. The store owns
+/// that request's fresh receipt. Free the storage it covers before calling
+/// [`Self::finish_request`] or dropping the active store.
 #[derive(Debug)]
 pub struct Routes<'a, 'names, const N: usize> {
     // Drop kept storage before the active request's receipts.
@@ -348,7 +350,8 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
 
     /// Begins one request with its fresh receipt. Fund fresh and safety room
     /// in this store's account before calling. Use startup mode until startup
-    /// qualification is complete.
+    /// qualification is complete. Each successful begin needs exactly one
+    /// [`Self::finish_request`] at the end of that request.
     /// Closing still permits a request record for checks and settlement.
     ///
     /// # Errors
@@ -389,9 +392,11 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
         })
     }
 
+    /// Call at the end of every begun request, including startup, failure
+    /// and stop, even without an answer or settlement. Settle or discard any
+    /// reply and free the storage covered by the fresh receipt before calling.
     /// Clears staging and all borrows and returns the active fresh receipt,
-    /// if any. Call after settling or discarding the reply. Free the owner's
-    /// fresh storage before dropping the receipt.
+    /// if any.
     pub fn finish_request(&mut self) -> Option<Reservation<'a>> {
         let mut active = self.active.take()?;
         active.cancel_candidate();
@@ -803,17 +808,19 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
     /// Selects an exact-name slot and checks the request's identity evidence
     /// before exposing a serial. Supply the original deadline as for
     /// [`Self::check`]. A new borrow requires at least three boot seconds of
-    /// authority. Startup uses fresh evidence. At the last check, repeat a
-    /// refusal only for a borrow already held, using the deciding evidence
-    /// even after the handle was finished. A fresh qualification uses its
-    /// own tickets through claim and cannot acquire a borrow there.
+    /// authority. Startup uses fresh evidence. At claim, repeat the decision
+    /// for a borrow already held, using the deciding evidence even after
+    /// the handle was finished. See [`Self::check`] for which replies need
+    /// route verification. Fresh qualification keeps its own tickets through
+    /// claim and cannot acquire a borrow there.
     ///
     /// # Errors
     /// As for [`Self::check`], or a deciding identity refusal. Stop at the
     /// first refusal and keep the deciding borrow. At that first decision,
     /// advance the suspicion count on an applicable known difference and
     /// finish the handle and its cookies at once on an open difference.
-    /// Verification at claim only confirms the decision.
+    /// A changed decision for an existing borrow defeats the request with
+    /// stale. Verification at claim only confirms the held decision.
     pub fn select(
         &mut self,
         key: RouteKey<'_>,
@@ -848,9 +855,12 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         }
         let serial = pair.serial;
         let decision = self.compare_entry(index, identity, pair.values(), true);
-        if let Some(refusal) = place.borrow.and_then(|borrow| borrow.refusal) {
-            return if decision == Err(RouteError::Identity(refusal)) {
-                Err(RouteError::Identity(refusal))
+        if let Some(borrow) = place.borrow {
+            let held = borrow
+                .refusal
+                .map_or(Ok(()), |reason| Err(RouteError::Identity(reason)));
+            return if decision == held {
+                decision.map(|()| Some(serial))
             } else {
                 Err(RouteError::Request(self.active.defeat()))
             };
@@ -870,12 +880,15 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
     }
 
     /// Checks every borrowed serial and the pending location hand-off.
-    /// Recheck before each later hand-off, use and claim. Pass the original
-    /// boot deadline before capping later work. This deadline has no doubt
-    /// latch. The owner separately checks its latched deadline, final drain,
-    /// file proofs and terminal sample faults. For fresh work the owner
-    /// preserves and rechecks tickets, link and permit identity, network
-    /// generation and doubt at every dependent send, use and claim.
+    /// Recheck before each later hand-off and use. At claim, verify routes
+    /// for route-dependent answers and checked refusals (first mount §5.2
+    /// point 7). Generic call failures, local refusals and driver replacements
+    /// use the owner's deadline-only check and keep their result if it passes.
+    /// Pass the original boot deadline before capping later work. The owner
+    /// separately checks its latched deadline and doubt, final drain, file
+    /// proofs and terminal sample faults. For fresh work the owner preserves
+    /// and rechecks tickets, link and permit identity, network generation
+    /// and doubt at every dependent send, use and claim.
     ///
     /// # Errors
     /// Timed out takes precedence on a failed sample or reached request

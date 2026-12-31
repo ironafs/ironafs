@@ -273,6 +273,8 @@ pub struct Replies<'a> {
     /// The checked address, if qualification reached it.
     pub address: Option<Address<'a>>,
     /// The file link qualified for these replies, as seen before admission.
+    /// Only the live link of the same identity supplies the permit end, since
+    /// the permit may be extended after this snapshot.
     pub file: Option<FileRouteLink>,
     /// Comparisons that apply to this qualification.
     pub check: IdentityCheck<'a>,
