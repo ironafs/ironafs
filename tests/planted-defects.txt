@@ -1668,3 +1668,40 @@ anchor: #[derive(Debug)]
 change: #[derive(Debug)] pub(crate) struct Funded<'a, T> { _charge: Allocation<'a>, pub(crate) storage: Vec<T> } #[cfg(any())] #[derive(Debug)]
 package: ironafs-cache
 test: funded::tests::a_held_capacity_charge_outlives_its_elements
+
+# First read-only mount: the submission fence and optional kind work.
+
+guard: a claimed device error obeys the same submission order as a value
+file: crates/ironafs-test-support/src/mount_journal/check.rs
+anchor: if written == id && serial
+change: if written == id && (serial || matches!(code, ResultCode::DeviceError(_)))
+package: ironafs-sim
+test: idle::check::tests::oracle_claim_is_one_step
+
+guard: a fileserver hand-off cannot start once the last check begins
+file: crates/ironafs-test-support/src/mount_journal/check.rs
+anchor: || submission.requests.checked.is_some()
+change: || false
+package: ironafs-sim
+test: idle::check::tests::oracle_refuses_handoff_or_send_during_last_check
+
+guard: a doubtful kind batch alone cannot clear an earlier silence
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: Batch::Doubtful => {}
+change: Batch::Doubtful => accepted = true,
+package: ironafs-client
+test: owner::kinds::tests::doubtful_kind_batch_completes_without_counting_as_accepted
+
+guard: a server-backed claim needs a send-free last check
+file: crates/ironafs-test-support/src/mount_journal/check.rs
+anchor: self.last_send.is_none_or(|send| send < check)
+change: self.last_send.is_none_or(|send| send < owner_sample)
+package: ironafs-sim
+test: idle::check::tests::oracle_refuses_handoff_or_send_during_last_check
+
+guard: a source allowance cannot lift the Clippy default group
+file: crates/xtask/src/seams/clock/allowances.rs
+anchor: ["clippy", "default"] => out.push(Lift::Group {
+change: ["clippy", "missed_default"] => out.push(Lift::Group {
+package: xtask
+test: seams::clock::tests::clock_self_test_rule_c_catches_every_planted_case
