@@ -19,6 +19,13 @@ dependencies = [
 [[package]]
 name = "ironafs-cache"
 version = "0.0.0"
+dependencies = [
+ "ironafs-budget",
+ "ironafs-proto",
+ "ironafs-test-support",
+ "ironafs-time",
+ "ironafs-vfs",
+]
 
 [[package]]
 name = "ironafs-cli"
