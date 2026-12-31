@@ -6,7 +6,7 @@
 use super::*;
 
 #[test]
-fn claim_rejects_switching_the_binding_comparison() {
+fn claim_rechecks_the_original_refusal() {
     let account = Account::new(4096);
     let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
@@ -19,29 +19,79 @@ fn claim_rejects_switching_the_binding_comparison() {
         binding: Some(RouteValues::checked(VolumeId(1), 101, Some(OTHER_SITE))),
         ..IdentityCheck::new(false)
     };
-    for (initial, changed, reason) in [
-        (duplicate, unequal, IdentityRefusal::DuplicateBindingId),
-        (unequal, duplicate, IdentityRefusal::BindingUuid),
+    let open = IdentityCheck {
+        open: Some(values(2)),
+        ..IdentityCheck::new(false)
+    };
+    let strict_open = IdentityCheck {
+        require_open_values: true,
+        ..open
+    };
+    let earlier = IdentityCheck {
+        earlier: &[values(2)],
+        ..IdentityCheck::new(true)
+    };
+    for (why, name, id, initial, changed, reason, repeat) in [
+        (
+            "duplicate to unequal",
+            OTHER,
+            2,
+            duplicate,
+            unequal,
+            IdentityRefusal::DuplicateBindingId,
+            true,
+        ),
+        (
+            "unequal to duplicate",
+            OTHER,
+            2,
+            unequal,
+            duplicate,
+            IdentityRefusal::BindingUuid,
+            true,
+        ),
+        (
+            "open to none",
+            ROOT,
+            1,
+            open,
+            IdentityCheck::new(false),
+            IdentityRefusal::Open,
+            true,
+        ),
+        (
+            "open to earlier",
+            ROOT,
+            1,
+            strict_open,
+            earlier,
+            IdentityRefusal::Open,
+            false,
+        ),
     ] {
         let mut routes = routes(&account, 100 * SECOND);
         let mut request = routes.request(&fresh, RequestMode::Serving);
-        install(&mut request, &replies(OTHER, 2, SECOND), &now)
+        install(&mut request, &replies(name, id, SECOND), &now)
             .unwrap()
             .unwrap();
         assert_eq!(
-            request.select(key(OTHER), initial, &now, end),
-            Err(RouteError::Identity(reason))
+            request.select(key(name), initial, &now, end),
+            Err(RouteError::Identity(reason)),
+            "{why}, first refusal"
         );
+        if repeat {
+            assert_eq!(
+                request.select(key(name), initial, &now, end),
+                Err(RouteError::Identity(reason)),
+                "{why}, same refusal"
+            );
+        }
         assert_eq!(
-            request.select(key(OTHER), initial, &now, end),
-            Err(RouteError::Identity(reason))
-        );
-        assert_eq!(
-            request.select(key(OTHER), changed, &now, end),
+            request.select(key(name), changed, &now, end),
             Err(RouteError::Request(VfsError::Stale)),
-            "{initial:?}"
+            "{why}, {initial:?}"
         );
-        assert_eq!(request.check(&now, end), Err(VfsError::Stale));
+        assert_eq!(request.check(&now, end), Err(VfsError::Stale), "{why}");
     }
 }
 
@@ -50,12 +100,12 @@ fn ended_borrow_defeats_and_cancels_the_staged_entry() {
     let account = Account::new(4096);
     let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
-    let mut short_file = now;
-    short_file.file.as_mut().unwrap().link.expires = deadline(8 * SECOND);
-    for (selected, cap, check_at, request_end, expected) in [
-        (now, 31, 31, 31, VfsError::TimedOut),
-        (now, 31, 31, 50, VfsError::Stale),
-        (short_file, 8, 10, 10, VfsError::TimedOut),
+    let short_file = with_permit_end(now, true, deadline(8 * SECOND));
+    for (selected, cap, check_at, request_end, expected, observe_first) in [
+        (now, 31, 31, 31, VfsError::TimedOut, true),
+        (now, 31, 31, 31, VfsError::TimedOut, false),
+        (now, 31, 31, 50, VfsError::Stale, false),
+        (short_file, 8, 10, 10, VfsError::TimedOut, false),
     ] {
         let end = deadline(request_end * SECOND);
         let mut routes = routes(&account, 100 * SECOND);
@@ -63,30 +113,35 @@ fn ended_borrow_defeats_and_cancels_the_staged_entry() {
         let serial = install(&mut request, &replies(ROOT, 1, SECOND), &now)
             .unwrap()
             .unwrap();
-        assert_eq!(
-            request.select(key(ROOT), IdentityCheck::new(false), &selected, end),
-            Ok(Some(serial))
-        );
+        borrow_root(&mut request, &selected, end, serial);
         assert_eq!(
             request.check(&live(6 * SECOND), end),
-            Ok(deadline(cap * SECOND))
+            Ok(deadline(cap * SECOND)),
+            "sample at {check_at}s, initial borrow cap"
         );
         let entry = replies(OTHER, 2, 6 * SECOND).entry;
-        assert!(request.stage());
-        assert!(
-            request
-                .first_send(entry.key, &entry.call)
-                .unwrap()
-                .is_some()
+        stage_first_send(&mut request, &entry).unwrap().unwrap();
+        assert_eq!(
+            account.reserved(),
+            64 + 480,
+            "sample at {check_at}s, staged"
         );
-        assert_eq!(account.reserved(), 64 + 480);
-        assert_eq!(request.check(&live(check_at * SECOND), end), Err(expected));
+        let expired = live(check_at * SECOND);
+        if observe_first {
+            request.observe(&expired);
+            assert_eq!(account.reserved(), 64 + 240, "storage ended at {check_at}s");
+        }
+        assert_eq!(
+            request.check(&expired, end),
+            Err(expected),
+            "sample at {check_at}s"
+        );
         assert_eq!(
             account.reserved(),
             64 + 240,
             "sample at {check_at}s, borrow cap at {cap}s"
         );
-        assert!(request.pending.is_none());
+        assert!(request.pending.is_none(), "sample at {check_at}s");
     }
 }
 
@@ -141,25 +196,15 @@ fn entry_decision_checks_ended_binding_before_an_open_difference() {
     let end = deadline(50 * SECOND);
     let mut routes = routes(&account, 100 * SECOND);
     let mut request = routes.request(&fresh, RequestMode::Serving);
-    let serial = install(&mut request, &replies(ROOT, 1, SECOND), &now)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        request.select(key(ROOT), IdentityCheck::new(false), &now, end),
-        Ok(Some(serial))
-    );
+    install_and_borrow_root(&mut request, &now, end);
     let input = replies(OTHER, 2, 6 * SECOND);
     let identity = IdentityCheck {
         open: Some(values(3)),
         ..IdentityCheck::new(true)
     };
-    assert!(request.stage());
-    assert!(
-        request
-            .first_send(input.entry.key, &input.entry.call)
-            .unwrap()
-            .is_some()
-    );
+    stage_first_send(&mut request, &input.entry)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         request.check_entry(&input.entry, identity, &live(31 * SECOND), end),
         Err(RouteError::Request(VfsError::Stale))
@@ -211,32 +256,13 @@ fn each_location_ticket_identity_field_matches_the_unchanged_live_link() {
                 _ => panic!("unknown test field {field}"),
             }
             let mut request = routes.request(&fresh, RequestMode::Serving);
-            assert_eq!(
-                install(&mut request, &input, &now),
+            assert_admission(
+                &mut request,
+                &input,
+                &now,
                 Err(RouteError::Request(VfsError::Stale)),
-                "entry={entry}, {field}"
+                format_args!("entry={entry}, {field}"),
             );
-            assert_eq!(account.reserved(), 64);
         }
-    }
-}
-
-#[test]
-fn changed_file_qualification_snapshot_is_not_kept() {
-    let account = Account::new(4096);
-    let fresh = account.reserve(64).unwrap();
-    let now = live(5 * SECOND);
-    let mut routes = routes(&account, 100 * SECOND);
-    for field in ["server", "peer"] {
-        let mut input = replies(ROOT, 1, SECOND);
-        let file = input.file.as_mut().unwrap();
-        match field {
-            "server" => file.server = OTHER_SITE,
-            "peer" => file.peer.set_port(7001),
-            _ => panic!("unknown test field {field}"),
-        }
-        let mut request = routes.request(&fresh, RequestMode::Serving);
-        assert_eq!(install(&mut request, &input, &now), Ok(None), "{field}");
-        assert_eq!(account.reserved(), 64);
     }
 }
