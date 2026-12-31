@@ -7,38 +7,98 @@ use ironafs_cache::{
     proof::{CacheCell, Fence, LinkIdentity},
     routes::{FileRouteLink, LiveRoute, RouteLink, RouteScope},
 };
-use ironafs_config::Protocol;
-use ironafs_rx::{ConnId, Peer, SecurityObject};
+use ironafs_config::{CellName, Protocol};
+use ironafs_rx::{ConnId, NotSentCause, Peer, SecurityObject};
 use ironafs_time::BootDeadline;
 use ironafs_vfs::{BindingId, ContextId, CredentialGeneration};
 
 use super::{Datagram, NullClass, Owner, Server};
-use crate::owner::{ipv4_peer, peer_identity};
+use crate::owner::{Admission, OwnerStop, ipv4_peer, peer_identity};
+
+/// Why the direct owner could not supply a route snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteSnapshotError {
+    /// A stop takes precedence over route evidence.
+    Stopped(OwnerStop),
+    /// The active call must be settled before checking the links.
+    Unsettled,
+    /// The owner lacks route settings, a sending mark or a permitted cell.
+    Unavailable,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::owner) struct RouteIdentity<'a> {
+    owner: u64,
+    cell: u64,
+    name: &'a CellName,
+    binding: BindingId,
+}
 
 impl<D: Datagram> Owner<'_, D> {
-    /// Samples the current route facts for the caller's store and mount reader.
-    /// Pass the store's owner and cell ids and the mount's reader and binding.
-    /// A snapshot requires a sending mark and a permitted context.
-    #[must_use]
-    pub fn live_route(
+    /// Binds this owner to its route store and the currently permitted cell.
+    ///
+    /// Each store owner id must be used only once in the process. The store
+    /// must end with this owner. Its cell id must identify the current cell.
+    ///
+    /// # Errors
+    ///
+    /// Refuses another setup or a missing permit.
+    pub fn set_route_identity(
         &mut self,
         owner: u64,
         cell: u64,
-        (context, credential, binding): (ContextId, CredentialGeneration, BindingId),
-    ) -> Option<LiveRoute> {
-        let expires = BootDeadline::at(self.send_limit.as_ref()?.mark);
+        binding: BindingId,
+    ) -> Result<(), NotSentCause> {
+        if self.route_identity.is_some() {
+            return Err(NotSentCause::Admission);
+        }
+        let policy = self.permit().ok_or(NotSentCause::Closed)?;
+        self.route_identity = Some(RouteIdentity {
+            owner,
+            cell,
+            name: policy.cell,
+            binding,
+        });
+        Ok(())
+    }
+
+    /// Samples the live links and fence for the configured route store.
+    ///
+    /// Drain and settle calls before taking a fresh snapshot at selection or
+    /// claim. Apply a returned stop to the request and store before using
+    /// route evidence. Links held for deferred retirement remain live for
+    /// claim. Retire them at settlement after the write. The sending mark
+    /// is the sole permit end for these anonymous links.
+    ///
+    /// # Errors
+    ///
+    /// Reports a stop, an unsettled call, or missing settings or permission.
+    pub fn live_route(&mut self) -> Result<LiveRoute, RouteSnapshotError> {
+        self.check_route_stop()?;
+        if self.active.is_some() {
+            return Err(RouteSnapshotError::Unsettled);
+        }
+        let identity = self.route_identity.ok_or(RouteSnapshotError::Unavailable)?;
+        let policy = self
+            .permit()
+            .filter(|policy| policy.cell == identity.name)
+            .ok_or(RouteSnapshotError::Unavailable)?;
+        let limit = self
+            .send_limit
+            .as_ref()
+            .ok_or(RouteSnapshotError::Unavailable)?;
+        let expires = BootDeadline::at(limit.mark);
         let sample = self.sample().ok();
-        let policy = self.permit()?;
         let protocol = match policy.protocol {
             Protocol::Afs3 => 3,
         };
         let null_profile = u64::from(NullClass.index());
         let scope = RouteScope {
-            context,
-            credential,
-            binding,
+            context: ContextId(policy.credential.0),
+            credential: CredentialGeneration(policy.credential.1),
+            binding: identity.binding,
             cell: CacheCell {
-                cell,
+                cell: identity.cell,
                 protocol,
                 configuration: policy.configuration,
             },
@@ -57,10 +117,11 @@ impl<D: Datagram> Owner<'_, D> {
                 peer: peer.0,
             })
         });
-        Some(LiveRoute {
+        self.check_route_stop()?;
+        Ok(LiveRoute {
             sample,
             scope,
-            owner,
+            owner: identity.owner,
             endpoint: self.local.1.0,
             network: self.network,
             fence: Fence {
@@ -72,6 +133,17 @@ impl<D: Datagram> Owner<'_, D> {
         })
     }
 
+    fn check_route_stop(&mut self) -> Result<(), RouteSnapshotError> {
+        if let Some(cause) = self.stopped() {
+            self.latch(cause);
+            return Err(RouteSnapshotError::Stopped(self.stopped().unwrap_or(cause)));
+        }
+        if self.shutdown {
+            return Err(RouteSnapshotError::Stopped(OwnerStop::Shutdown));
+        }
+        Ok(())
+    }
+
     fn live_route_link(
         &self,
         kind: Server,
@@ -80,13 +152,14 @@ impl<D: Datagram> Owner<'_, D> {
     ) -> Option<(RouteLink, Peer)> {
         let link = self.links.get(&connection)?;
         if link.kind != kind
-            || self.send_retirement_pending(kind)
+            || self.service_lost
+            || matches!(self.admission, Admission::Closing(_))
             || !self.machine.is_open(connection)
         {
             return None;
         }
         let wire = link.wire;
-        self.check(kind, Some(wire), true).ok()?;
+        self.check(kind, Some(wire), kind == Server::File).ok()?;
         self.check_listing_peer(kind, wire.peer).ok()?;
         let identity = LinkIdentity {
             connection: wire.handle.0,

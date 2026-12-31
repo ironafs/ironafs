@@ -45,7 +45,8 @@ use idle::Idle;
 pub use idle::OwnerStop;
 pub use idle_wait::{IdleStep, IdleWaitFailure};
 pub use listing::{
-    ListingError, ListingRequest, Located, LocatedError, LocationEvidence, ReadCheck, UncheckedRead,
+    ListingError, ListingRequest, Located, LocatedError, LocationEvidence, ReadCheck,
+    RouteSnapshotError, UncheckedRead,
 };
 pub use send_limit::{Cutoff, SendLimit};
 
@@ -128,6 +129,7 @@ pub struct Owner<'a, D> {
     policy: Option<Policy<'a>>,
     allowed_endpoints: Option<&'a [Peer]>,
     send_limit: Option<SendLimit<'a>>,
+    route_identity: Option<listing::RouteIdentity<'a>>,
     location_connection: Option<ConnId>,
     file_connection: Option<(ConnId, ServerUuid)>,
     admission: Admission,
@@ -186,6 +188,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             links: SortedMap::new(),
             allowed_endpoints: None,
             send_limit: None,
+            route_identity: None,
             location_connection: None,
             file_connection: None,
             admission: Admission::Closed,
@@ -291,10 +294,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
             self.used = used;
         }
         self
-    }
-
-    fn send_retirement_pending(&self, kind: Server) -> bool {
-        self.deferred_file_retirement.is_some() && (self.idle.is_some() || kind == Server::File)
     }
 
     fn check_endpoint(&self, peer: Peer) -> Result<(), NotSentCause> {

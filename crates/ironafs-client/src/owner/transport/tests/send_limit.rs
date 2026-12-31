@@ -1828,6 +1828,7 @@ fn blocked_request_latches_first_send_only_on_accepted_retry() {
     });
     owner.turn();
     assert_eq!(owner.io.attempted.len(), 2);
+    owner.network_changed();
     let request = owner.io.attempted.last().unwrap().clone();
     read_reply(&mut owner, wire, &request, 1, &[4]);
     let result = owner.take().unwrap().unwrap();
@@ -1838,7 +1839,6 @@ fn blocked_request_latches_first_send_only_on_accepted_retry() {
     assert_eq!(sent.network, 1);
     assert_eq!(sent.peer, 0x7f00_0001_1b63);
 
-    owner.network_changed();
     site.advance(Duration::from_millis(100));
     let next_pre = site.clock.sample().unwrap();
     owner

@@ -1716,7 +1716,7 @@ file: crates/ironafs-client/src/owner/transport.rs
 anchor: if failure.is_none()
 change: if true
 package: ironafs-client
-test: owner::transport::tests::missing_post_sample_never_qualifies_first_send
+test: owner::transport::tests::invalid_post_sample_never_qualifies_first_send
 
 guard: kept route evidence checks peer port
 file: crates/ironafs-client/src/owner.rs
@@ -1725,17 +1725,10 @@ change: u64::from(address.ip().to_bits()) << u16::BITS
 package: ironafs-client
 test: owner::listing::tests::routes::snapshot_uses_both_live_links_and_sending_mark
 
-guard: kept route evidence checks requires mark
-file: crates/ironafs-client/src/owner/listing/route_evidence.rs
-anchor: BootDeadline::at(self.send_limit.as_ref()?.mark)
-change: BootDeadline::at(self.send_limit.as_ref().map_or(ironafs_time::BootInstant::from_nanos(0), |limit| limit.mark))
-package: ironafs-client
-test: owner::listing::tests::routes::snapshot_takes_no_route_without_the_sending_mark
-
 guard: kept route evidence checks permit ends at sending mark
 file: crates/ironafs-client/src/owner/listing/route_evidence.rs
-anchor: BootDeadline::at(self.send_limit.as_ref()?.mark)
-change: BootDeadline::at(self.send_limit.as_ref()?.mark.checked_add(core::time::Duration::from_nanos(1))?)
+anchor: BootDeadline::at(limit.mark)
+change: BootDeadline::at(limit.mark.checked_add(core::time::Duration::from_nanos(1)).unwrap_or(limit.mark))
 package: ironafs-client
 test: owner::listing::tests::routes::snapshot_uses_both_live_links_and_sending_mark
 
@@ -1758,49 +1751,28 @@ file: crates/ironafs-client/src/owner/listing/route_evidence.rs
 anchor: configuration: policy.configuration,
 change: configuration: { let mut configuration = policy.configuration; configuration[0] = 0; configuration },
 package: ironafs-client
-test: owner::listing::tests::routes::snapshot_uses_live_generations_and_the_callers_scope_components
+test: owner::listing::tests::routes::snapshot_uses_live_generations_and_policy_scope
 
 guard: kept route evidence checks generation independent of suspicion
 file: crates/ironafs-client/src/owner/listing/route_evidence.rs
 anchor: network: self.network,
 change: network: self.count,
 package: ironafs-client
-test: owner::listing::tests::routes::snapshot_uses_live_generations_and_the_callers_scope_components
-
-guard: kept route evidence checks open admission for both links
-file: crates/ironafs-client/src/owner/listing/route_evidence.rs
-anchor: self.check(kind, Some(wire), true).ok()?;
-change: self.check(kind, Some(wire), false).ok()?;
-package: ironafs-client
-test: owner::listing::tests::routes::snapshot_hides_closing_deferred_unpermitted_and_missing_links
-
-guard: kept route evidence checks deferred retirement
-file: crates/ironafs-client/src/owner/listing/route_evidence.rs
-anchor: || self.send_retirement_pending(kind)
-change: || false
-package: ironafs-client
-test: owner::listing::tests::routes::snapshot_hides_closing_deferred_unpermitted_and_missing_links
-
-guard: kept route evidence checks idle deferral also blocks location
-file: crates/ironafs-client/src/owner.rs
-anchor: self.deferred_file_retirement.is_some() && (self.idle.is_some() || kind == Server::File)
-change: self.deferred_file_retirement.is_some() && kind == Server::File
-package: ironafs-client
-test: owner::listing::tests::routes::snapshot_hides_both_links_during_idle_deferred_retirement
+test: owner::listing::tests::routes::snapshot_uses_live_generations_and_policy_scope
 
 guard: kept route evidence checks Rx linkage still open
 file: crates/ironafs-client/src/owner/listing/route_evidence.rs
 anchor: || !self.machine.is_open(connection)
 change: || false
 package: ironafs-client
-test: owner::listing::tests::routes::snapshot_hides_closing_deferred_unpermitted_and_missing_links
+test: owner::listing::tests::routes::snapshot_hides_closing_unpermitted_and_missing_links
 
 guard: kept route evidence checks current link permit
 file: crates/ironafs-client/src/owner/listing/route_evidence.rs
-anchor: self.check(kind, Some(wire), true).ok()?;
-change: self.check(kind, None, true).ok()?;
+anchor: self.check(kind, Some(wire), kind == Server::File).ok()?;
+change: self.check(kind, None, kind == Server::File).ok()?;
 package: ironafs-client
-test: owner::listing::tests::routes::snapshot_hides_closing_deferred_unpermitted_and_missing_links
+test: owner::listing::tests::routes::snapshot_hides_closing_unpermitted_and_missing_links
 
 guard: kept route evidence checks role agrees with qualified link
 file: crates/ironafs-client/src/owner/listing/route_evidence.rs
@@ -1836,3 +1808,213 @@ anchor: self.server
 change: ServerUuid([0; 16])
 package: ironafs-proto
 test: vl::address_lookup_encodes_zero_extension_and_checks_exact_reply
+
+guard: route owner fix early location admission
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: kind == Server::File).ok()?
+change: true).ok()?
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_keeps_the_location_link_before_file_admission_and_after_closing
+
+guard: route owner fix closed file admission
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: kind == Server::File).ok()?
+change: false).ok()?
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_closing_unpermitted_and_missing_links
+
+guard: route owner fix location during Closing
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: || matches!(self.admission, Admission::Closing(_))
+change: || false
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_keeps_the_location_link_before_file_admission_and_after_closing
+
+guard: route owner fix deferred live claim
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: || self.service_lost
+change: || self.service_lost || self.deferred_file_retirement.is_some()
+package: ironafs-client
+test: owner::listing::tests::prepared::deferred_kind_failure_keeps_snapshot_evidence_for_a_settled_page_claim
+
+guard: route owner fix deferred location send
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: self.deferred_file_retirement.is_some() && (self.idle.is_some() || kind == Server::File)
+change: self.deferred_file_retirement.is_some() && kind == Server::File
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_keeps_deferred_links_through_claim_but_refuses_sends
+
+guard: route owner fix second setup
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: if self.route_identity.is_some() {
+change: if false {
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_owner_identity_is_fixed_even_when_link_numbers_match
+
+guard: route owner fix different policy cell
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: .filter(|policy| policy.cell == identity.name)
+change: .filter(|_| true)
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_refuses_a_different_policy_cell
+
+guard: route owner fix owner id from settings
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: owner: identity.owner,
+change: owner: 13,
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_owner_identity_is_fixed_even_when_link_numbers_match
+
+guard: route owner fix live credential
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: credential: CredentialGeneration(policy.credential.1),
+change: credential: CredentialGeneration(1),
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_uses_live_generations_and_policy_scope
+
+guard: route owner fix unsettled call
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: if self.active.is_some() {
+change: if false {
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_refuses_unsettled_call_even_after_a_verdict
+
+guard: route owner fix no sample after overflow
+file: crates/ironafs-client/src/owner.rs
+anchor: if self.network_exhausted || self.idle.as_ref().is_some_and
+change: if self.idle.as_ref().is_some_and
+package: ironafs-client
+test: owner::transport::tests::sponsored_network_exhaustion_ends_blocked_and_handed_calls
+
+guard: route owner fix promote earlier ordinary stop
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: previous.is_none() || cause.terminal() && !previous.is_some_and(OwnerStop::terminal)
+change: previous.is_none()
+package: ironafs-client
+test: owner::tests::network_overflow_preserves_stop_rank_and_counts_once
+
+guard: route owner fix keep earlier terminal stop
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: previous.is_none() || cause.terminal() && !previous.is_some_and(OwnerStop::terminal)
+change: previous.is_none() || cause.terminal()
+package: ironafs-client
+test: owner::tests::network_overflow_preserves_stop_rank_and_counts_once
+
+guard: route owner fix ticket unavailable send
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if ticket.is_none() {
+change: if false {
+package: ironafs-client
+test: owner::transport::tests::a_request_without_a_representable_ticket_is_refused_before_send
+
+guard: route owner fix IPv6 resolution
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: .transpose()?;
+change: .transpose().unwrap_or(None);
+package: ironafs-client
+test: owner::calls::tests::ticket_resolution_refuses_ipv6_without_discarding_an_existing_peer
+
+guard: route owner fix claim read/write row
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: row: 0,
+change: row: _,
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_rejects_entries_the_read_write_decoder_cannot_produce
+
+guard: route owner fix driver terminal classification
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: | Self::NetworkExhausted
+change: /* omit network exhaustion */
+package: ironafs-fuse
+test: driver::direct::tests::f96a_terminal_stop_and_terminal_escalation_discard_a_held_reply
+
+guard: route owner fix driver owed write
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: if !stopped.cause.terminal() {
+change: if !stopped.cause.terminal() || stopped.cause == StopCause::NetworkExhausted {
+package: ironafs-fuse
+test: driver::direct::tests::f96a_terminal_stop_and_terminal_escalation_discard_a_held_reply
+
+guard: route owner fix lab owner to driver stop
+file: crates/ironafs-rx-lab/src/mount/adapter.rs
+anchor: OwnerStop::NetworkExhausted => StopCause::NetworkExhausted,
+change: OwnerStop::NetworkExhausted => StopCause::Rebind,
+package: ironafs-rx-lab
+test: mount::adapter::tests::network_exhaustion_maps_to_the_same_terminal_cause_in_both_directions
+
+guard: route owner fix lab driver to owner stop
+file: crates/ironafs-rx-lab/src/mount/adapter.rs
+anchor: StopCause::NetworkExhausted => OwnerStop::NetworkExhausted,
+change: StopCause::NetworkExhausted => OwnerStop::Rebind,
+package: ironafs-rx-lab
+test: mount::adapter::tests::network_exhaustion_maps_to_the_same_terminal_cause_in_both_directions
+
+guard: route owner fix post at deadline
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if failure.is_none()
+change: if (failure.is_none() || bracket.post.is_some_and(|post| Some(ironafs_time::BootDeadline::at(post.boot)) == call.deadline.boot_at()))
+package: ironafs-client
+test: owner::transport::tests::invalid_post_sample_never_qualifies_first_send
+
+guard: route owner fix post past deadline
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if failure.is_none()
+change: if (failure.is_none() || bracket.post.zip(call.deadline.boot_at()).is_some_and(|(post, deadline)| post.boot > deadline.instant()))
+package: ironafs-client
+test: owner::transport::tests::invalid_post_sample_never_qualifies_first_send
+
+guard: route owner fix regressed post
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if failure.is_none()
+change: if (failure.is_none() || bracket.regressed(call.deadline))
+package: ironafs-client
+test: owner::transport::tests::invalid_post_sample_never_qualifies_first_send
+
+guard: route owner fix network overwritten at settlement
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: let mut call = self.active.take()?;
+change: let mut call = self.active.take()?; if let Some(ticket) = &mut call.ticket && let Some((_, network)) = &mut ticket.first_send { *network = self.network; }
+package: ironafs-client
+test: owner::transport::tests::send_limit::blocked_request_latches_first_send_only_on_accepted_retry
+
+guard: route owner fix ticket handle
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && self.wire == other.wire
+change: && (TicketLink { handle: other.wire.handle, ..self.wire }) == other.wire
+package: ironafs-client
+test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
+
+guard: route owner fix ticket local
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && self.wire == other.wire
+change: && (TicketLink { local: other.wire.local, ..self.wire }) == other.wire
+package: ironafs-client
+test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
+
+guard: route owner fix ticket address
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && self.wire == other.wire
+change: && (TicketLink { peer: SocketAddrV4::new(*other.wire.peer.ip(), self.wire.peer.port()), ..self.wire }) == other.wire
+package: ironafs-client
+test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
+
+guard: route owner fix ticket port
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && self.wire == other.wire
+change: && (TicketLink { peer: SocketAddrV4::new(*self.wire.peer.ip(), other.wire.peer.port()), ..self.wire }) == other.wire
+package: ironafs-client
+test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
+
+guard: route owner fix ticket service
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && self.wire == other.wire
+change: && (TicketLink { service: other.wire.service, ..self.wire }) == other.wire
+package: ironafs-client
+test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
+
+guard: route owner fix ticket permit
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && self.wire == other.wire
+change: && (TicketLink { permit: other.wire.permit, ..self.wire }) == other.wire
+package: ironafs-client
+test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field

@@ -213,6 +213,9 @@ impl<D: Datagram> Owner<'_, D> {
                 }
                 if action.kind == SendKind::Request && self.unsent() {
                     ticket = self.active.as_ref().and_then(|call| self.make_ticket(call));
+                    if ticket.is_none() {
+                        return Err((Some(self.send_refusal(NotSentCause::Admission)), false));
+                    }
                 }
                 self.attempt(action, bytes)
                     .map_err(|()| (Some(self.send_refusal(NotSentCause::Admission)), false))
@@ -537,7 +540,8 @@ impl<D: Datagram> Owner<'_, D> {
         bytes: &[u8],
         mut idle_reply_due: Option<BootInstant>,
     ) -> Option<CheckedSend<Io<()>>> {
-        if self.send_retirement_pending(kind) {
+        if self.deferred_file_retirement.is_some() && (self.idle.is_some() || kind == Server::File)
+        {
             return Some(CheckedSend::Refused(SendRefusal::Destination));
         }
         if idle_reply_due.is_none()

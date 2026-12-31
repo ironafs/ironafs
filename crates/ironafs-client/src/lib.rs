@@ -19,6 +19,6 @@ pub use mount::{
 pub use owner::{
     Call, CallError, Close, Cutoff, FirstSend, IDENTITY_QUESTION, IdleStep, IdleWaitFailure,
     ListingError, ListingRequest, Located, LocatedError, LocationEvidence, Owner, OwnerStop,
-    PublishError, ReadCheck, ResultReply, SendLimit, Ticket, UncheckedRead,
+    PublishError, ReadCheck, ResultReply, RouteSnapshotError, SendLimit, Ticket, UncheckedRead,
 };
 pub use policy::{Context, Policy, Server};

@@ -472,3 +472,47 @@ fn rejected_wait_construction_starts_callback_recovery_at_its_stamp() {
     assert_eq!(owner.acceptor.due().0, None);
     assert!(owner.stopped().is_none());
 }
+
+#[test]
+fn ticket_binding_checks_each_compact_wire_field() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let connection = open(&mut owner, Server::Location);
+    owner
+        .begin(site.read(connection, Server::Location, Duration::from_secs(2)))
+        .unwrap();
+    let ticket = owner.make_ticket(owner.active.as_ref().unwrap()).unwrap();
+    for change in [
+        |link: &mut TicketLink| link.handle.0 += 1,
+        |link: &mut TicketLink| link.local.1.0 += 1,
+        |link: &mut TicketLink| link.peer.set_ip([127, 0, 0, 2].into()),
+        |link: &mut TicketLink| link.peer.set_port(link.peer.port() + 1),
+        |link: &mut TicketLink| link.service.0 += 1,
+        |link: &mut TicketLink| link.permit += 1,
+    ] {
+        let mut other = ticket.clone();
+        change(&mut other.wire);
+        assert!(!ticket.binds(&other));
+    }
+}
+
+#[test]
+fn ticket_resolution_refuses_ipv6_without_discarding_an_existing_peer() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let connection = open(&mut owner, Server::Location);
+    owner
+        .begin(site.read(connection, Server::Location, Duration::from_secs(2)))
+        .unwrap();
+    let mut ticket = owner.make_ticket(owner.active.as_ref().unwrap()).unwrap();
+    let peer = ticket.peer();
+    ticket.record_resolution(Some(peer)).unwrap();
+    let ipv6 = ironafs_rx::Peer((core::net::Ipv6Addr::LOCALHOST, 7000).into());
+    assert_eq!(
+        ticket.record_resolution(Some(ipv6)),
+        Err(NotSentCause::Admission)
+    );
+    assert_eq!(ticket.resolved(), Some(peer));
+    ticket.record_resolution(None).unwrap();
+    assert_eq!(ticket.resolved(), None);
+}

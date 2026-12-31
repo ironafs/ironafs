@@ -23,6 +23,48 @@ pub(in crate::owner) mod script;
 use fixture::{Frames, STATUS_START, VOLUME, driver, endpoint, inputs, patch, queue_body};
 use script::{Draw, Script, Time, cell, owner_with_budget};
 
+pub(super) fn fixture_route_limit(time: &Time) -> crate::SendLimit<'static> {
+    use crate::owner::{
+        ipv4_peer,
+        tests::Stop,
+        transport::tests::send_limit::{END, MARK},
+    };
+
+    crate::SendLimit::new(
+        ipv4_peer(endpoint(0).0).unwrap(),
+        ipv4_peer(endpoint(2).0).unwrap(),
+        MARK,
+        END,
+        time.sample().unwrap(),
+        &Stop,
+    )
+    .unwrap()
+}
+
+#[test]
+fn deferred_kind_failure_keeps_snapshot_evidence_for_a_settled_page_claim() {
+    use crate::owner::kinds::KindFailure;
+
+    with_prepared_directory_time(DirectoryRead::List, |time, owner, check| {
+        owner.send_limit = Some(fixture_route_limit(time));
+        owner
+            .set_route_identity(1, 1, ironafs_vfs::BindingId(5))
+            .unwrap();
+        let connection = check.tickets.last().unwrap().connection();
+        let link = *owner.links.get(&connection).unwrap();
+        owner.defer_kind_failure(link, KindFailure::Silence, Some(time.sample().unwrap()));
+        let snapshot = owner.live_route().unwrap();
+        assert!(snapshot.location.is_some());
+        assert_eq!(
+            snapshot.file.unwrap().link.identity.connection,
+            connection.0
+        );
+        assert_eq!(owner.check_read(check), Ok(()));
+        owner.settle_crossing();
+        assert!(owner.live_route().unwrap().file.is_none());
+    });
+}
+
 #[test]
 fn last_identity_opens_and_the_next_open_reports_exhaustion() {
     use crate::Close;

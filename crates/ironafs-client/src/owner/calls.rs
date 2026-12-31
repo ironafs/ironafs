@@ -130,8 +130,11 @@ impl Ticket {
         Peer(self.wire.peer.into())
     }
 
-    pub(super) fn record_resolution(&mut self, peer: Option<Peer>) {
-        self.resolved = peer.and_then(ipv4_peer);
+    pub(super) fn record_resolution(&mut self, peer: Option<Peer>) -> Result<(), NotSentCause> {
+        self.resolved = peer
+            .map(|peer| ipv4_peer(peer).ok_or(NotSentCause::Admission))
+            .transpose()?;
+        Ok(())
     }
 
     pub(super) fn resolved(&self) -> Option<Peer> {

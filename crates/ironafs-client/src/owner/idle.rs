@@ -204,16 +204,6 @@ impl<D> Owner<'_, D> {
         }
     }
 
-    /// Records an observed local address or route change.
-    pub fn network_changed(&mut self) {
-        if advance(&mut self.network).is_none() {
-            self.network_exhausted = true;
-            self.latch(OwnerStop::NetworkExhausted);
-        } else if self.stopped().is_none() {
-            self.idle_change();
-        }
-    }
-
     pub(super) fn ready_at(&self, now: Stamp) -> bool {
         self.idle.as_ref().is_none_or(|idle| idle.fresh(now))
     }
@@ -230,6 +220,18 @@ impl<D> Owner<'_, D> {
 }
 
 impl<D: Datagram> Owner<'_, D> {
+    /// Records an observed local address or route change.
+    pub fn network_changed(&mut self) {
+        if advance(&mut self.network).is_none() {
+            self.network_exhausted = true;
+            self.veto = true;
+            self.latch(OwnerStop::NetworkExhausted);
+            self.stop_work();
+        } else if self.stopped().is_none() {
+            self.idle_change();
+        }
+    }
+
     /// Selects connection-based service at endpoint creation. If configured,
     /// the lab cutoff applies during setup in either builder order.
     ///

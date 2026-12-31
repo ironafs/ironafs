@@ -2232,3 +2232,16 @@ fn startup_refuses_each_network_reservation_and_returns_driver_charges() {
     .unwrap();
     assert_eq!(account.reserved(), 0);
 }
+
+#[test]
+fn network_exhaustion_maps_to_the_same_terminal_cause_in_both_directions() {
+    assert_eq!(
+        super::stop_cause(OwnerStop::NetworkExhausted),
+        StopCause::NetworkExhausted
+    );
+    assert_eq!(
+        super::owner_cause(StopCause::NetworkExhausted),
+        OwnerStop::NetworkExhausted
+    );
+    assert!(StopCause::NetworkExhausted.terminal());
+}

@@ -1820,33 +1820,106 @@ fn reset_counts_before_its_acknowledgement_is_sent() {
 }
 
 #[test]
-fn missing_post_sample_never_qualifies_first_send() {
-    let (time, draw, cell, socket) = (
-        script::Time::new(),
-        script::Draw::new(),
-        script::cell(),
-        script::Script::default(),
-    );
-    let mut owner = script::idle_owner(&time, &draw, &cell, socket.clone());
-    let wire = script::open(&mut owner, Server::Location);
-    let mut request = script::call(wire, time.deadline(), None);
-    request.server = Server::Location;
-    owner.begin(request).unwrap();
-    assert_eq!(owner.receive(None), Ok(Io::WouldBlock));
-    time.samples([Some(Duration::ZERO), None]);
-    owner.drain_sends(&[]);
-    assert_eq!(socket.writes().len(), 1);
-    assert!(owner.active.as_ref().unwrap().handed);
-    assert_eq!(
+fn invalid_post_sample_never_qualifies_first_send() {
+    let (time, draw, cell) = (script::Time::new(), script::Draw::new(), script::cell());
+    for (post_millis, clock_fault) in [
+        (None, true),
+        (Some(1000), false),
+        (Some(1001), false),
+        (Some(0), true),
+    ] {
+        let socket = script::Script::default();
+        let mut owner = script::idle_owner(&time, &draw, &cell, socket.clone());
+        let wire = script::open(&mut owner, Server::Location);
+        let base = time.sample().unwrap();
+        let deadline = time.deadline_in(Duration::from_secs(1));
+        let mut request = script::call(wire, deadline, None);
+        request.server = Server::Location;
+        owner.begin(request).unwrap();
+        assert_eq!(owner.receive(None), Ok(Io::WouldBlock));
+        let at = |millis| Stamp {
+            awake: base
+                .awake
+                .checked_add(Duration::from_millis(millis))
+                .unwrap(),
+            boot: base
+                .boot
+                .checked_add(Duration::from_millis(millis))
+                .unwrap(),
+            ..base
+        };
+        time.scripted([
+            script::Sample::Exact(at(1)),
+            post_millis.map_or(script::Sample::Failed, |ms| script::Sample::Exact(at(ms))),
+        ]);
+        owner.drain_sends(&[]);
+        assert_eq!(socket.writes().len(), 1);
+        assert!(owner.active.as_ref().unwrap().handed);
+        assert_eq!(
+            owner
+                .active
+                .as_ref()
+                .unwrap()
+                .ticket
+                .as_ref()
+                .unwrap()
+                .first_send(),
+            None,
+            "post sample {post_millis:?}"
+        );
+        assert_eq!(
+            owner.stopped(),
+            clock_fault.then_some(crate::OwnerStop::ClockFailed)
+        );
+    }
+}
+
+#[test]
+fn sponsored_network_exhaustion_ends_blocked_and_handed_calls() {
+    let (time, draw, cell) = (script::Time::new(), script::Draw::new(), script::cell());
+    for result in [Io::WouldBlock, Io::Accepted(())] {
+        let socket = script::Script::default();
+        let mut owner = script::owner(&time, &draw, &cell, socket.clone());
+        let connection = script::open(&mut owner, Server::File);
+        socket.send_result(result);
         owner
-            .active
-            .as_ref()
-            .unwrap()
-            .ticket
-            .as_ref()
-            .unwrap()
-            .first_send(),
-        None
+            .begin(script::call(connection, time.deadline(), None))
+            .unwrap();
+        owner.turn();
+        assert_eq!(
+            owner.active.as_ref().unwrap().handed,
+            result == Io::Accepted(())
+        );
+        owner.network = u64::MAX;
+        owner.network_changed();
+        assert!(owner.veto);
+        time.samples([None]);
+        owner.turn();
+        assert!(
+            time.sample().is_err(),
+            "a stopped owner must leave the sample untouched"
+        );
+        assert!(owner.take().unwrap().is_err());
+        assert!(owner.active.is_none());
+    }
+}
+
+#[test]
+fn a_request_without_a_representable_ticket_is_refused_before_send() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let connection = open(&mut owner, Server::Location);
+    owner
+        .begin(site.read(connection, Server::Location, Duration::from_secs(2)))
+        .unwrap();
+    let mut bytes = [0; PACKET_MAX];
+    let mut action = owner.machine.next_send(&mut bytes, &mut |_| {}).unwrap();
+    action.peer = Peer((core::net::Ipv6Addr::LOCALHOST, 7000).into());
+    owner.active.as_mut().unwrap().link.wire.peer = action.peer;
+    owner.send(action, &bytes[..action.len], &[]);
+    assert_eq!(owner.io.0, [] as [Vec<u8>; 0]);
+    assert_eq!(
+        owner.take().unwrap().unwrap_err(),
+        rpc(NotSentCause::Admission, false)
     );
-    assert_eq!(owner.stopped(), Some(crate::OwnerStop::ClockFailed));
 }

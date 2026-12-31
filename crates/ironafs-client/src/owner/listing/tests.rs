@@ -93,7 +93,9 @@ fn with_grant_check(
     call.planning = Some(&entry);
     let mut address = accepted_ticket(&mut owner, call);
     let fs = open(&mut owner, Server::File);
-    address.record_resolution(Some(owner.links.get(&fs).unwrap().wire.peer));
+    address
+        .record_resolution(Some(owner.links.get(&fs).unwrap().wire.peer))
+        .unwrap();
     let plan = accepted_ticket(&mut owner, site.read(fs, Server::File, length));
     let mut call = site.read(fs, Server::File, length);
     call.planning = Some(&plan);

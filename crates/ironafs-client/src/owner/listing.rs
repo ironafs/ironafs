@@ -25,6 +25,8 @@ use crate::mount_tables::chains::VolumeSlot;
 pub(super) mod crossing;
 mod error;
 mod route_evidence;
+pub(super) use route_evidence::RouteIdentity;
+pub use route_evidence::RouteSnapshotError;
 #[cfg(test)]
 mod tests;
 
@@ -1022,7 +1024,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
             }));
         }
         let mut ticket = ticket.ok_or(ListingError::Stale(Procedure::GetAddrs))?;
-        ticket.record_resolution(Some(peer));
+        ticket
+            .record_resolution(Some(peer))
+            .map_err(|cause| ListingError::NotSent(Procedure::GetAddrs, cause))?;
         Ok((address, ticket))
     }
 

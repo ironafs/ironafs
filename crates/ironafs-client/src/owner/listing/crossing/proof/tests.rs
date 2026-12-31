@@ -334,6 +334,7 @@ fn claim_rejects_entries_the_read_write_decoder_cannot_produce() {
     for index in [0, 6] {
         for (change, kind) in [
             ("missing UUID with site", None),
+            ("impossible row", None),
             ("non-offline refusal", Some(ErrorKind::UnknownFileType)),
             ("offline volume ID with known ID", Some(ErrorKind::Offline)),
             (
@@ -369,7 +370,33 @@ fn claim_rejects_entries_the_read_write_decoder_cannot_produce() {
                     }
                     Err(error.into())
                 } else {
-                    entry.entry.evidence.server = None;
+                    if change == "impossible row" {
+                        entry.entry.site.as_mut().unwrap().1.row = 1;
+                        entry.route.as_mut().unwrap().1.row = 1;
+                        let volume = entry.entry.evidence.read_write_id.unwrap();
+                        for observation in &mut check.ledger.observations {
+                            match &mut observation.evidence {
+                                Evidence::Address {
+                                    entry_index, site, ..
+                                } if *entry_index == index => {
+                                    site.row = 1;
+                                }
+                                Evidence::File(file) if file.location.root.volume == volume => {
+                                    file.location.site.row = 1;
+                                }
+                                Evidence::Entry(other) => {
+                                    if let Some(binding) = &mut other.context.binding
+                                        && binding.root.volume == volume
+                                    {
+                                        binding.site.row = 1;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else {
+                        entry.entry.evidence.server = None;
+                    }
                     Ok(())
                 };
                 let result = claim_with(owner, check, false, None, outcome);
