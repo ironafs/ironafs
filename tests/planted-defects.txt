@@ -1120,3 +1120,73 @@ anchor: pub fn end_request(&mut self) {
 change: pub fn end_request(&mut self) { if core::hint::black_box(true) { self.settle_start(false); self.clear_unused_location(); self.retired = false; return; }
 package: ironafs-cache
 test: directory::tests::request_end_unblocks_start_after_an_unfinished_fill
+
+guard: reuse requires the image status to equal the admitted open status
+file: crates/ironafs-cache/src/directory.rs
+anchor: open.status == self.status
+change: true
+package: ironafs-cache
+test: directory::tests::reuse_requires_the_admitted_open_to_match_the_image_status
+
+guard: a replacement clears the old image bytes
+file: crates/ironafs-cache/src/directory.rs
+anchor: image.bytes.storage.clear();
+change: // Leave the old image bytes in storage.
+package: ironafs-cache
+test: directory::tests::an_occupied_slot_serves_the_replacement_image_and_proof
+
+guard: a replacement clears the old image index
+file: crates/ironafs-cache/src/directory.rs
+anchor: image.index.storage.clear();
+change: // Leave the old image index in storage.
+package: ironafs-cache
+test: directory::tests::an_occupied_slot_serves_the_replacement_image_and_proof
+
+guard: a replacement stores the new status
+file: crates/ironafs-cache/src/directory.rs
+anchor: image.status = plan;
+change: // Leave the old status on the image.
+package: ironafs-cache
+test: directory::tests::an_occupied_slot_serves_the_replacement_image_and_proof
+
+guard: a replacement stores the new proof
+file: crates/ironafs-cache/src/directory.rs
+anchor: image.proof = proof;
+change: // Leave the old proof on the image.
+package: ironafs-cache
+test: directory::tests::an_occupied_slot_serves_the_replacement_image_and_proof
+
+guard: a replacement clears the old defeat mark
+file: crates/ironafs-cache/src/directory.rs
+anchor: image.defeated = false;
+change: // Leave the old defeat mark on the image.
+package: ironafs-cache
+test: directory::tests::an_occupied_slot_serves_the_replacement_image_and_proof
+
+guard: a replacement moves the slot to the newest age
+file: crates/ironafs-cache/src/directory.rs
+anchor: image.age = age;
+change: // Leave the old age on the image.
+package: ironafs-cache
+test: directory::tests::fill_replaces_the_oldest_unpinned_dead_image_and_updates_its_age
+
+guard: the whole directory reply length equals its checked extent
+file: crates/ironafs-cache/src/directory.rs
+anchor: usize::try_from(status.extent) == Ok(length)
+change: true
+package: ironafs-cache
+test: directory::tests::a_granted_whole_directory_reply_requires_exact_length_and_a_listing_operation
+
+guard: whole directory replies are checked for listing operations
+file: crates/ironafs-cache/src/directory.rs
+anchor: matches!(operation, Operation::Lookup | Operation::ReadDirectory)
+change: true
+package: ironafs-cache
+test: directory::tests::a_granted_whole_directory_reply_requires_exact_length_and_a_listing_operation
+
+guard: a fill takes the oldest unpinned dead image
+file: crates/ironafs-cache/src/directory.rs
+anchor: .min_by_key(|(_, image)| image.age)
+change: .max_by_key(|(_, image)| image.age)
+package: ironafs-cache
+test: directory::tests::fill_replaces_the_oldest_unpinned_dead_image_and_updates_its_age

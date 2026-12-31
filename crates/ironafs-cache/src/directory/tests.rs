@@ -9,7 +9,7 @@ use core::time::Duration;
 use ironafs_proto::ErrorKind;
 use ironafs_proto::fs::{FetchPlan, StatusRecord};
 use ironafs_test_support::Source;
-use ironafs_vfs::{BindingId, ContextId};
+use ironafs_vfs::{BindingId, ContextId, CredentialGeneration};
 
 const HANDLE: HandleId = HandleId(1);
 const WORDS: [u32; LOCATION_WORDS] = [7; LOCATION_WORDS];
@@ -94,7 +94,18 @@ fn store_in(
 }
 
 fn store(account: &Account) -> DirectoryStore<'_> {
-    let mut store = store_in(account, TRIAL_BYTES, key()).unwrap();
+    store_with_location(account, TRIAL_BYTES)
+}
+
+fn one_slot_store(account: &Account) -> DirectoryStore<'_> {
+    store_with_location(
+        account,
+        MAX_IMAGE_BYTES + size_of::<DirectoryStore<'_>>() + IMAGE_BYTES,
+    )
+}
+
+fn store_with_location(account: &Account, ceiling: usize) -> DirectoryStore<'_> {
+    let mut store = store_in(account, ceiling, key()).unwrap();
     assert_eq!(
         store.observe_location(Some(&WORDS), true, false),
         LocationUse::Kept
@@ -149,6 +160,23 @@ fn install_with_cap(
     live: &LiveProofs,
     image_cap: Duration,
 ) {
+    admit(store, handle, status, live);
+    assert!(store.begin_fill(handle, live));
+    assert_eq!(
+        stage_at(store, status, byte, live, image_cap),
+        ObservationUse::Proceed
+    );
+    assert!(store.check_start(live));
+    assert!(store.settle_start(true));
+}
+
+#[track_caller]
+fn admit(
+    store: &mut DirectoryStore<'_>,
+    handle: HandleId,
+    status: DirectoryStatus,
+    live: &LiveProofs,
+) {
     assert_eq!(
         store.admit_open(
             handle,
@@ -158,13 +186,6 @@ fn install_with_cap(
         ),
         ObservationUse::Proceed
     );
-    assert!(store.begin_fill(handle, live));
-    assert_eq!(
-        stage_at(store, status, byte, live, image_cap),
-        ObservationUse::Proceed
-    );
-    assert!(store.check_start(live));
-    assert!(store.settle_start(true));
 }
 
 #[track_caller]
@@ -372,9 +393,10 @@ fn checked_fetch_compares_defeated_and_staged_images() {
 }
 
 #[track_caller]
-fn begin_fill_then_reclaim_comparison_image(
+fn begin_fill_then_reclaim_expired_image(
     store: &mut DirectoryStore<'_>,
     first: DirectoryStatus,
+    plan: DirectoryStatus,
 ) -> (LiveProofs, usize, usize) {
     let mut live = live(first.key);
     install_with_cap(store, HANDLE, first, 1, &live, Duration::from_secs(8));
@@ -384,15 +406,7 @@ fn begin_fill_then_reclaim_comparison_image(
     );
     store.release(HANDLE);
     live.now = seconds(8);
-    assert_eq!(
-        store.admit_open(
-            HANDLE,
-            first,
-            Some(proof_at(first, &live, false, CAP)),
-            &live
-        ),
-        ObservationUse::Proceed
-    );
+    admit(store, HANDLE, plan, &live);
     assert!(!store.begin_reuse(HANDLE, &live));
     assert!(store.begin_fill(HANDLE, &live));
     let before_reclaim = store.account.reserved();
@@ -406,7 +420,7 @@ fn fill_cannot_install_if_comparison_image_was_reclaimed() {
     let account = Account::new(TRIAL_BYTES);
     let mut store = store(&account);
     let first = status(key(), 1);
-    let (live, ..) = begin_fill_then_reclaim_comparison_image(&mut store, first);
+    let (live, ..) = begin_fill_then_reclaim_expired_image(&mut store, first, first);
     assert!(!store.settle_start(false));
     assert!(!store.begin_fill(HANDLE, &live));
     assert_eq!(
@@ -415,6 +429,21 @@ fn fill_cannot_install_if_comparison_image_was_reclaimed() {
     );
     assert!(!store.check_start(&live));
     assert!(store.begin_fill(HANDLE, &live));
+}
+
+#[test]
+fn fill_can_install_after_a_different_version_was_reclaimed() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = one_slot_store(&account);
+    let plan = status(key(), 2);
+    let (live, ..) = begin_fill_then_reclaim_expired_image(&mut store, status(key(), 1), plan);
+    assert_eq!(
+        stage_at(&mut store, plan, 2, &live, CAP),
+        ObservationUse::Proceed
+    );
+    assert!(store.check_start(&live));
+    assert!(store.settle_start(true));
+    assert_eq!(page(&store, HANDLE, &live).bytes(), &[2, 2]);
 }
 
 #[test]
@@ -513,6 +542,56 @@ fn open_and_image_authority_stays_with_their_reader_and_binding() {
             ObservationUse::Proceed
         );
     }
+}
+
+#[test]
+fn reuse_requires_the_admitted_open_to_match_the_image_status() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = store(&account);
+    let first = status(key(), 1);
+    install(&mut store, HANDLE, first, 1);
+    let second = HandleId(2);
+    for (field, other) in [
+        (
+            "incarnation",
+            DirectoryStatus {
+                incarnation: 2,
+                ..first
+            },
+        ),
+        (
+            "credential generation",
+            DirectoryStatus {
+                key: CacheKey {
+                    credential: CredentialGeneration(20),
+                    ..first.key
+                },
+                ..first
+            },
+        ),
+        (
+            "security identity",
+            DirectoryStatus {
+                key: CacheKey {
+                    security: 20,
+                    ..first.key
+                },
+                ..first
+            },
+        ),
+    ] {
+        let current = live(other.key);
+        admit(&mut store, second, other, &current);
+        let reused = store.begin_reuse(second, &current);
+        if reused {
+            assert!(store.check_start(&current), "{field}");
+            assert!(store.settle_start(true), "{field}");
+        }
+        let served = matches!(store.local_page(second, &current), LocalPage::Page(_));
+        assert_eq!((reused, served), (false, false), "{field}");
+        store.release(second);
+    }
+    assert_eq!(page(&store, HANDLE, &live(first.key)).bytes(), &[1, 1]);
 }
 
 #[test]
@@ -782,6 +861,22 @@ fn failed_claim_and_unaccepted_replacement_preserve_the_old_pin() {
 }
 
 #[test]
+fn settlement_refuses_an_image_defeated_after_claim() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = store(&account);
+    let first = status(key(), 1);
+    install(&mut store, HANDLE, first, 1);
+    let current = live(first.key);
+    assert!(store.begin_reuse(HANDLE, &current));
+    assert!(store.check_start(&current));
+    assert_eq!(
+        observe(&mut store, first, None, Decision::Denied, false),
+        ObservationUse::Reject(VfsError::Access)
+    );
+    assert!(!store.settle_start(true));
+}
+
+#[test]
 fn same_version_changed_extent_needs_bytes_before_retirement() {
     let account = Account::new(TRIAL_BYTES);
     let first = status(key(), 1);
@@ -829,6 +924,30 @@ fn changed_extent_still_needs_a_grant_after_a_lower_status_drops_images() {
         store.fetched_for_page(HANDLE, changed, Decision::Denied, fence(false), 3),
         ObservationUse::Reject(VfsError::Access)
     );
+}
+
+#[test]
+fn a_higher_image_makes_the_matching_older_continuation_stale() {
+    let account = Account::new(TRIAL_BYTES);
+    let first = status(key(), 5);
+    for data in [false, true] {
+        let mut store = store(&account);
+        install(&mut store, HANDLE, first, 1);
+        install(&mut store, HandleId(2), status(first.key, 10), 2);
+        let result = if data {
+            store.fresh_bytes()[..2].fill(1);
+            store.fetched_for_page(HANDLE, first, Decision::Granted, fence(false), 2)
+        } else {
+            observe(&mut store, first, Some(HANDLE), Decision::Granted, false)
+        };
+        assert_eq!(
+            result,
+            ObservationUse::Reject(VfsError::Stale),
+            "data: {data}"
+        );
+        assert!(store.pin(HANDLE).is_none());
+        assert!(store.pin(HandleId(2)).is_none());
+    }
 }
 
 #[test]
@@ -905,13 +1024,7 @@ fn undecided_planning_defeats_and_ends_but_leaves_the_fetch_to_decide() {
 #[test]
 fn fill_compares_the_reserved_unpinned_slot_before_replacing_it() {
     let account = Account::new(TRIAL_BYTES);
-    let mut store = store_in(
-        &account,
-        MAX_IMAGE_BYTES + size_of::<DirectoryStore<'_>>() + IMAGE_BYTES,
-        key(),
-    )
-    .unwrap();
-    store.observe_location(Some(&WORDS), true, false);
+    let mut store = one_slot_store(&account);
     let first = status(key(), 1);
     install(&mut store, HANDLE, first, 1);
     assert_eq!(
@@ -925,6 +1038,76 @@ fn fill_compares_the_reserved_unpinned_slot_before_replacing_it() {
     );
     assert!(store.begin_fill(HANDLE, &live(first.key)));
     assert_eq!(stage(&mut store, first, 2), ObservationUse::Retire);
+}
+
+#[test]
+fn an_occupied_slot_serves_the_replacement_image_and_proof() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = one_slot_store(&account);
+    let first = status(key(), 1);
+    let mut current = live(first.key);
+    install_with_cap(
+        &mut store,
+        HANDLE,
+        first,
+        1,
+        &current,
+        Duration::from_secs(8),
+    );
+    let slot = store.pin(HANDLE).unwrap().slot;
+    let first_expiry = store.image(slot).unwrap().proof.expires().instant();
+    store.release(HANDLE);
+
+    let second = status(first.key, 2);
+    current.now = seconds(5);
+    install_with_cap(&mut store, HANDLE, second, 2, &current, CAP);
+    assert_eq!(store.pin(HANDLE).unwrap().slot, slot);
+    let replacement = store.image(slot).unwrap();
+    assert_eq!(replacement.status, second);
+    assert!(!replacement.defeated);
+    let expiry = replacement.proof.expires().instant();
+    assert_eq!(expiry, seconds(32));
+    assert!(expiry > first_expiry);
+    current.now = first_expiry;
+    let view = page(&store, HANDLE, &current);
+    assert_eq!(view.bytes(), &[2, 2]);
+    assert_eq!(view.index(), &INDEX);
+}
+
+#[test]
+fn fill_replaces_the_oldest_unpinned_dead_image_and_updates_its_age() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = store(&account);
+    let first = status(key(), 1);
+    let second = HandleId(2);
+    install(&mut store, HANDLE, first, 1);
+    install(&mut store, second, first, 1);
+    let oldest = store.pin(HANDLE).unwrap().slot;
+    let newest = store.pin(second).unwrap().slot;
+    assert_ne!(oldest, newest);
+    store.release(HANDLE);
+    store.release(second);
+
+    // Each higher version defeats both prior images before the fill chooses.
+    install(&mut store, HANDLE, status(first.key, 2), 2);
+    assert_eq!(store.pin(HANDLE).unwrap().slot, oldest);
+    store.release(HANDLE);
+    install(&mut store, HANDLE, status(first.key, 3), 3);
+    assert_eq!(store.pin(HANDLE).unwrap().slot, newest);
+}
+
+#[test]
+fn a_granted_whole_directory_reply_requires_exact_length_and_a_listing_operation() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = store(&account);
+    let first = status(key(), 1);
+    for (operation, length) in [(Operation::ReadDirectory, 1), (Operation::Read, 2)] {
+        assert_eq!(
+            store.fetched(first, operation, Decision::Granted, fence(false), length),
+            ObservationUse::Reject(VfsError::Protocol),
+            "{operation:?}, length {length}"
+        );
+    }
 }
 
 #[test]
@@ -974,6 +1157,10 @@ fn status_and_whole_fetch_ignore_images_from_another_incarnation() {
     assert_eq!(
         store.fetched(other, Operation::Lookup, Decision::Granted, fence(false), 2),
         ObservationUse::Proceed
+    );
+    assert_eq!(
+        observe(&mut store, other, Some(HANDLE), Decision::Granted, false),
+        ObservationUse::Reject(VfsError::Stale)
     );
     assert!(matches!(
         store.local_page(HANDLE, &live(key())),
@@ -1594,23 +1781,41 @@ fn request_end_drops_an_unused_location() {
     assert!(!store.has_location());
 }
 
+#[track_caller]
+fn stage_unsettled_start(store: &mut DirectoryStore<'_>) -> (LiveProofs, usize) {
+    let first = status(key(), 1);
+    let current = live(first.key);
+    admit(store, HANDLE, first, &current);
+    let base = store.account.reserved();
+    assert!(store.begin_fill(HANDLE, &current));
+    assert_eq!(
+        stage_at(store, first, 1, &current, Duration::from_secs(8)),
+        ObservationUse::Proceed
+    );
+    assert_eq!(store.account.reserved(), base + IMAGE_BYTES);
+    (current, base)
+}
+
 #[test]
 fn request_end_refunds_an_unsettled_start() {
     let account = Account::new(TRIAL_BYTES);
     let mut store = store(&account);
-    let first = status(key(), 1);
-    let live = live(first.key);
-    assert_eq!(
-        store.admit_open(HANDLE, first, Some(proof(first, false)), &live),
-        ObservationUse::Proceed
-    );
-    let base = account.reserved();
-    assert!(store.begin_fill(HANDLE, &live));
-    assert_eq!(stage(&mut store, first, 1), ObservationUse::Proceed);
-    assert_eq!(account.reserved(), base + IMAGE_BYTES);
+    let (current, base) = stage_unsettled_start(&mut store);
     store.end_request();
     assert_eq!(account.reserved(), base);
-    assert!(store.begin_fill(HANDLE, &live));
+    assert!(store.begin_fill(HANDLE, &current));
+}
+
+#[test]
+fn reclaim_preserves_an_unpinned_start_until_release_refunds_it() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = store(&account);
+    let (_, base) = stage_unsettled_start(&mut store);
+    store.reclaim_expired(seconds(9));
+    assert_eq!(account.reserved(), base + IMAGE_BYTES);
+    store.release(HANDLE);
+    assert_eq!(account.reserved(), base);
+    assert!(!store.has_location());
 }
 
 #[test]
@@ -1622,7 +1827,7 @@ fn request_end_unblocks_start_after_an_unfinished_fill() {
         let live = if reclaim {
             let base = account.reserved();
             let (live, before_reclaim, after_reclaim) =
-                begin_fill_then_reclaim_comparison_image(&mut store, first);
+                begin_fill_then_reclaim_expired_image(&mut store, first, first);
             assert_eq!(before_reclaim, base + IMAGE_BYTES);
             assert_eq!(after_reclaim, base);
             live

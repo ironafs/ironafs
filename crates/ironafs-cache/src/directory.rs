@@ -144,7 +144,9 @@ pub enum ObservationUse {
     /// Continue only with this request's fresh authority, if it permits
     /// a reply. No open or image was installed by this call.
     FreshOnly,
-    /// Hold this refusal for the request's last check.
+    /// Hold a refusal that applies to the operation for its last check.
+    /// An `Access` refusal from [`DirectoryStore::observe_status`] applies
+    /// only when the operation needs listing on the observed object.
     Reject(VfsError),
     /// The owner advances the count once, finishes every handle and its
     /// cookies immediately, and answers `Stale` without retry. Keep the
@@ -454,8 +456,12 @@ impl<'a> DirectoryStore<'a> {
     /// Observes the open's own checked status with its positive listing
     /// decision, then tries to keep its proof. Submit the status even when
     /// no proof can be made. Submit other status decisions through
-    /// [`Self::observe_status`]. `Proceed` keeps the open and `FreshOnly`
-    /// leaves it on the fresh path. Apply `Reject` or `Retire` as returned.
+    /// [`Self::observe_status`]. For an undecided listing decision the
+    /// owner refuses `open_directory` with `Access` under first mount
+    /// §5.8 points 1 and 2 (case F22), subject to retirement and the last
+    /// check. This operation has only the planning status to grant listing.
+    /// `Proceed` keeps a granted open and `FreshOnly` leaves it on the fresh
+    /// path. Apply `Reject` or `Retire` as returned.
     /// Release the record if the open is refused or its write is unaccepted.
     pub fn admit_open(
         &mut self,
@@ -607,8 +613,13 @@ impl<'a> DirectoryStore<'a> {
     /// Submit each ticket-checked status before using or refusing it,
     /// including denials, undecided listing and unsupported kinds. Supply
     /// the run's current count and period. Pass the handle only for a
-    /// revalidated continuation, including EOF. An undecided planning
-    /// status can leave the operation for the whole fetch to decide.
+    /// revalidated continuation, including EOF. Apply `Retire` and all
+    /// invalidation regardless of the operation. Hold `Reject(Access)` only
+    /// for an operation that needs listing on this object. For
+    /// `get_attributes` and the child's status in `lookup`, use the status
+    /// requirements of first mount §5.8 point 1. An undecided planning
+    /// status can leave listing for the whole fetch to decide when the
+    /// operation has one. See [`Self::admit_open`] for `open_directory`.
     pub fn observe_status(
         &mut self,
         status: DirectoryStatus,
