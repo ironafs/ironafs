@@ -373,8 +373,8 @@ impl<'a> DirectoryStore<'a> {
             .min(account.ceiling())
             .checked_sub(base)
             .ok_or(VfsError::Busy)?;
-        let fixed = account.reserve(metadata).map_err(budget_error)?;
-        let mut fresh = Funded::new(account, MAX_IMAGE_BYTES).map_err(budget_error)?;
+        let fixed = account.reserve(metadata)?;
+        let mut fresh = Funded::new(account, MAX_IMAGE_BYTES)?;
         fresh.storage.resize(MAX_IMAGE_BYTES, 0);
         Ok(Self {
             account,
@@ -1025,12 +1025,5 @@ impl<'a> DirectoryStore<'a> {
             claimed: false,
         });
         true
-    }
-}
-
-fn budget_error(error: ReserveError) -> VfsError {
-    match error {
-        ReserveError::Busy => VfsError::Busy,
-        ReserveError::Overflow => VfsError::OutOfRange,
     }
 }
