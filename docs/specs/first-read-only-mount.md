@@ -2147,7 +2147,9 @@ F34, F35 and F57 exercise the same send guards past qualification.
 1. **Someone on the path** can forge every answer: false names and bytes for
    the one permitted user, refused requests, finished handles. In the route
    trial a forged pair can route this user's later requests until its end
-   (5.6, point 9). Tokens and other users' state stay isolated
+   (5.6, point 9). In the combined trial an old name or false absence
+   can be claimed for at most 30 boot seconds from first send.
+   Tokens and other users' state stay isolated
    `[ADR 0004 C19.1: Firm]`.
 2. **A host off the path** can raise the suspect count or fill the socket, and
    so stop the mount from serving. It fails closed. ADR 0015, row 3, keeps the
@@ -2543,7 +2545,13 @@ Accept the launcher specification required by ADR 0020 decision 4 before writing
   saves too few calls.
 - ADR 0021 point 4: the charged layout or measured peak fails the
   account's limits.
-- The [ADR 0022 decision triggers](../adr/0022-kept-directory-names.md#decision) apply to the combined build.
+- ADR 0022 point 1: the venue changes or the paired trial saves too few
+  calls.
+- ADR 0022 point 4: image pressure forces too many fresh answers or the
+  measured charge exceeds the allowance.
+- ADR 0022 point 5: the trial measurement and a reviewed specification
+  establish an eligible immutable kind and a reply that proves it for
+  the exact child.
 - Before any use outside the trial, decide how the client learns of a move
   sooner.
 

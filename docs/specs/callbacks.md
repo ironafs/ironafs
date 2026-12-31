@@ -30,8 +30,8 @@ and callback-cache machinery wait for [rx.md](rx.md), Q28.
 
 [ADR 0020](../adr/0020-personal-read-only-mount.md) provides for a personal
 mount with a model transport. It uses ADR 0015’s ordinary prerequisites.
-The kept-proof allowance under “The single-threaded mount” is for the
-ADR 0019 lab trial.
+The lab exceptions under “The single-threaded mount” are in ADRs 0019,
+0021 and 0022.
 
 ADR 0004, overview, constraint 4 (a constraint of the whole ADR):
 
@@ -927,6 +927,9 @@ takes this row (C38, point 2).
 | Field | Direction | Width | Signedness | Epoch | Boundary and refusal |
 |---|---|---|---|---|---|
 | a promise's expiry, in a fileserver's reply (5.1.3, point 2) | in | MISSING (Q1) | MISSING (Q1) | MISSING: whether it is a duration or a time on the server's clock (Q1) | `[OWN]`: a value that converts to a lifetime of 0 or less grants no promise; a lifetime above `cb.promise.lifetime_max` is cut to it; the lifetime is counted from when the request was sent, on the boot clock `[ADR 0004 C26.2: Working]`. A value the conversion cannot represent grants no promise |
+
+For the combined trial’s span and cap, see
+[ADR 0022 gate 2](../adr/0022-kept-directory-names.md#gates).
 
 The promise records inside a break (5.1.3, point 1) carry the same
 field; it is not read.
@@ -2418,6 +2421,9 @@ release, date, scenario and evidence label EXECUTED.
   promises drew one break with one tuple, so a break may not name each
   file and a break on a directory must count as a possible rights change
   for its files.
+
+  [ADR 0022 gate 2](../adr/0022-kept-directory-names.md#gates) sets the
+  combined trial’s promise measurements. The rest of Q1 keeps its scope.
 
   Still measure these cases.
 

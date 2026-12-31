@@ -51,11 +51,11 @@ enumeration pins an image. Fresh revalidation can clear one page for use.
 - An **eligible open** is a live handle for an ordinary directory whose
   own fresh listing status provides a current grant with a qualified
   promise and whose retained proof fits §5.2 and passes the mount's checks.
-- A **qualified promise** is one whose form, object scope and expiry
-  conversion are established for the trial under
-  [callbacks Q1](callbacks.md#13-open-questions), and whose converted
-  lifetime is positive. Without a qualified promise, keep no new proof
-  or pin.
+- A **qualified promise** has a reviewed form, object scope and expiry
+  conversion and a positive lifetime. Use gate 2 of
+  [ADR 0019](../adr/0019-kept-listings-lab-trial.md#gates) or
+  [ADR 0022](../adr/0022-kept-directory-names.md#gates) for its trial.
+  Without a qualified promise, keep no new proof or pin.
 - A **base call** is a location entry, address, status or data call
   needed by the command. Optional kind calls are counted separately.
 - **Wide suspicion** has the meaning in
@@ -387,6 +387,13 @@ Also revisit if a fitted reply exceeds its bounds or if:
   saves too few calls.
 - ADR 0021 point 4: the charged layout or measured peak fails the
   account's limits.
+- ADR 0022 point 1: the venue changes or the paired trial saves too few
+  calls.
+- ADR 0022 point 4: image pressure forces too many fresh answers or the
+  measured charge exceeds the allowance.
+- ADR 0022 point 5: the trial measurement and a reviewed specification
+  establish an eligible immutable kind and a reply that proves it for
+  the exact child.
 - Before any use outside the trial, decide how the client learns of a move
   sooner.
 
@@ -410,10 +417,10 @@ The trial call counts are predictions for that request stream.
 
 ## 13. Open questions
 
-The [ADR's named gates](../adr/0019-kept-listings-lab-trial.md#gates) hold
-the trial until the specified evidence exists. TODO(#41) Track promise
+The gates of [ADR 0019](../adr/0019-kept-listings-lab-trial.md#gates)
+and [ADR 0022](../adr/0022-kept-directory-names.md#gates) hold their
+trials until the specified evidence exists. TODO(#41) Track promise
 qualification and the paired runs with their call counts and memory.
-ADR 0022 specifies the measurements for kept names and kind qualification.
 
 ## 14. Review
 

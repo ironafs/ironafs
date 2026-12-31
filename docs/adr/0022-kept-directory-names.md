@@ -70,6 +70,7 @@ On approval, apply these exceptions only in the combined build.
 | First mount §5.2 point 7 (Firm, C16.2–3 and C22.6), §5.5 point 2 (local), and §5.9 (Firm, ADR 0016 point 1, and local as marked) | Apply the combined claim, fresh retry and request-local kind rules. |
 | First mount §5.6 points 4–5 (Firm, C13.1 and ADR 0016 point 1), including point 5's “Other handles and the node are not touched” (Firm as marked there) | A borrowed pair supplies the open values and comparison. Use the listing trial's mount-wide retirement. The node stays and C24.3 still protects other contexts and the pool. |
 | [VL/FS](../specs/vl-fs-read.md#56-states-and-ordering) §5.1.4 point 4 (local) and §5.6 point 3 (Working under C20.1) | Allow the qualified pair under first mount §5.6, including for the root's volume id. |
+| [Volume incarnation §5.4 point 1](../specs/volume-incarnation.md#54-decoding-comparing-an-observation) (local) | Carry the borrowed entry evidence and retirement rules of first mount §5.6. |
 
 ADR 0019 point 1 still governs pages and pins.
 
@@ -80,26 +81,31 @@ ADR 0019 point 1 still governs pages and pins.
    revision, with the [combined acceptance cases](../specs/first-read-only-mount.md#kept-directory-names).
    Cover every borrowed proof at both drains, blocked first sends,
    settlement and stop. Name the actual loss source and network observer.
-2. **Promise.** Until the promise part of callbacks Q1 and wire-time
-   WT3 is reviewed for anonymous directory status and whole directory
-   replies, no wire WT3 decoder or public way to mint a qualified
-   promise may merge. A combined run may retain no directory grant,
-   open proof, image or pin and serve no kept page or name answer.
-   Pure model work and the separate route-only trial can proceed.
-   On two server releases, capture the three promise words from matched
-   planning, open and whole-fetch replies for two directories and a child.
-   Use calls at known intervals with a controlled server wall-clock step
-   in each direction and a separate no-step control. Record boot elapsed
-   time and server time. Distinguish remaining span from absolute expiry,
-   and qualify the forms of w0 and w2. Change each watched object and the
-   parent ACL separately, and repeat with a volume release. Record the
-   addressed break tuples and whether each promise covers the object,
-   other objects or the volume. In separate runs make the change just
-   before, at and after the proposed expiry, with no intervening renewal.
-   For a timestamp, test known clock values on both sides of the signed
-   boundary where the venue permits. Qualify only the evidenced range and
-   forms. Show the checked boot conversion, refusal of zero, negative and
-   unqualified lifetimes, and expiry at equality at local claim.
+2. **Promise.** Until the evidence below is reviewed, no wire WT3 decoder
+   or public way to mint a qualified promise may merge. A combined run
+   may retain no directory grant, open proof, image or pin and serve no
+   kept page or name answer. Pure model work and the separate route-only
+   trial can proceed.
+
+   CB3’s read/write samples fit spans of 1,802 to 14,524 s. The trial
+   uses only spans. From first send, take the shorter of the span and
+   30 boot seconds.
+   On two server releases record all three promise words from anonymous
+   status and whole-directory replies for two directories and a child,
+   with server and boot times. Show the client is told of a change made
+   more than 30 boot seconds after the last granting call was sent,
+   without renewal. Run a no-step control and repeat after the server
+   wall clock jumps forward past the promise’s stated end. Change each
+   watched object and the parent’s access list separately. Repeat with
+   a volume release. Record the break tuples and whether each promise
+   covers the object, other objects or the volume.
+
+   Qualify only the evidenced forms and word range. An out-of-range word
+   retains nothing. If a forward jump makes the server forget promises,
+   the reviewed result records that residual or closes the trial.
+   Show checked boot conversion and refusal at equality at local claim.
+   Measure backward steps, exact expiry and clock-time words before
+   relying on promises for longer.
    [Callbacks Q1](../specs/callbacks.md#13-open-questions) · [Wire-time Q1](../specs/wire-time.md#13-open-questions)
 
 ### Trial measurement
@@ -155,7 +161,7 @@ See the [review record](../reviews/2026-12-31-41-kept-names.md).
 |---|---|
 | ADRs 0004, 0015, 0016, 0019 and 0021 | The affected passages and the ADR index point to the exceptions above. |
 | Cache §§2, 5, first mount §§2, 5, 10.5, byte account §5 | Mode, selection, whole comparison, claims, retirement, room and evidence. |
-| Callbacks §5.1.1 and Q1, wire-time WT3, incarnation §§5.1.2 and 5.6, VL/FS §§5.6–5.7, VFS contract §5 | Review the applicable promise and record key, route exception, operation grants and unchanged layer contract. |
+| Callbacks §5.1.1 and Q1, wire-time WT3, incarnation §§5.1.2, 5.4 and 5.6, VL/FS §§5.6–5.7, VFS contract §5 | Review the applicable promise and record key, route exception, operation grants and unchanged layer contract. |
 
 The maintainer approves runs. Contributors implement the trial and its
 tests. Automated checks supply evidence.

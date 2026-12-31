@@ -94,7 +94,8 @@ own incarnation check. It sets no limit on which handles may end.
 2. **Promise.** Qualify the anonymous directory promise forms, object
    scope and expiry conversion under [callbacks Q1](../specs/callbacks.md#13-open-questions).
    Show expiry at claim and that zero, negative and unqualified lifetimes
-   retain nothing.
+   retain nothing. The combined trial uses
+   [ADR 0022 gate 2](0022-kept-directory-names.md#gates).
 3. **Retry.** Show the [first mount §5.5 retry and claim rule](../specs/first-read-only-mount.md#55-what-the-driver-must-offer),
    including refusal before claim, a stop during fresh work and a
    fence refusal first found at the last check.

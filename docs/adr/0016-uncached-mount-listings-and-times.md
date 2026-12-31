@@ -158,9 +158,10 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      purpose keeps its opener's (C18, point 3). No request made under a
      credential uses it (C19, point 1). Kept location evidence chooses no
      server: that stays with C33, point 7.
-     [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes) lets
-     the route trial keep a pair and use it to choose a server. A handle's
-     open evidence only compares.
+     [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes) and
+     [ADR 0022](0022-kept-directory-names.md#what-it-supersedes) let their
+     trials keep a pair to choose a server. A handle's open evidence only
+     compares.
    - **Left to the specification of each such mount:** how a lookup is recorded
      and checked, and how the binding's reference is checked when an open claims
      its reply. vfs-contract.md, section 13, Q11 and Q12, stay open here. No

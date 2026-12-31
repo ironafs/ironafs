@@ -243,3 +243,5 @@ cost or a better acknowledgement. Resolve the open layouts before use.
 
 Revisit ADR 0021 point 4 if the charged layout or measured peak fails
 the account's limits.
+Revisit ADR 0022 point 4 if image pressure forces too many fresh answers
+or the measured charge exceeds the allowance.

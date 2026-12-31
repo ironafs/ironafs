@@ -317,7 +317,9 @@ specification's. Each is `[OWN]` under C38 unless it names its source.
    qualified before any entry is admitted `[ADR 0004 C6.4: Firm]`.
    Unsettled signedness admits only an expressly specified
    agreed-range entry under point 7. Leads alone (UNVERIFIED) supply
-   no conversion (README, "Labelling claims").
+   no conversion (README, "Labelling claims"). For the combined trial,
+   [ADR 0022 gate 2](../adr/0022-kept-directory-names.md#gates) can qualify
+   a WT3 span only for its evidenced forms and word range.
 3. **Widening is explicit.** A field the row calls signed is widened by
    sign extension; one it calls unsigned is widened by zero extension.
    The choice comes from the row's constant, never from the Rust type the
@@ -403,7 +405,7 @@ specification's. Each is `[OWN]` under C38 unless it names its source.
    WT2 has no conversion pending Q1. Once a field's signedness is
    established, point 6 of 5.3 states the rule for its full range.
 2. **WT3, a promise's expiry.**
-   - If it is a span: no wrap can occur in the field's own meaning. A
+   - For a qualified span, no wrap can occur in the field's own meaning. A
      negative value (if signed) or 0 grants no promise; a value above
      `cb.promise.lifetime_max` is cut (S1, 5.1.4).
    - If it is a timestamp: after its field's limit, a server's expiry
@@ -817,13 +819,14 @@ The values, comparison counts and provenance are in
 [S3, 12.1, B6, L16](vl-fs-read.md#121-observed-behaviour).
 
 **WT3.** The arithmetic on promise word 1 in CB3 fits a remaining
-duration in seconds in the sampled replies. WT3's conversion still
-waits for the measurements in Q1. `[B1 §12.1: OBSERVED]`
+duration in seconds in the sampled replies. The combined trial waits
+for ADR 0022 gate 2. Other WT3 use waits for Q1. `[B1 §12.1: OBSERVED]`
 
 ## 13. Open questions
 
 - **Q1. Remaining capture work** (#51). Qualify the remaining cells
-  of 5.1.1, including whether WT3 is a span or a timestamp. Method,
+  of 5.1.1. The WT3 measurements here govern use beyond the
+  [combined trial’s span gate](../adr/0022-kept-directory-names.md#gates). Method,
   per field, varying one value at a time: for WT1 and WT2, files whose times
   are set to known values through a released client of the test venue,
   including 2³¹ − 1 seconds, the latest the venue accepts, and one
@@ -847,7 +850,7 @@ waits for the measurements in Q1. `[B1 §12.1: OBSERVED]`
   venue cannot be set past 2038, WT3's signedness stays open, and Q2's
   rule applies to it; for WT5, the server's clock set to
   known values (S2's TK1). This evidence is needed to extend WT1
-  beyond its agreed range and qualify the other conversions.
+  beyond its agreed range and qualify the wider conversions.
   Recommendation: one campaign with S1's Q1, S2's Q1 and S3's Q1.
 - **Q2. Signedness, which bytes cannot show.** A 32-bit word means the
   same bits under either reading (5.3, point 7), so a capture settles a
