@@ -2555,10 +2555,13 @@ role. The owner takes its samples through the clock driver of 5.2.
    control peer. The control step in first mount 5.4a, point 7 handles the
    peer's flags and drains and judges the octets. `WaitMount::Ready` in
    point 1 is the lab's form: its `stop_byte` cannot carry a control error,
-   hangup or invalidity, so the personal mount does not use it. That mount
-   has no UDP role and needs its own approved wait (ADR 0020, decision 4).
-   Its result must carry `MountEvents` for the control peer as well as for
-   the device. Apply the device and bounded turn rules below.
+   hangup or invalidity, so the personal mount does not use it. The result
+   of a personal wait must carry `MountEvents` for the control peer as well
+   as for its other descriptors. A wait that includes UDP may use row 31
+   with the control peer in the stop slot, once first mount 5.4a, point 8
+   admits it. The personal model has no UDP role and needs its own approved
+   wait (ADR 0020, decision 4). Apply the device and bounded turn rules
+   below.
 
    For the lab stop wake, use a standard-library nonblocking Unix stream
    pair with a sole writer.
