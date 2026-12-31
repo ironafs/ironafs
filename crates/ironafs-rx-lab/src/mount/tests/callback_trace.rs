@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Callback packet checks shared by the kernel fixture and its trace tests.
+//! Callback packet fixtures and trace checks.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -34,7 +34,13 @@ pub(super) const UNANSWERED_QUESTION: SendHeader = SendHeader {
 };
 pub(super) const IDENTITY_BYTES: usize = 440;
 
-fn same_call(header: Header, question: SendHeader) -> bool {
+pub(in crate::mount) fn reset_question(key: SendHeader) -> Vec<u8> {
+    let mut reset = [0; 48];
+    reset[..4].copy_from_slice(&213_u32.to_be_bytes());
+    crate::model::packet(key, 1, 1, 5, &reset)
+}
+
+pub(super) fn same_call(header: Header, question: SendHeader) -> bool {
     header.epoch == question.epoch
         && header.connection == question.connection
         && header.call == question.call

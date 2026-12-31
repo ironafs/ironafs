@@ -32,7 +32,7 @@ use ironafs_fuse::driver::{
     IdleProbe, LoopStep, StopCause, Stopped, serve_direct, serve_direct_blocking,
 };
 
-mod callback_trace;
+pub(super) mod callback_trace;
 
 // The kernel cases pass a descriptor, which ironafs-os offers with glibc only.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]

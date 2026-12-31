@@ -24,7 +24,7 @@ use ironafs_time::{BootInstant, ClockKind, RngError};
 use super::*;
 use crate::{
     model::Models,
-    mount::tests::{UID, frame_for, init},
+    mount::tests::{UID, callback_trace::reset_question, frame_for, init},
 };
 
 mod journal;
@@ -177,6 +177,35 @@ fn scripted(device: &Script, clock: &dyn Clock, random: &dyn Rng) -> Result<Ende
         Ok(result)
     })
     .unwrap()
+}
+
+#[test]
+fn failed_uuid_draw_refuses_owner_before_start() {
+    let clock = SeededClock::from_seed(4);
+    let calls = AtomicUsize::new(0);
+    let link = ModelLink::new(Models::new().unwrap());
+    let cell = CellName::new(b"model.invalid").unwrap();
+    let error = with_owner(
+        link,
+        &cell,
+        &clock,
+        &FailUuid(&calls),
+        |_| -> io::Result<()> { panic!("UUID failure let startup enter the owner") },
+    )
+    .unwrap_err();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert!(error.get_ref().unwrap().is::<RngError>());
+}
+
+struct FailUuid<'a>(&'a AtomicUsize);
+
+impl Rng for FailUuid<'_> {
+    fn fill(&self, out: &mut [u8]) -> Result<(), RngError> {
+        assert_eq!(out.len(), 16, "draw the run UUID before any connection id");
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Err(RngError::new())
+    }
 }
 
 #[test]
@@ -1118,9 +1147,7 @@ fn claim_packet(kind: u8, flags: u8, body: &[u8]) -> Vec<u8> {
 }
 
 fn claim_break_packet() -> Vec<u8> {
-    let mut reset = [0; 48];
-    reset[..4].copy_from_slice(&213_u32.to_be_bytes());
-    claim_packet(1, 5, &reset)
+    reset_question(CALLBACK)
 }
 
 fn claim_inputs() -> Vec<ClaimCase> {

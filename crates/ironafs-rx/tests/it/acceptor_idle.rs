@@ -643,6 +643,64 @@ fn idle_invalid_start_cannot_claim_the_slot_or_advance_the_watermark() {
 }
 
 #[test]
+fn idle_mixed_replies_fill_the_address_allowance_until_one_boot_second() {
+    let site = Site::new(1, 1);
+    let other = Site::new(1, 2);
+    let link = connection(site);
+    let other_link = connection(other);
+    let now = clock(0);
+    let boundary = clock(1000);
+    let mut rx = idle();
+
+    for number in 1..=4 {
+        let identity = number == 1;
+        let body = if identity { IDENTITY.as_slice() } else { &[] };
+        read(&mut rx, site, now, Some(link), &request(number, identity));
+        assert!(
+            rx.ready().is_some(),
+            "reply {number} refused within the 552-byte allowance"
+        );
+        let reply = attempt(&mut rx, now, link, true);
+        assert_eq!(reply, wire(0, number, 1, 4, 1, number, body));
+        assert_eq!(reply.len(), if identity { 468 } else { 28 });
+    }
+
+    // A fresh port shares the allowance, while the original port keeps its watermark.
+    let fifth = request(5, false);
+    for (source, connected) in [(site, link), (other, other_link)] {
+        read(&mut rx, source, clock(999), Some(connected), &fifth);
+        assert_eq!(rx.ready(), None);
+    }
+    assert_eq!(rx.counts().dropped(DropReason::OverloadDropped), 2);
+    read(&mut rx, site, boundary, Some(link), &request(4, false));
+    assert_eq!(rx.ready(), None);
+    assert_eq!(rx.counts().dropped(DropReason::StaleCall), 1);
+
+    // A replacement link can use the other port, proving the refusal left no slot.
+    let replacement = Site {
+        connection: ConnId(900),
+        ..other
+    };
+    let replacement_link = connection(replacement);
+    read(
+        &mut rx,
+        replacement,
+        boundary,
+        Some(replacement_link),
+        &fifth,
+    );
+    assert_eq!(
+        attempt(&mut rx, boundary, replacement_link, true),
+        wire(0, 5, 1, 4, 1, 1, &[])
+    );
+    read(&mut rx, site, boundary, Some(link), &fifth);
+    assert_eq!(
+        attempt(&mut rx, boundary, link, true),
+        wire(0, 5, 1, 4, 1, 5, &[])
+    );
+}
+
+#[test]
 fn idle_quota_refusal_preserves_a_committed_slot_and_frees_a_new_slot() {
     let site = Site::new(1, 1);
     let other = Site::new(1, 2);

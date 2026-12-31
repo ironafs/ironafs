@@ -21,15 +21,21 @@ mod linux {
 
     pub(super) fn run() -> io::Result<()> {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
+        let check_fd_limit = args
+            .first()
+            .is_some_and(|option| option == "--lab-check-fd-limit");
         let (mode, early_mark, args) = match args.as_slice() {
             [option, rest @ ..]
                 if option == "--lab-limit-one"
                     || option == "--lab-limit-two"
-                    || option == "--lab-limit-three" =>
+                    || option == "--lab-limit-three"
+                    || option == "--lab-limit-helper" =>
             {
                 return Err(limit_threads(option, rest));
             }
-            [option, rest @ ..] if option == "--lab" => (RunMode::Lab, false, rest),
+            [option, rest @ ..] if option == "--lab" || check_fd_limit => {
+                (RunMode::Lab, false, rest)
+            }
             [option, rest @ ..] if option == "--lab-early-mark" => (RunMode::Lab, true, rest),
             args => (RunMode::Models, false, args),
         };
@@ -64,7 +70,7 @@ mod linux {
         };
         let times = RunTimes::parse(start, mark, end)?;
         let startup = start_timed_child(ids, mode, times);
-        if std::env::var_os("IRONAFS_WATCHER_LIMIT").is_some() {
+        if let Some(watcher_limit) = std::env::var_os("IRONAFS_WATCHER_LIMIT") {
             if let Err(error) = record_watchers(Path::new(signals)) {
                 if let Err(startup_error) = &startup {
                     eprintln!("socket fixture child failed: {startup_error}");
@@ -73,7 +79,7 @@ mod linux {
                     "watcher observation failed: {error}"
                 )));
             }
-            if startup.is_ok() {
+            if startup.is_ok() && watcher_limit != "helper" {
                 return Err(io::Error::other("watcher control: both started"));
             }
         }
@@ -88,7 +94,33 @@ mod linux {
             limit.end().instant().as_nanos().to_string(),
         )?;
         fs::write(signals.join("child-pid"), std::process::id().to_string())?;
+        if check_fd_limit {
+            record_fd_limit(signals)?;
+        }
         serve_lab(device, ids, &lab, &limit).map(|never| match never {})
+    }
+
+    fn record_fd_limit(signals: &Path) -> io::Result<()> {
+        let limits = fs::read_to_string("/proc/self/limits")?;
+        let limit = limits
+            .lines()
+            .find_map(|line| line.strip_prefix("Max open files"))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let mut descriptors = fs::read_dir("/proc/self/fd")?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<io::Result<Vec<_>>>()?;
+        // Collection closes the directory descriptor. Exclude it by readback.
+        descriptors.retain(|name| fs::read_link(Path::new("/proc/self/fd").join(name)).is_ok());
+        descriptors.sort();
+        let descriptors = descriptors
+            .iter()
+            .map(|name| name.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        fs::write(
+            signals.join("fd-limit"),
+            format!("{}\n{descriptors}\n", limit.trim()),
+        )
     }
 
     fn record_watchers(signals: &Path) -> io::Result<()> {
@@ -143,7 +175,14 @@ mod linux {
             .args([limit, "--"])
             .arg(executable)
             .arg("--lab")
-            .env("IRONAFS_WATCHER_LIMIT", "1")
+            .env(
+                "IRONAFS_WATCHER_LIMIT",
+                if option == "--lab-limit-helper" {
+                    "helper"
+                } else {
+                    "1"
+                },
+            )
             .args(rest)
             .exec()
     }

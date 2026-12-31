@@ -20,7 +20,31 @@ use super::{
 mod model;
 mod reservations;
 
+std::thread_local! {
+    static DROPPED_HOLDS: std::cell::Cell<Option<(usize, u64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+impl Drop for super::handles::HandleRecord {
+    fn drop(&mut self) {
+        DROPPED_HOLDS.update(|counts| counts.map(|(handles, nodes)| (handles + 1, nodes)));
+    }
+}
+
+impl Drop for super::nodes::NodeRecord {
+    fn drop(&mut self) {
+        DROPPED_HOLDS
+            .update(|counts| counts.map(|(handles, nodes)| (handles, nodes + self.references)));
+    }
+}
+
 impl MountTables {
+    pub(crate) fn observe_dropped_holds(drop_runner: impl FnOnce()) -> (usize, u64) {
+        assert_eq!(DROPPED_HOLDS.replace(Some((0, 0))), None);
+        drop_runner();
+        DROPPED_HOLDS.take().unwrap()
+    }
+
     /// Live handles and accepted lookup references, including any root references.
     pub(crate) fn test_holds(&self) -> (usize, u64) {
         (

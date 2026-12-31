@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     model::{SECOND_VOLUME, VOLUME},
-    mount::{RunMode, RunVerdict, linux::run_timed_parent},
+    mount::{LabMount, RunMode, RunVerdict, linux::run_timed_parent},
 };
 
 const SOCKET_CHILD: &str = "mount-socket-child";
@@ -67,6 +67,57 @@ fn lab_notice_follows_validation() {
     let parent = fixture.spawn(&mut command, true, false);
     assert_eq!(output_for(parent, WITNESS_WAIT).status.code(), Some(1));
     assert!(!is_mounted(&fixture.mount).unwrap());
+
+    lab_device_open_failure_precedes_the_notices(&fixture, &peers);
+    lab_lifetime_pipe_failure_precedes_the_notices(&fixture, &peers);
+}
+
+#[track_caller]
+fn lab_lifetime_pipe_failure_precedes_the_notices(fixture: &Fixture, peers: &Peers) {
+    // Descriptors 0 through 2 are open. The remaining slot suffices to load
+    // the program, but pipe creation needs two free descriptors.
+    let lab = lab_command(fixture, peers, IDS, None);
+    let mut command = Command::new("/usr/bin/prlimit");
+    command
+        .args(["--nofile=4:4", "--"])
+        .arg(lab.get_program())
+        .args(lab.get_args())
+        .stdin(Stdio::null());
+    let output = output_for(fixture.spawn(&mut command, true, true), WITNESS_WAIT);
+    assert_lab_failed_before_notices(fixture, peers, &output, 24);
+}
+
+#[track_caller]
+fn lab_device_open_failure_precedes_the_notices(fixture: &Fixture, peers: &Peers) {
+    let socket = fixture.root().join("fuse.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let _bind = FixtureBind::attach(fixture, &socket, Path::new("/dev/fuse"));
+    let mut parent = Some(fixture.spawn(&mut lab_command(fixture, peers, IDS, None), true, true));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let output = retained_output(&mut parent, WITNESS_WAIT);
+        assert_lab_failed_before_notices(fixture, peers, &output, 6);
+    }));
+    if let Err(failure) = result {
+        fixture.cleanup([parent]);
+        std::panic::resume_unwind(failure);
+    }
+}
+
+#[track_caller]
+fn assert_lab_failed_before_notices(fixture: &Fixture, peers: &Peers, output: &Output, errno: i32) {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("mount failed:") && stderr.contains(&format!("(os error {errno})")),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("using real servers"),
+        "{errno}: unexpected lab startup notice: {stderr}"
+    );
+    assert!(!stderr.contains("not authenticated"), "{stderr}");
+    assert!(!is_mounted(&fixture.mount).unwrap());
+    assert_eq!(peers.packet_count(), 0);
 }
 
 pub(super) fn start_socket(fixture: &Fixture, peers: &Peers, action: &str) -> CapturedChild {
@@ -93,6 +144,13 @@ pub(super) fn launch_socket(fixture: &Fixture, peers: &Peers, action: &str) -> C
 fn short_parent() {
     let (mode, child_option, second) = match env::var(ACTION).as_deref() {
         Ok("socket-parent") => (RunMode::Models, None, None),
+        Ok("lab-missing-target" | "lab-file-target" | "lab-missing-child" | "lab-spawn-error") => {
+            (RunMode::Lab, Some(OsStr::new("--lab")), None)
+        }
+        Ok("lab-helper-limit") => (RunMode::Lab, Some(OsStr::new("--lab-limit-helper")), None),
+        Ok("lab-device-dup-limit" | "lab-stop-channel-limit") => {
+            (RunMode::Lab, Some(OsStr::new("--lab-check-fd-limit")), None)
+        }
         Ok("lab-parent") => (RunMode::Lab, Some(OsStr::new("--lab")), None),
         Ok("lab-parent-limit-one") => (RunMode::Lab, Some(OsStr::new("--lab-limit-one")), None),
         Ok("lab-parent-limit-three") => (RunMode::Lab, Some(OsStr::new("--lab-limit-three")), None),
@@ -105,6 +163,7 @@ fn short_parent() {
         ),
         _ => return,
     };
+    let action = env::var(ACTION).unwrap();
     let fixture = Fixture::paths();
     let peers = fs::read_to_string(fixture.signals.join("peers")).unwrap();
     let (location, file) = peers.split_once('\n').unwrap();
@@ -120,23 +179,59 @@ fn short_parent() {
     ]);
     arguments.extend(second);
     arguments.extend([OsStr::new(location), OsStr::new(file)]);
-    let verdict = run_timed_parent(
-        &fixture.mount,
+    let target = match action.as_str() {
+        "lab-missing-target" => fixture.root().join("missing-target"),
+        "lab-file-target" => fixture.root().join("file-target"),
+        _ => fixture.mount.clone(),
+    };
+    let executable = fixture.root().join(
+        if matches!(action.as_str(), "lab-missing-child" | "lab-spawn-error") {
+            "missing-child"
+        } else {
+            SOCKET_CHILD
+        },
+    );
+    let launcher = if let Some(limit) = match action.as_str() {
+        "lab-device-dup-limit" => Some("--nofile=6:6"),
+        "lab-stop-channel-limit" => Some("--nofile=7:7"),
+        _ => None,
+    } {
+        arguments.splice(
+            0..0,
+            [OsStr::new(limit), OsStr::new("--"), executable.as_os_str()],
+        );
+        Path::new("/usr/bin/prlimit")
+    } else {
+        executable.as_path()
+    };
+    let words = [CELL, VOLUME, location, file];
+    let lab = matches!(
+        action.as_str(),
+        "lab-missing-target" | "lab-file-target" | "lab-missing-child" | "lab-spawn-error"
+    )
+    .then(|| LabMount::parse(&words).unwrap());
+    let result = run_timed_parent(
+        &target,
         &fixture.outside,
         IDS,
-        &fixture.mount.parent().unwrap().join(SOCKET_CHILD),
+        launcher,
         &arguments,
         mode,
-        None,
-    )
-    .unwrap();
-    match verdict {
-        RunVerdict::Good => std::process::exit(0),
-        RunVerdict::CutOff => {
-            eprintln!("mount failed: cut off");
+        lab.as_ref(),
+    );
+    match result {
+        Err(error) => {
+            eprintln!("timed mount failed: {error}");
             std::process::exit(1);
         }
-        RunVerdict::Failed => std::process::exit(2),
+        Ok(verdict) => match verdict {
+            RunVerdict::Good => std::process::exit(0),
+            RunVerdict::CutOff => {
+                eprintln!("mount failed: cut off");
+                std::process::exit(1);
+            }
+            RunVerdict::Failed => std::process::exit(2),
+        },
     }
 }
 
@@ -177,6 +272,7 @@ fn mount_lab_answers_a_fileserver_call_while_idle() {
     );
 
     let idle = peers.witness_idle_callback_answer(None);
+    peers.witness_idle_reset_answer();
     let data = client(&fixture, "/usr/bin/cat", &[one.as_os_str()]);
     assert_success(&data);
     assert_eq!(data.stdout, SOCKET_BYTES);
@@ -192,7 +288,7 @@ fn mount_lab_answers_a_fileserver_call_while_idle() {
     assert!(diagnostic.contains("not authenticated"));
     assert!(!is_mounted(&fixture.mount).unwrap());
     peers.assert_quiet(None);
-    peers.assert_callback_exchange(idle);
+    peers.assert_callback_exchange(idle, true);
 }
 
 #[test]

@@ -1565,7 +1565,10 @@ real-server permission.
      interrupted system call, every outgoing ACK and an answer to a server.
      The outgoing ACK count and byte bounds are in [rx.md](rx.md),
      section 6, points 10 and 11. For an incoming answer, the owner checks
-     before preparing it and again before attempting the send.
+     before preparing it and again before attempting the send. With idle
+     service this second owner check and the socket layer's clock check are
+     one sample, taken by the owner's hook inside the checked send, directly
+     before the attempt.
    - **Refusals.** At either layer a destination or clock refusal is `refused,
      not handed over`, distinct from `WouldBlock` and an OS send error. On
      refusal, end as `NotSent` if there has been no possible hand-off, or as
@@ -1671,16 +1674,17 @@ the narrow answers below to one personal binding. Its lookup omits
 The runner and direct driver serve both model and lab mounts. The
 independently timed network cut and the reviewed evidence of 5.11 were in
 place for the first run (Q6). A changed program needs its evidence renewed
-(5.11). The two-volume crossing has run on the models alone.
+(5.11).
 
 `ironafs-os` can mount, but neither make a mount namespace nor unmount. The
 fixture therefore starts the parent in a new namespace, and the parent runs the
-system's `umount` `[OWN]`. It checks the mount ID today. The timed
-parent checks the mark after waiting for child exit. Still owed are the
-mark check during that wait, kill before forced detach, and a command
-bound that leaves reaping to the fixture (5.4). The driver still returns
-`Ended`; the idle and stop interface in 5.5 is specified. A held kernel
-write needs the outside probe (F98).
+system's `umount` `[OWN]`. Before detaching, it checks the private mount table
+for the recorded mount ID, target path, filesystem type, source and absence of
+child mounts. The lab build does not read a kernel UDP drop counter or observe
+host network changes, and the process byte account does not yet charge ordinary
+request buffers, table growth or completion disposal. A held client reply write
+has no kernel test; forced-lazy detach and cached-page controls run as outside
+hosted probes (F98e, F98f).
 
 ## 6. Arithmetic
 

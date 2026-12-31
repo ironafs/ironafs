@@ -187,6 +187,38 @@ pub(crate) fn exhaust_suspect_count<D>(owner: &mut Owner<'_, D>) {
 }
 
 #[test]
+fn first_fileserver_data_handoff_has_callback_registration() {
+    struct FirstHandoff;
+
+    let (time, draw, cell, socket) = (
+        script::Time::new(),
+        script::Draw::new(),
+        script::cell(),
+        script::Script::default(),
+    );
+    let mut owner = script::owner(&time, &draw, &cell, socket.clone());
+    let file = script::open(&mut owner, Server::File);
+    owner
+        .begin(script::call(file, time.deadline(), None))
+        .unwrap();
+
+    // Freeze the owner inside the socket call. Returning would let the
+    // owner register the service before its next receive.
+    socket.after_next_send(|| std::panic::resume_unwind(Box::new(FirstHandoff)));
+    let boundary = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.turn()));
+    assert!(boundary.unwrap_err().is::<FirstHandoff>());
+    assert_eq!(socket.writes(), [script::request(1, 1)]);
+    assert_eq!(socket.destinations(), [script::peer()]);
+    assert!(
+        owner.admission == Admission::Open,
+        "callback service must be registered at the first DATA hand-off"
+    );
+    let link = owner.links.get(&file).expect("fileserver link at hand-off");
+    assert_eq!(link.kind, Server::File);
+    assert_eq!((link.wire.local, link.wire.peer), (LOCAL, script::peer()));
+}
+
+#[test]
 fn callback_service_loss_retires_the_open_file_connection() {
     let site = Site::new();
     let mut owner = site.owner();

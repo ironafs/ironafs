@@ -651,6 +651,20 @@ pub(super) const MOUNT_POLL_MIRI_TESTS: &str = "\n              linux_poll_mount
 
 pub(super) const MOUNT_POLL_DEVICE_TEST: &str = "\n          run_mount_test poll_mount_wakes_for_real_device_requests \\\n            setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap \\\n            --no-new-privs --inh-caps=-all --ambient-caps=-all --";
 
+pub(super) const START_FAILURE_CASES: &str = "
+            lab_shutdown::mount_lab_descriptor_limits_refuse_start_before_service
+            lab_shutdown::mount_lab_root_refusal_after_location_fails_and_detaches";
+
+/// Recovers the workflow before the startup failure cases.
+pub(super) fn without_start_failure_cases(source: &str) -> Result<String, Error> {
+    replace(
+        "lab mount startup failure cases",
+        source,
+        START_FAILURE_CASES,
+        "",
+    )
+}
+
 pub(super) const MISSING_MOUNT_CASES: &str = "
             withdrawal::withdrawn_ready_request_returns_driver_to_idle_before_next_request
             idle::mount_lab_quiet_minute_stays_within_idle_budget
@@ -667,7 +681,12 @@ pub(super) const QUIET_MINUTE_LOOP: &str = r#"          for case in "${cases[@]}
 
 /// Recovers the workflow before the remaining mount measurements.
 pub(super) fn without_missing_mount_cases(source: &str) -> Result<String, Error> {
-    let source = replace("remaining mount cases", source, MISSING_MOUNT_CASES, "")?;
+    let source = replace(
+        "remaining mount cases",
+        &without_start_failure_cases(source)?,
+        MISSING_MOUNT_CASES,
+        "",
+    )?;
     replace(
         "quiet minute lane",
         &source,

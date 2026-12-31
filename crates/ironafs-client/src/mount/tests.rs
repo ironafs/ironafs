@@ -308,11 +308,24 @@ fn f97d_stop_keeps_holds_for_owed_release_or_runner_drop() {
         assert_eq!(mount.tables.test_holds(), (1, 1));
         if owed {
             mount.release(HandleKind::File, node, &cap).unwrap();
+            assert_eq!(
+                mount.tables.test_holds(),
+                (0, 1),
+                "owed RELEASE drops the handle hold"
+            );
             mount.forget(node, 1);
-            assert_eq!(mount.tables.test_holds(), (0, 0));
+            assert_eq!(
+                mount.tables.test_holds(),
+                (0, 0),
+                "owed FORGET drops the node hold"
+            );
             assert_eq!(mount.tables.replay(chain), Err(VfsError::Stale));
         }
-        // The tables have no external drop witness; this also exercises drop with live holds.
-        drop(mount);
+        let dropped = MountTables::observe_dropped_holds(|| drop(mount));
+        assert_eq!(
+            dropped,
+            if owed { (0, 0) } else { (1, 1) },
+            "runner drop must destroy every remaining node and handle hold"
+        );
     }
 }
