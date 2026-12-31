@@ -1668,3 +1668,171 @@ anchor: #[derive(Debug)]
 change: #[derive(Debug)] pub(crate) struct Funded<'a, T> { _charge: Allocation<'a>, pub(crate) storage: Vec<T> } #[cfg(any())] #[derive(Debug)]
 package: ironafs-cache
 test: funded::tests::a_held_capacity_charge_outlives_its_elements
+
+guard: kept route evidence checks network without idle
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: if advance(&mut self.network).is_none() {
+change: if self.idle.is_some() && advance(&mut self.network).is_none() {
+package: ironafs-client
+test: owner::tests::network_generation_advances_without_changing_non_idle_suspicion
+
+guard: kept route evidence checks network overflow
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: if advance(&mut self.network).is_none() {
+change: if { self.network = self.network.wrapping_add(1); false } {
+package: ironafs-client
+test: owner::tests::network_generation_exhaustion_is_terminal_with_or_without_idle_service
+
+guard: kept route evidence checks empty blocked ticket
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: RequestResult::Blocked(post.map(|stamp| stamp.awake))
+change: { if let (Some(mut ticket), Some(stamp), Some(call)) = (ticket, pre, self.active.as_mut()) { ticket.record_first_send(stamp, self.network); call.ticket = Some(ticket); } RequestResult::Blocked(post.map(|stamp| stamp.awake)) }
+package: ironafs-client
+test: owner::transport::tests::send_limit::blocked_request_latches_first_send_only_on_accepted_retry
+
+guard: kept route evidence checks pre sample of first hand-off
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: && let Some(stamp) = bracket.pre
+change: && let Some(stamp) = bracket.post
+package: ironafs-client
+test: owner::transport::tests::send_limit::blocked_request_latches_first_send_only_on_accepted_retry
+
+guard: kept route evidence checks uncertain first hand-off
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if failure.is_none()
+change: if failure.is_none() && sent == Io::Accepted(())
+package: ironafs-client
+test: owner::transport::tests::send_limit::uncertain_and_accepted_same_hold_repeats_keep_the_original_send_guard
+
+guard: kept route evidence checks hand-off-time network
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: ticket.record_first_send(stamp, self.network);
+change: ticket.record_first_send(stamp, 0);
+package: ironafs-client
+test: owner::transport::tests::send_limit::blocked_request_latches_first_send_only_on_accepted_retry
+
+guard: kept route evidence checks failed bracket provides no stamp
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if failure.is_none()
+change: if true
+package: ironafs-client
+test: owner::transport::tests::missing_post_sample_never_qualifies_first_send
+
+guard: kept route evidence checks peer port
+file: crates/ironafs-client/src/owner.rs
+anchor: (u64::from(address.ip().to_bits()) << u16::BITS) | u64::from(address.port())
+change: u64::from(address.ip().to_bits()) << u16::BITS
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_uses_both_live_links_and_sending_mark
+
+guard: kept route evidence checks requires mark
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: BootDeadline::at(self.send_limit.as_ref()?.mark)
+change: BootDeadline::at(self.send_limit.as_ref().map_or(ironafs_time::BootInstant::from_nanos(0), |limit| limit.mark))
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_takes_no_route_without_the_sending_mark
+
+guard: kept route evidence checks permit ends at sending mark
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: BootDeadline::at(self.send_limit.as_ref()?.mark)
+change: BootDeadline::at(self.send_limit.as_ref()?.mark.checked_add(core::time::Duration::from_nanos(1))?)
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_uses_both_live_links_and_sending_mark
+
+guard: kept route evidence checks one snapshot sample
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: let sample = self.sample().ok();
+change: let sample = { let _ = self.sample(); self.sample().ok() };
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_samples_once_and_applies_the_existing_clock_cutoff
+
+guard: kept route evidence checks snapshot uses checked sample
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: let sample = self.sample().ok();
+change: let sample = self.clock.sample().ok();
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_samples_once_and_applies_the_existing_clock_cutoff
+
+guard: kept route evidence checks full configuration
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: configuration: policy.configuration,
+change: configuration: { let mut configuration = policy.configuration; configuration[0] = 0; configuration },
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_uses_live_generations_and_the_callers_scope_components
+
+guard: kept route evidence checks generation independent of suspicion
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: network: self.network,
+change: network: self.count,
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_uses_live_generations_and_the_callers_scope_components
+
+guard: kept route evidence checks open admission for both links
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: self.check(kind, Some(wire), true).ok()?;
+change: self.check(kind, Some(wire), false).ok()?;
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_closing_deferred_unpermitted_and_missing_links
+
+guard: kept route evidence checks deferred retirement
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: || self.send_retirement_pending(kind)
+change: || false
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_closing_deferred_unpermitted_and_missing_links
+
+guard: kept route evidence checks idle deferral also blocks location
+file: crates/ironafs-client/src/owner.rs
+anchor: self.deferred_file_retirement.is_some() && (self.idle.is_some() || kind == Server::File)
+change: self.deferred_file_retirement.is_some() && kind == Server::File
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_both_links_during_idle_deferred_retirement
+
+guard: kept route evidence checks Rx linkage still open
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: || !self.machine.is_open(connection)
+change: || false
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_closing_deferred_unpermitted_and_missing_links
+
+guard: kept route evidence checks current link permit
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: self.check(kind, Some(wire), true).ok()?;
+change: self.check(kind, None, true).ok()?;
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_closing_deferred_unpermitted_and_missing_links
+
+guard: kept route evidence checks role agrees with qualified link
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: if link.kind != kind
+change: if false
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_links_at_the_current_endpoint_policy
+
+guard: kept route evidence checks present endpoint allowlist
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: self.check_listing_peer(kind, wire.peer).ok()?;
+change: self.check_lab_destination(kind, wire.peer).ok()?;
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_links_at_the_current_endpoint_policy
+
+guard: kept route evidence checks present role destination
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: self.check_listing_peer(kind, wire.peer).ok()?;
+change: self.check_endpoint(wire.peer).ok()?;
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_links_at_the_current_endpoint_policy
+
+guard: kept route evidence checks selected wire row
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: let row = u8::try_from(index)
+change: let row = u8::try_from(index - selected.start)
+package: ironafs-proto
+test: vl::lookup_qualifies_only_whole_flag_combinations
+
+guard: kept route address evidence exposes the checked reply identity
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: self.server
+change: ServerUuid([0; 16])
+package: ironafs-proto
+test: vl::address_lookup_encodes_zero_extension_and_checks_exact_reply

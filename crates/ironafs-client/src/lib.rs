@@ -17,8 +17,8 @@ pub use mount::{
     HandleKind, HeldReply, MountConfig, MountRequest, MountRunner, MountStopped, SettledReply,
 };
 pub use owner::{
-    Call, CallError, Close, Cutoff, IDENTITY_QUESTION, IdleStep, IdleWaitFailure, ListingError,
-    ListingRequest, Located, LocatedError, LocationEvidence, Owner, OwnerStop, PublishError,
-    ReadCheck, ResultReply, SendLimit, Ticket, UncheckedRead,
+    Call, CallError, Close, Cutoff, FirstSend, IDENTITY_QUESTION, IdleStep, IdleWaitFailure,
+    ListingError, ListingRequest, Located, LocatedError, LocationEvidence, Owner, OwnerStop,
+    PublishError, ReadCheck, ResultReply, SendLimit, Ticket, UncheckedRead,
 };
 pub use policy::{Context, Policy, Server};

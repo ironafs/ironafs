@@ -210,7 +210,10 @@ impl<'a> Lookup<'a> {
                 let flag = flags
                     .get(index)
                     .ok_or_else(|| ENTRY.error(ErrorKind::ReplyInvalid, "site flags"))?;
+                let row = u8::try_from(index)
+                    .map_err(|_| ENTRY.error(ErrorKind::ReplyInvalid, "site count"))?;
                 *slot = Some(Site {
+                    row,
                     server,
                     flags: u32::from_be_bytes(*flag),
                 });
@@ -288,6 +291,8 @@ pub struct LookupReply<'a> {
 /// A qualified site row holding the requested volume version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Site {
+    /// Zero-based index in the checked reply.
+    pub row: u8,
     /// Identity used for address resolution.
     pub server: ServerUuid,
     /// The whole site flag word.
@@ -342,7 +347,7 @@ impl<'a> VolumeEntry<'a> {
         let mut resolve_site = |site: Site| {
             lookup(GetAddrs::new(site.server))
                 .ok()
-                .filter(|reply| reply.server == site.server)
+                .filter(|reply| reply.server() == site.server)
                 .and_then(|reply| reply.usable(vl_is_loopback))
         };
         *first_addr = resolutions.next().and_then(&mut resolve_site);
@@ -495,6 +500,12 @@ pub struct ServerAddress {
 }
 
 impl ServerAddress {
+    /// Returns the server identity proved by the checked reply.
+    #[must_use]
+    pub const fn server(self) -> ServerUuid {
+        self.server
+    }
+
     /// Returns the address if the cell may use it for a file server.
     #[must_use]
     pub fn usable(self, vl_is_loopback: bool) -> Option<Ipv4Addr> {

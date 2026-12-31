@@ -598,7 +598,7 @@ fn effective_policy<'a>(
         ironafs_client::Context {
             cell,
             protocol: ironafs_config::Protocol::Afs3,
-            configuration: 1,
+            configuration: 1_u128.to_be_bytes(),
             credential: (1, 1),
         },
         if anonymous == "other" {

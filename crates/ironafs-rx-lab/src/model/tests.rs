@@ -157,7 +157,7 @@ fn model_transport_delivers_a_piece_and_silence_through_the_owner() {
         Context {
             cell: &cell,
             protocol: Protocol::Afs3,
-            configuration: 1,
+            configuration: 1_u128.to_be_bytes(),
             credential: (1, 1),
         },
         None,

@@ -3,11 +3,11 @@
 
 //! Admission, call verdicts and request-local use of fileserver replies.
 
-use core::{fmt, time::Duration};
+use core::{fmt, net::SocketAddrV4, time::Duration};
 
 use ironafs_proto::VolumeId;
 use ironafs_rx::{
-    ConnId, NoReplyCause, NotSentCause, Peer, Reply, RpcError,
+    ConnId, NoReplyCause, NotSentCause, Peer, Reply, RpcError, ServiceId,
     machine::{
         CallId, Failure, Input, Local, Open, Outcome, READ_BATCH, Start, deadline_failure,
         remaining,
@@ -18,7 +18,7 @@ use ironafs_time::{
     AwakeInstant, BootInstant, ClockKind, Deadline, Stamp, Waited, Watch, WatchRef,
 };
 
-use super::{Connection, Owner, kinds::KindHandOff};
+use super::{Connection, Owner, ipv4_peer, kinds::KindHandOff, peer_identity};
 use crate::{Context, Datagram, Io, Server, WaitRead};
 
 pub(super) const DRAIN_LIMIT: usize = 1_024;
@@ -47,37 +47,101 @@ pub struct Call<'a> {
     pub planning: Option<&'a Ticket>,
 }
 
+/// Evidence from the first non-blocked request hand-off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirstSend {
+    /// The checked pre-sample supplied to Rx.
+    pub stamp: Stamp,
+    /// The local network generation at hand-off.
+    pub network: u64,
+    /// The connection's IPv4 address and port packed into one identity.
+    pub peer: u64,
+}
+
+/// The direct owner qualifies only IPv4 links. Keep the same wire
+/// identities in the crossing proof in their IPv4-sized representation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TicketLink {
+    handle: ConnId,
+    local: Local,
+    peer: SocketAddrV4,
+    service: ServiceId,
+    permit: u64,
+}
+
+impl TicketLink {
+    fn new(wire: Open) -> Option<Self> {
+        Some(Self {
+            handle: wire.handle,
+            local: wire.local,
+            peer: ipv4_peer(wire.peer)?,
+            service: wire.service,
+            permit: wire.permit,
+        })
+    }
+
+    fn open(self) -> Open {
+        Open {
+            handle: self.handle,
+            local: self.local,
+            peer: Peer(self.peer.into()),
+            service: self.service,
+            permit: self.permit,
+        }
+    }
+}
+
 /// A fenced proof of when a result was fetched.
 #[derive(Clone)]
 pub struct Ticket {
     owner: std::sync::Arc<()>,
-    wire: Open,
+    wire: TicketLink,
     pub(super) server: Server,
     pub(super) volume: Option<VolumeId>,
-    pub(super) resolved: Option<Peer>,
+    resolved: Option<SocketAddrV4>,
     pub(super) call: CallId,
     pub(super) planned_from: Option<CallId>,
     fileserver_fence: Option<(u64, u64)>,
+    first_send: Option<(Stamp, u64)>,
     pub(super) deadline: Deadline,
 }
 
 impl Ticket {
+    /// Returns the first checked hand-off, including an uncertain delivery.
+    #[must_use]
+    pub fn first_send(&self) -> Option<FirstSend> {
+        let (stamp, network) = self.first_send?;
+        Some(FirstSend {
+            stamp,
+            network,
+            peer: peer_identity(self.wire.peer),
+        })
+    }
+
+    pub(super) fn record_first_send(&mut self, stamp: Stamp, network: u64) {
+        self.first_send = Some((stamp, network));
+    }
+
     pub(super) const fn connection(&self) -> ConnId {
         self.wire.handle
     }
 
-    pub(super) const fn peer(&self) -> ironafs_rx::Peer {
-        self.wire.peer
+    pub(super) fn peer(&self) -> Peer {
+        Peer(self.wire.peer.into())
+    }
+
+    pub(super) fn record_resolution(&mut self, peer: Option<Peer>) {
+        self.resolved = peer.and_then(ipv4_peer);
+    }
+
+    pub(super) fn resolved(&self) -> Option<Peer> {
+        self.resolved.map(|peer| Peer(peer.into()))
     }
 
     pub(super) fn binds(&self, other: &Self) -> bool {
         self.call == other.call
             && self.planned_from == other.planned_from
-            && self.wire.handle == other.wire.handle
-            && self.wire.local == other.wire.local
-            && self.wire.peer == other.wire.peer
-            && self.wire.service == other.wire.service
-            && self.wire.permit == other.wire.permit
+            && self.wire == other.wire
             && self.server == other.server
             && self.deadline == other.deadline
             && self.volume == other.volume
@@ -628,18 +692,19 @@ impl<'a, D: Datagram> Owner<'a, D> {
         Ok(())
     }
 
-    pub(super) fn make_ticket(&self, call: &Active<'_>) -> Ticket {
-        Ticket {
+    pub(super) fn make_ticket(&self, call: &Active<'_>) -> Option<Ticket> {
+        Some(Ticket {
             owner: self.identity.clone(),
-            wire: call.link.wire,
+            wire: TicketLink::new(call.link.wire)?,
             server: call.link.kind,
             volume: None,
             resolved: None,
             call: call.id,
             planned_from: call.planning.as_ref().map(|ticket| ticket.call),
             fileserver_fence: (call.link.kind == Server::File).then_some((self.count, self.period)),
+            first_send: None,
             deadline: call.deadline,
-        }
+        })
     }
 
     pub(super) fn fence_ticket(&self, ticket: &Ticket) -> Result<(), PublishError> {
@@ -670,7 +735,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             .get(&ticket.wire.handle)
             .copied()
             .ok_or(NotSentCause::Closed)?;
-        self.check(ticket.server, Some(ticket.wire), false)?;
+        self.check(ticket.server, Some(ticket.wire.open()), false)?;
         Ok(Some(link))
     }
 

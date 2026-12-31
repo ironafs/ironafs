@@ -13,6 +13,7 @@ publish.workspace = true
 
 [dependencies]
 ironafs-budget.workspace = true
+ironafs-cache.workspace = true
 ironafs-config.workspace = true
 ironafs-proto.workspace = true
 ironafs-rx.workspace = true

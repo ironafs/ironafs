@@ -252,7 +252,7 @@ impl Condition {
                 Context {
                     cell,
                     protocol: Protocol::Afs3,
-                    configuration: 2,
+                    configuration: 2_u128.to_be_bytes(),
                     credential: (1, 1),
                 },
                 None,

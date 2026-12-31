@@ -770,6 +770,8 @@ fn f77_kind_records_distinguish_each_context_field() {
     let (context, generation) = key.context.credential;
     let now = BootInstant::from_nanos(1);
     owner.kind_records.record(key, KindFailure::Skip, now);
+    let mut configuration = key.context.configuration;
+    configuration[0] ^= 1;
     for (field, context) in [
         (
             "cell",
@@ -781,7 +783,7 @@ fn f77_kind_records_distinguish_each_context_field() {
         (
             "configuration",
             Context {
-                configuration: key.context.configuration + 1,
+                configuration,
                 ..key.context
             },
         ),

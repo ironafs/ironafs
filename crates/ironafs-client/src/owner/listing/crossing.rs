@@ -157,17 +157,18 @@ impl<D: Datagram> Owner<'_, D> {
         )?;
         self.crossing_fence(tickets, request.cancel.as_ref())?;
         let mut address_ticket = address_ticket.ok_or(ListingError::Stale(Procedure::GetAddrs))?;
-        address_ticket.resolved = address.map(|address| self.server_peer(Server::File, address));
+        let resolved = address.map(|address| self.server_peer(Server::File, address));
+        address_ticket.record_resolution(resolved);
         let peer = self.server_peer(Server::File, fixed_address);
         let allowed = self.check_listing_peer(Server::File, peer).is_ok();
-        let route = address_route(address_ticket.resolved, peer, allowed);
+        let route = address_route(resolved, peer, allowed);
         if let Some((ledger, _)) = &mut live {
             ledger.push(
                 &address_ticket,
                 Evidence::Address {
                     slot: context.slot,
                     entry_index,
-                    peer: address_ticket.resolved,
+                    peer: resolved,
                     site,
                     allowed,
                     route,
@@ -273,6 +274,7 @@ impl EntryValues {
                 vl::Site {
                     server: chosen,
                     flags: 0x14,
+                    ..
                 },
             )) => read_write_id.is_some() && server == Some(chosen),
             Err(Error {

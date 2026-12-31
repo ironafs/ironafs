@@ -3,7 +3,11 @@
 
 //! The connection owner and the order of its state transitions.
 
-use core::{fmt, time::Duration};
+use core::{
+    fmt,
+    net::{SocketAddr, SocketAddrV4},
+    time::Duration,
+};
 use std::sync::Arc;
 
 use ironafs_budget::{Account, Allocation, ReserveError, SortedMap};
@@ -36,7 +40,7 @@ mod transport;
 
 use callbacks::Callbacks;
 use calls::Active;
-pub use calls::{Call, CallError, PublishError, ResultReply, Ticket};
+pub use calls::{Call, CallError, FirstSend, PublishError, ResultReply, Ticket};
 use idle::Idle;
 pub use idle::OwnerStop;
 pub use idle_wait::{IdleStep, IdleWaitFailure};
@@ -137,6 +141,8 @@ pub struct Owner<'a, D> {
     kind_records: kinds::KindRecords<'a>,
     count: u64,
     period: u64,
+    network: u64,
+    network_exhausted: bool,
     shutdown: bool,
     service_lost: bool,
     veto: bool,
@@ -193,6 +199,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
             kind_records: kinds::KindRecords::default(),
             count: 0,
             period: 0,
+            network: 0,
+            network_exhausted: false,
             shutdown: false,
             service_lost: false,
             veto: false,
@@ -283,6 +291,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
             self.used = used;
         }
         self
+    }
+
+    fn send_retirement_pending(&self, kind: Server) -> bool {
+        self.deferred_file_retirement.is_some() && (self.idle.is_some() || kind == Server::File)
     }
 
     fn check_endpoint(&self, peer: Peer) -> Result<(), NotSentCause> {
@@ -719,7 +731,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// An already latched stop prevents sampling for another arrival.
     /// Callers decide separately whether a new sample permits more work.
     fn sample_running_clock(&mut self) -> Result<Stamp, NotSentCause> {
-        if self.idle.as_ref().is_some_and(|idle| idle.cause.is_some()) {
+        if self.network_exhausted || self.idle.as_ref().is_some_and(|idle| idle.cause.is_some()) {
             return Err(NotSentCause::Closed);
         }
         self.sample_clock_for_bracket().map_err(|_| {
@@ -887,6 +899,18 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub const fn acceptor_reply_refused(&self) -> u64 {
         self.acceptor.acceptor_reply_refused()
     }
+}
+
+fn ipv4_peer(peer: Peer) -> Option<SocketAddrV4> {
+    match peer.0 {
+        SocketAddr::V4(address) => Some(address),
+        SocketAddr::V6(_) => None,
+    }
+}
+
+/// Packs the full IPv4 address and port of a direct connection.
+fn peer_identity(address: SocketAddrV4) -> u64 {
+    (u64::from(address.ip().to_bits()) << u16::BITS) | u64::from(address.port())
 }
 
 fn closing_within_bound(entry: Option<Stamp>, now: Stamp) -> bool {

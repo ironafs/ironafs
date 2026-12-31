@@ -165,11 +165,12 @@ fn lookup_qualifies_only_whole_flag_combinations() {
                     let entry = reply.entry.unwrap();
                     assert_eq!(entry.volume, VolumeId(id));
                     assert_eq!(entry.flags, entry_flags);
+                    let first_row = u8::from(version == ReadOnly);
                     assert!(
                         entry
                             .sites()
-                            .map(|site| site.flags)
-                            .eq(expected.iter().copied())
+                            .map(|site| (site.row, site.flags))
+                            .eq((first_row..).zip(expected.iter().copied()))
                     );
                 }
             }
@@ -365,7 +366,9 @@ fn address_lookup_encodes_zero_extension_and_checks_exact_reply() {
     assert_eq!((GetAddrs::REQUEST_CAP, GetAddrs::REPLY_CAP), (256, 2048));
     let bytes = capture(ADDRS);
     let address = Ipv4Addr::new(203, 0, 113, 5);
-    assert_eq!(request.decode(&bytes).unwrap().usable(false), Some(address));
+    let checked = request.decode(&bytes).unwrap();
+    assert_eq!(checked.server(), FIRST);
+    assert_eq!(checked.usable(false), Some(address));
     for len in [0, 59, 61, 2048, 2049] {
         let mut changed = bytes.clone();
         changed.resize(len, 0);

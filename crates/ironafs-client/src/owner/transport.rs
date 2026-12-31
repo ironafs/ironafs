@@ -212,7 +212,7 @@ impl<D: Datagram> Owner<'_, D> {
                     return Err((None, false));
                 }
                 if action.kind == SendKind::Request && self.unsent() {
-                    ticket = self.active.as_ref().map(|call| self.make_ticket(call));
+                    ticket = self.active.as_ref().and_then(|call| self.make_ticket(call));
                 }
                 self.attempt(action, bytes)
                     .map_err(|()| (Some(self.send_refusal(NotSentCause::Admission)), false))
@@ -349,11 +349,17 @@ impl<D: Datagram> Owner<'_, D> {
         sent: Io<()>,
     ) -> Option<CallError> {
         let call = self.active.as_mut()?;
-        if let Some(ticket) = ticket {
+        let failure = bracket.failure(call.deadline);
+        if let Some(mut ticket) = ticket {
+            if failure.is_none()
+                && let Some(stamp) = bracket.pre
+            {
+                ticket.record_first_send(stamp, self.network);
+            }
             call.ticket = Some(ticket);
         }
         call.handed = true;
-        if bracket.failure(call.deadline).is_some() {
+        if failure.is_some() {
             return Some(rpc(NotSentCause::Deadline, true));
         }
         if sent == Io::Accepted(()) {
@@ -531,8 +537,7 @@ impl<D: Datagram> Owner<'_, D> {
         bytes: &[u8],
         mut idle_reply_due: Option<BootInstant>,
     ) -> Option<CheckedSend<Io<()>>> {
-        if self.deferred_file_retirement.is_some() && (self.idle.is_some() || kind == Server::File)
-        {
+        if self.send_retirement_pending(kind) {
             return Some(CheckedSend::Refused(SendRefusal::Destination));
         }
         if idle_reply_due.is_none()

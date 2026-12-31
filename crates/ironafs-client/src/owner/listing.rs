@@ -24,6 +24,7 @@ use crate::mount_tables::chains::VolumeSlot;
 
 pub(super) mod crossing;
 mod error;
+mod route_evidence;
 #[cfg(test)]
 mod tests;
 
@@ -1021,7 +1022,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             }));
         }
         let mut ticket = ticket.ok_or(ListingError::Stale(Procedure::GetAddrs))?;
-        ticket.resolved = Some(peer);
+        ticket.record_resolution(Some(peer));
         Ok((address, ticket))
     }
 

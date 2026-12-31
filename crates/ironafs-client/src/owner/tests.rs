@@ -132,7 +132,7 @@ impl Site {
         let context = Context {
             cell: &self.cell,
             protocol: Protocol::Afs3,
-            configuration: 1,
+            configuration: 1_u128.to_be_bytes(),
             credential: (1, 1),
         };
         Owner::new(
@@ -948,4 +948,41 @@ fn funded_owner_refuses_to_replace_its_callback_storage() {
         NotSentCause::Admission
     );
     assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn network_generation_advances_without_changing_non_idle_suspicion() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    for network in 1..=2 {
+        owner.network_changed();
+        assert_eq!(owner.network, network);
+        assert_eq!(owner.suspect_count(), 0);
+    }
+}
+
+#[test]
+fn network_generation_exhaustion_is_terminal_with_or_without_idle_service() {
+    let site = Site::new();
+    for idle in [false, true] {
+        let mut owner = site.owner();
+        if idle {
+            owner = owner.with_idle_service(Arc::new(Flag::default())).unwrap();
+        }
+        let file = open(&mut owner, Server::File);
+        owner.network = u64::MAX - 1;
+        owner.network_changed();
+        assert_eq!(owner.network, u64::MAX);
+        assert_eq!(owner.stopped(), None);
+        assert_eq!(owner.suspect_count(), u64::from(idle));
+        owner.network_changed();
+        assert_eq!(owner.network, u64::MAX);
+        assert_eq!(owner.stopped(), Some(OwnerStop::NetworkExhausted));
+        assert!(owner.terminal());
+        assert_eq!(owner.suspect_count(), 2 * u64::from(idle));
+        assert_eq!(
+            owner.begin(site.read(file, Server::File, Duration::from_secs(1))),
+            Err(RpcError::NotSent(NotSentCause::Closed))
+        );
+    }
 }

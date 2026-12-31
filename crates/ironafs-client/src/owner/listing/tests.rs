@@ -19,6 +19,7 @@ use crate::{
 };
 
 pub(in crate::owner) mod prepared;
+mod routes;
 
 #[test]
 fn link_reservation_refusal_is_listing_allocation_with_identities_left() {
@@ -92,7 +93,7 @@ fn with_grant_check(
     call.planning = Some(&entry);
     let mut address = accepted_ticket(&mut owner, call);
     let fs = open(&mut owner, Server::File);
-    address.resolved = Some(owner.links.get(&fs).copied().unwrap().wire.peer);
+    address.record_resolution(Some(owner.links.get(&fs).unwrap().wire.peer));
     let plan = accepted_ticket(&mut owner, site.read(fs, Server::File, length));
     let mut call = site.read(fs, Server::File, length);
     call.planning = Some(&plan);
@@ -117,6 +118,7 @@ fn with_grant_check(
         },
         flags: 0x1000,
         site: Site {
+            row: 0,
             server: ServerUuid([1; 16]),
             flags: 0x14,
         },
@@ -392,6 +394,7 @@ fn full_ticket_store_refuses_another_call() {
         },
         flags: 0x1000,
         site: Site {
+            row: 0,
             server: ServerUuid([1; 16]),
             flags: 0x14,
         },

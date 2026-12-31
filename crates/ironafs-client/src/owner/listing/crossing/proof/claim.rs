@@ -163,7 +163,7 @@ impl<'a> Claim<'a> {
             || planned != entry_index
             || site != resolved_site
             || address.ticket.server != Server::Location
-            || address.ticket.resolved != peer
+            || address.ticket.resolved() != peer
             || address.ticket.planned_from != Some(entry.ticket.call)
             || address.ticket.connection() != entry.ticket.connection()
             || allowed != allowed_now

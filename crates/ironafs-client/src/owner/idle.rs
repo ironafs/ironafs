@@ -23,6 +23,8 @@ pub enum OwnerStop {
     CountExhausted,
     /// The admission period cannot advance.
     PeriodExhausted,
+    /// The local network generation cannot advance.
+    NetworkExhausted,
     /// The endpoint would have to change.
     Rebind,
     /// The stop watch fired.
@@ -41,7 +43,11 @@ impl OwnerStop {
     pub const fn terminal(self) -> bool {
         matches!(
             self,
-            Self::ClockFailed | Self::CountExhausted | Self::PeriodExhausted | Self::Rebind
+            Self::ClockFailed
+                | Self::CountExhausted
+                | Self::PeriodExhausted
+                | Self::NetworkExhausted
+                | Self::Rebind
         )
     }
 }
@@ -136,7 +142,10 @@ impl<D> Owner<'_, D> {
     /// The first cause at the highest observed rank, including the stop watch.
     #[must_use]
     pub fn stopped(&self) -> Option<OwnerStop> {
-        self.idle.as_ref()?.stopped()
+        self.idle.as_ref().and_then(Idle::stopped).or_else(|| {
+            self.network_exhausted
+                .then_some(OwnerStop::NetworkExhausted)
+        })
     }
 
     /// Distinguishes a stop from a fault reported by the deadline helper.
@@ -169,7 +178,10 @@ impl<D> Owner<'_, D> {
         }
         if matches!(
             cause,
-            OwnerStop::ClockFailed | OwnerStop::CountExhausted | OwnerStop::PeriodExhausted
+            OwnerStop::ClockFailed
+                | OwnerStop::CountExhausted
+                | OwnerStop::PeriodExhausted
+                | OwnerStop::NetworkExhausted
         ) {
             self.veto = true;
         }
@@ -194,7 +206,10 @@ impl<D> Owner<'_, D> {
 
     /// Records an observed local address or route change.
     pub fn network_changed(&mut self) {
-        if self.stopped().is_none() {
+        if advance(&mut self.network).is_none() {
+            self.network_exhausted = true;
+            self.latch(OwnerStop::NetworkExhausted);
+        } else if self.stopped().is_none() {
             self.idle_change();
         }
     }

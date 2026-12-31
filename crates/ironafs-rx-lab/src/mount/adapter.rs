@@ -61,7 +61,7 @@ pub(super) fn with_owner<D: Datagram, T>(
     let context = Context {
         cell,
         protocol: Protocol::Afs3,
-        configuration: 1,
+        configuration: 1_u128.to_be_bytes(),
         credential: (1, 1),
     };
     let policy = Policy::new(context, None, None, false, false);
@@ -235,6 +235,7 @@ fn stop_cause(cause: OwnerStop) -> StopCause {
         OwnerStop::ClockFailed => StopCause::ClockFailed,
         OwnerStop::CountExhausted => StopCause::CountExhausted,
         OwnerStop::PeriodExhausted => StopCause::PeriodExhausted,
+        OwnerStop::NetworkExhausted => StopCause::NetworkExhausted,
         OwnerStop::Rebind => StopCause::Rebind,
         OwnerStop::Signal => StopCause::Signal,
         OwnerStop::WaitFailure => StopCause::WaitFailure,
@@ -247,6 +248,7 @@ fn owner_cause(cause: StopCause) -> OwnerStop {
         StopCause::ClockFailed => OwnerStop::ClockFailed,
         StopCause::CountExhausted => OwnerStop::CountExhausted,
         StopCause::PeriodExhausted => OwnerStop::PeriodExhausted,
+        StopCause::NetworkExhausted => OwnerStop::NetworkExhausted,
         StopCause::Rebind => OwnerStop::Rebind,
         StopCause::Signal => OwnerStop::Signal,
         StopCause::WaitFailure => OwnerStop::WaitFailure,

@@ -136,7 +136,11 @@ fn entry_reference(
         .zip(flags)
         .enumerate()
         .filter_map(|(row, (server, flags))| {
-            candidates.contains(&row).then_some(Site { server, flags })
+            candidates.contains(&row).then_some(Site {
+                row: row.try_into().unwrap(),
+                server,
+                flags,
+            })
         })
         .collect();
     Ok((VolumeId(id), entry_flags, sites))
@@ -272,6 +276,7 @@ fn check_entry_encoding(bytes: &[u8], name: &[u8], version: Version, entry: Volu
             selected.next().unwrap()
         } else {
             Site {
+                row: row.try_into().unwrap(),
                 server: read_uuid(bytes, at, false).unwrap(),
                 flags: flag,
             }

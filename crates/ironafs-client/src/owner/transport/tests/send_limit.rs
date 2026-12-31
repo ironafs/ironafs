@@ -23,8 +23,8 @@ use crate::{SendCutoff, SendLimit, owner::tests::Stop};
 
 pub(in crate::owner) const FILE: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7010);
 pub(in crate::owner) const LOCATION: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7011);
-const MARK: BootInstant = BootInstant::from_nanos(5_000_000_000);
-const END: BootInstant = BootInstant::from_nanos(10_000_000_000);
+pub(in crate::owner) const MARK: BootInstant = BootInstant::from_nanos(5_000_000_000);
+pub(in crate::owner) const END: BootInstant = BootInstant::from_nanos(10_000_000_000);
 const PLAN: &[Procedure<'_>] = &[Procedure {
     request: Request::Exact(b"read"),
     reply: b"done",
@@ -393,7 +393,7 @@ fn check_lab_same_hold_repeat_rechecks_owner_after_error_or_interruption(idle: b
             let site = Site::new();
             let mut owner = checked_owner(&site, idle);
             begin(&mut owner, Server::File, FILE);
-            let ticket = owner.make_ticket(owner.active.as_ref().unwrap());
+            let ticket = owner.make_ticket(owner.active.as_ref().unwrap()).unwrap();
             owner.io.refuse_at = refused.then_some(1);
             if socket_late {
                 owner.io.change_at_attempt = Some(1);
@@ -1804,4 +1804,94 @@ fn check_refused_idle_answer(cause: NotSentCause, handed: bool) {
     assert_eq!(owner.acceptor.ready(), None);
     assert!(owner.machine.is_open(fs));
     assert_eq!(owner.take().unwrap().unwrap_err(), rpc(cause, handed));
+}
+
+#[test]
+fn blocked_request_latches_first_send_only_on_accepted_retry() {
+    let site = Site::new();
+    let mut owner = checked_owner(&site, false);
+    let wire = begin(&mut owner, Server::Location, LOCATION);
+    owner.io.outcomes.push_back(Attempt {
+        result: Io::WouldBlock,
+        after: Change::Advance(10_000_000),
+        after_sample: Change::None,
+    });
+    owner.turn();
+    assert!(owner.active.as_ref().unwrap().ticket.is_none());
+    owner.network_changed();
+    site.advance(Duration::from_secs(1));
+    let pre = site.clock.sample().unwrap();
+    owner.io.outcomes.push_back(Attempt {
+        result: Io::Accepted(()),
+        after: Change::Advance(20_000_000),
+        after_sample: Change::None,
+    });
+    owner.turn();
+    assert_eq!(owner.io.attempted.len(), 2);
+    let request = owner.io.attempted.last().unwrap().clone();
+    read_reply(&mut owner, wire, &request, 1, &[4]);
+    let result = owner.take().unwrap().unwrap();
+    let ticket = result.ticket.unwrap();
+    let sent = ticket.first_send().unwrap();
+    assert_eq!(result.reply.first_sent, Some(pre));
+    assert_eq!(sent.stamp, pre);
+    assert_eq!(sent.network, 1);
+    assert_eq!(sent.peer, 0x7f00_0001_1b63);
+
+    owner.network_changed();
+    site.advance(Duration::from_millis(100));
+    let next_pre = site.clock.sample().unwrap();
+    owner
+        .begin(site.read(wire, Server::Location, Duration::from_secs(1)))
+        .unwrap();
+    owner.turn();
+    let next = owner.active.as_ref().unwrap().ticket.as_ref().unwrap();
+    assert_eq!(next.first_send().unwrap().network, 2);
+    assert_eq!(next.first_send().unwrap().stamp, next_pre);
+    assert_eq!(next.first_send().unwrap().peer, sent.peer);
+    assert_eq!(ticket.first_send(), Some(sent));
+}
+
+#[test]
+fn uncertain_and_accepted_same_hold_repeats_keep_the_original_send_guard() {
+    let site = Site::new();
+    for repeat in [
+        Io::Accepted(()),
+        Io::Error(ErrorKind::Other),
+        Io::WouldBlock,
+    ] {
+        let mut owner = checked_owner(&site, false);
+        let wire = begin(&mut owner, Server::Location, LOCATION);
+        site.advance(Duration::from_millis(25));
+        owner.network_changed();
+        let pre = site.clock.sample().unwrap();
+        owner.io.outcomes.extend([
+            Attempt {
+                result: Io::Error(ErrorKind::Other),
+                after: Change::Advance(10_000_000),
+                after_sample: Change::None,
+            },
+            Attempt {
+                result: repeat,
+                after: Change::Advance(20_000_000),
+                after_sample: Change::None,
+            },
+        ]);
+        owner.turn();
+        assert_eq!(owner.io.attempted.len(), 2);
+        assert_eq!(owner.io.attempted[0], owner.io.attempted[1]);
+        let request = owner.io.attempted[0].clone();
+        read_reply(&mut owner, wire, &request, 1, &[4]);
+        let result = owner.take().unwrap().unwrap();
+        let sent = result.ticket.unwrap().first_send();
+        assert!(
+            sent.is_some(),
+            "first-send evidence missing after {repeat:?}"
+        );
+        let sent = sent.unwrap();
+        assert_eq!(sent.stamp, pre);
+        assert_eq!(result.reply.first_sent, Some(sent.stamp));
+        assert_eq!(sent.network, 1);
+        assert_eq!(sent.peer, 0x7f00_0001_1b63);
+    }
 }

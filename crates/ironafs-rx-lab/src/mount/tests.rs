@@ -979,6 +979,7 @@ fn f97f_child_success_requires_a_clean_device_end_and_accepted_writes() {
         (StopCause::ClockFailed, false),
         (StopCause::CountExhausted, false),
         (StopCause::PeriodExhausted, false),
+        (StopCause::NetworkExhausted, false),
         (StopCause::Rebind, false),
     ] {
         for closing_clean in [false, true] {

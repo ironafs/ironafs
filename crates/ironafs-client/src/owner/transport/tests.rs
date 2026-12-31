@@ -845,7 +845,7 @@ fn f92_claim_requires_fresh_empty_even_with_uncrossed_count() {
         .unwrap();
     owner.turn();
     let now = site.clock.sample().unwrap();
-    let tickets = [owner.make_ticket(owner.active.as_ref().unwrap())];
+    let tickets = [owner.make_ticket(owner.active.as_ref().unwrap()).unwrap()];
     assert_eq!(owner.claim_evidence(&tickets, now), Ok(()));
     site.advance(Duration::from_secs(1));
     let later = site.clock.sample().unwrap();
@@ -1817,4 +1817,36 @@ fn reset_counts_before_its_acknowledgement_is_sent() {
             script::packet([81, 12, 2, 1, 1], 1, 4, 1, &[])
         ]
     );
+}
+
+#[test]
+fn missing_post_sample_never_qualifies_first_send() {
+    let (time, draw, cell, socket) = (
+        script::Time::new(),
+        script::Draw::new(),
+        script::cell(),
+        script::Script::default(),
+    );
+    let mut owner = script::idle_owner(&time, &draw, &cell, socket.clone());
+    let wire = script::open(&mut owner, Server::Location);
+    let mut request = script::call(wire, time.deadline(), None);
+    request.server = Server::Location;
+    owner.begin(request).unwrap();
+    assert_eq!(owner.receive(None), Ok(Io::WouldBlock));
+    time.samples([Some(Duration::ZERO), None]);
+    owner.drain_sends(&[]);
+    assert_eq!(socket.writes().len(), 1);
+    assert!(owner.active.as_ref().unwrap().handed);
+    assert_eq!(
+        owner
+            .active
+            .as_ref()
+            .unwrap()
+            .ticket
+            .as_ref()
+            .unwrap()
+            .first_send(),
+        None
+    );
+    assert_eq!(owner.stopped(), Some(crate::OwnerStop::ClockFailed));
 }

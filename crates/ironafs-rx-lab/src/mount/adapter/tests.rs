@@ -2209,7 +2209,7 @@ fn startup_refuses_each_network_reservation_and_returns_driver_charges() {
     // Usable layout for the one-reader sponsored mount on 64-bit targets.
     let driver = 1_052_672 + 32_768 + 16 + 49_152;
     let mut required = driver;
-    for bytes in [632_320, 5_120, 1_081_344] {
+    for bytes in [632_320, 5_632, 1_081_344] {
         required += bytes;
         let account = Account::new(required - 1);
         let link = ModelLink::new(Models::new().unwrap());
