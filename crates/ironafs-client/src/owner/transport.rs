@@ -580,6 +580,12 @@ impl<D: Datagram> Owner<'_, D> {
                     .route_guard(action.call, now, self.data_margin())
                     .and_then(|()| self.check_earlier(earlier, now, true))
                 {
+                    // A crossed prefix also vetoes the repeat after possible hand-off.
+                    if e == CallError::Stale
+                        && let Some(trial) = &mut self.trial
+                    {
+                        trial.veto = Some(action.call);
+                    }
                     return Ok((result, Some(e)));
                 }
             }

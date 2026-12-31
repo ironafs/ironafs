@@ -114,11 +114,11 @@ impl<D: Datagram> Owner<'_, D> {
         let mut ticket = reply
             .ticket
             .ok_or(ListingError::Stale(Procedure::GetEntryByName))?;
-        self.fresh_before_decode(&ticket)?;
         let decoded = self.checked_reply(
             connection,
             decode_entry(lookup, &reply.reply.bytes).map_err(ListingError::from),
         )?;
+        self.fresh_after_decode(&ticket)?;
         self.crossing_fence(tickets, request.cancel.as_ref())?;
         let entry = EntryValues::decoded(&decoded);
         let evidence = entry.evidence;
@@ -165,19 +165,6 @@ impl<D: Datagram> Owner<'_, D> {
         let peer = self.server_peer(Server::File, fixed_address);
         let allowed = self.check_listing_peer(Server::File, peer).is_ok();
         let route = address_route(resolved, peer, allowed);
-        if let Some((ledger, _)) = &mut live {
-            ledger.push(
-                &address_ticket,
-                Evidence::Address {
-                    slot: context.slot,
-                    entry_index,
-                    peer: resolved,
-                    site,
-                    allowed,
-                    route,
-                },
-            );
-        }
         let location = Location {
             root: volume_root(evidence.read_write_id.ok_or(ListingError::VolumeMismatch)?),
             flags,
@@ -191,6 +178,19 @@ impl<D: Datagram> Owner<'_, D> {
             returned,
             route.is_ok().then_some(location),
         )?;
+        if let Some((ledger, _)) = &mut live {
+            ledger.push(
+                &address_ticket,
+                Evidence::Address {
+                    slot: context.slot,
+                    entry_index,
+                    peer: resolved,
+                    site,
+                    allowed,
+                    route,
+                },
+            );
+        }
         tickets.push(address_ticket);
         route?;
         Ok(location)

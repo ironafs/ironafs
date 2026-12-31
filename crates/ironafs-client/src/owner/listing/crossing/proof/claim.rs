@@ -129,7 +129,8 @@ impl<'a> Claim<'a> {
     }
 
     fn qualify(&mut self, slot: VolumeSlot, expected: Option<FileId>) -> Checked<Location> {
-        if let Some(choice) = self.ledger.routes.get(self.choices) {
+        if !self.ledger.routes.is_empty() {
+            let choice = self.ledger.routes.get(self.choices).ok_or(Failure::Stale)?;
             let ctx = choice.context;
             if choice.cursor != self.next
                 || ctx.slot != slot

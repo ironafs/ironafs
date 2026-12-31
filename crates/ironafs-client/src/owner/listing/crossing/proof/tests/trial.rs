@@ -10,23 +10,8 @@ use std::time::Duration;
 
 const STATUS: CrossingOperation = CrossingOperation::Status;
 
-fn service(
-    test: impl for<'a> FnOnce(
-        &mut Owner<'a, Script>,
-        &Time,
-        &Frames,
-        &Account,
-        &'a ironafs_config::CellName,
-    ),
-) {
-    let (time, draw, name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
-    let account = Account::new(ROOM);
-    let other = ironafs_config::CellName::new(b"other.example").unwrap();
-    let service = owner_with_budget(&time, &draw, &name, io.clone(), 300_000);
-    let mut owner =
-        fixture::crossing::trial_owner(service, &time, &account, &crate::owner::tests::Stop);
-    let frames = Frames::new(0);
-    let cfg = MountConfig {
+fn config(frames: &Frames) -> MountConfig<'_> {
+    MountConfig {
         volume: frames.name,
         location: fixture::VL,
         location_loopback_only: false,
@@ -35,7 +20,31 @@ fn service(
         context: ContextId(1),
         generation: CredentialGeneration(1),
         permitted_uid: 1000,
-    };
+    }
+}
+
+fn service(
+    test: impl for<'a> FnOnce(
+        &mut Owner<'a, Script>,
+        &Arc<Time>,
+        &Frames,
+        &Account,
+        &'a ironafs_config::CellName,
+    ),
+) {
+    let (time, draw, name, io) = (
+        Arc::new(Time::new()),
+        Draw::new(),
+        cell(),
+        fixture::driver(),
+    );
+    let account = Account::new(ROOM);
+    let other = ironafs_config::CellName::new(b"other.example").unwrap();
+    let service = owner_with_budget(&time, &draw, &name, io.clone(), 300_000);
+    let mut owner =
+        fixture::crossing::trial_owner(service, &time, &account, &crate::owner::tests::Stop);
+    let frames = Frames::new(0);
+    let cfg = config(&frames);
     let many = MountConfig {
         file_addresses: &[fixture::FILE, Ipv4Addr::LOCALHOST],
         ..cfg
@@ -65,7 +74,6 @@ fn status(
     call: u32,
     foreign: bool,
 ) -> (CrossingCheck, Result<(), ListingError>) {
-    let root = volume_root(VolumeId(VOLUME));
     owner.io.would_block();
     if call == 3 {
         queue_body(&owner.io, 5, endpoint(0), &crossing_entries(frames)[0]);
@@ -78,7 +86,19 @@ fn status(
     if !foreign {
         queue_body(&owner.io, call, endpoint(2), &frames.replies[2]);
     }
-    let outcome = owner.prepare_crossing(
+    let outcome = prepare_status(owner, time, frames, VOLUME);
+    assert_eq!(outcome.answer.is_err(), foreign);
+    (outcome.check.unwrap(), outcome.answer)
+}
+
+fn prepare_status(
+    owner: &mut Owner<'_, Script>,
+    time: &Time,
+    frames: &Frames,
+    volume: u32,
+) -> crate::owner::listing::crossing::CrossingOutcome<()> {
+    let root = volume_root(VolumeId(volume));
+    owner.prepare_crossing(
         &inputs(time, frames, Arc::new(Flag::default())),
         CrossingInput {
             second: SECOND,
@@ -90,9 +110,7 @@ fn status(
             handle: None,
         },
         |owner, read| read.mount_status(owner, root, STATUS).map(|_| ()),
-    );
-    assert_eq!(outcome.answer.is_err(), foreign);
-    (outcome.check.unwrap(), outcome.answer)
+    )
 }
 
 #[test]
@@ -135,7 +153,7 @@ fn location_fence_before_address_after_admit_and_on_refused_address() {
             }
             owner.network_changed();
             assert_eq!(
-                owner.fresh_before_decode(&check.tickets[0]),
+                owner.fresh_after_decode(&check.tickets[0]),
                 Err(PublishError::Stale)
             );
             assert_eq!(
@@ -184,7 +202,7 @@ fn bound_reload_stops_even_while_anonymous_is_allowed() {
 
 #[test]
 fn proof_consumes_only_its_own_choices_and_first_sends() {
-    for change in 0..4 {
+    for change in 0..7 {
         service(|owner, time, frames, _, _| {
             let (mut check, mut answer) = status(owner, time, frames, 3, false);
             if change == 0 {
@@ -201,7 +219,15 @@ fn proof_consumes_only_its_own_choices_and_first_sends() {
                 match change {
                     1 => check.ledger.routes[0].cursor = 1,
                     2 => check.ledger.routes[0].context.slot = VolumeSlot::Second,
-                    _ => check.ledger.routes[0].context.opening = true,
+                    3 => check.ledger.routes[0].context.opening = true,
+                    4 => {
+                        check.ledger.routes[0].context.handle = Some(
+                            crate::mount_tables::handles::Locations::new(check.ledger.locations())
+                                .unwrap(),
+                        );
+                    }
+                    5 => check.ledger.routes[0].context.expected = Some(range_file()),
+                    _ => check.ledger.routes.push(check.ledger.routes[0]),
                 }
                 let root = check.binding_root;
                 let claim = CrossingClaim {
@@ -223,7 +249,8 @@ fn proof_consumes_only_its_own_choices_and_first_sends() {
                         root,
                         &claim
                     ),
-                    Err(PublishError::Stale)
+                    Err(PublishError::Stale),
+                    "change {change}"
                 );
             }
             assert_eq!(
@@ -503,6 +530,11 @@ fn second_hit_preserves_the_earliest_guard() {
                 owner.route_end().unwrap().instant(),
                 BootInstant::from_nanos(30_000_000_000)
             );
+            check.ledger.routes.swap(0, 1);
+            assert_eq!(
+                owner.recheck_routes(&check.ledger, time.sample().unwrap()),
+                Err(PublishError::Stale)
+            );
             drop(check);
             owner.finish_routes();
         }
@@ -536,4 +568,345 @@ fn first_attempt_has_the_same_margin_without_retiring_unsent_work() {
             }
         });
     }
+}
+
+#[test]
+fn crossed_repeat_retires_the_unanswered_file_call() {
+    service(|owner, time, frames, account, _| {
+        let base = account.reserved();
+        drop(status(owner, time, frames, 3, false));
+        owner.finish_routes();
+        let (check, _) = status(owner, time, frames, 4, false);
+        let file = owner.file_connection.unwrap().0;
+        owner
+            .begin(script::call(file, check.deadline, check.tickets.last()))
+            .unwrap();
+        owner
+            .io
+            .send_result(crate::Io::Error(std::io::ErrorKind::Interrupted));
+        let clock = time.clone();
+        owner
+            .io
+            .after_next_send(move || clock.advance(Duration::from_secs(1)));
+        let before = owner.io.writes().len();
+        owner.drain_sends(&check.tickets);
+        assert_eq!(owner.io.writes().len(), before + 1);
+        assert!(owner.active.as_ref().unwrap().handed);
+        assert_eq!(owner.take().unwrap().unwrap_err(), crate::CallError::Stale);
+        assert!(!owner.machine.is_open(file));
+        assert_eq!(account.reserved(), base + FRESH);
+    });
+}
+
+#[test]
+fn file_admission_failure_discards_unpaired_address_and_stage() {
+    service(|owner, time, frames, account, _| {
+        owner.close(Close::Connection(owner.file_connection.unwrap().0));
+        let base = account.reserved();
+        // Only the two location calls have ids left.
+        owner.sequence = u64::MAX - 2;
+        owner.io.would_block();
+        queue_location(&owner.io, frames, &crossing_entries(frames)[0], 5);
+        let result = prepare_status(owner, time, frames, VOLUME);
+        assert_eq!(
+            result.answer,
+            Err(ListingError::NotSent(
+                ironafs_proto::Procedure::FetchStatus,
+                NotSentCause::Admission
+            ))
+        );
+        assert!(result.check.is_none());
+        assert_eq!(account.reserved(), base + FRESH);
+    });
+}
+
+#[test]
+fn malformed_location_retires_before_freshness() {
+    for address in [false, true] {
+        service(|owner, time, frames, _, _| {
+            let link = owner.location_connection.unwrap();
+            owner.io.would_block();
+            if address {
+                queue_body(&owner.io, 5, endpoint(0), &crossing_entries(frames)[0]);
+            }
+            let clock = time.clone();
+            // Eight samples from receipt through settlement. Reach D on
+            // the next one, before any decoded fields may be used.
+            owner.io.after_queued_reads(move || {
+                clock.samples([Some(Duration::ZERO); 8]);
+                clock.samples([Some(Duration::from_secs(120))]);
+            });
+            queue_body(&owner.io, if address { 6 } else { 5 }, endpoint(0), &[0; 4]);
+            let result = prepare_status(owner, time, frames, VOLUME);
+            assert!(!owner.machine.is_open(link), "address {address}");
+            assert!(matches!(result.answer, Err(ListingError::Protocol(_))));
+            assert_eq!(time.boot().unwrap().as_nanos(), 120_000_000_000);
+            assert!(result.check.is_none());
+        });
+    }
+}
+
+#[test]
+fn failed_second_selection_forgets_the_previous_file_decision() {
+    service(|owner, time, frames, _, _| {
+        drop(status(owner, time, frames, 3, false));
+        owner.finish_routes();
+        let (mut check, _) = status(owner, time, frames, 4, false);
+        let binding = check.ledger.binding();
+        assert!(check.ledger.checked);
+        owner.network_changed();
+        let request = inputs(time, frames, Arc::new(Flag::default()));
+        assert!(
+            owner
+                .qualify_crossing(
+                    &request,
+                    SECOND,
+                    fixture::FILE,
+                    binding,
+                    (
+                        &mut check.tickets,
+                        Some((&mut check.ledger, EntryContext::startup(binding)))
+                    )
+                )
+                .is_err()
+        );
+        assert!(!check.ledger.checked);
+    });
+}
+
+#[test]
+fn verify_requires_a_choice_for_each_fresh_qualification() {
+    use crate::owner::listing::crossing::routes::{Choice, Source};
+    // The unbound owner leaves replay as the only check on these choices.
+    for change in ["intact", "missing", "binding"] {
+        prepared(|owner, mut check| {
+            for (cursor, obs) in check.ledger.observations.iter().enumerate() {
+                if let Evidence::Entry(entry) = obs.evidence {
+                    check.ledger.routes.push(Choice {
+                        cursor,
+                        context: entry.context,
+                        source: Source::Fresh(None),
+                    });
+                }
+            }
+            assert_eq!(check.ledger.routes.len(), 2);
+            match change {
+                "missing" => {
+                    check.ledger.routes.pop();
+                }
+                "binding" => check.ledger.routes[1].context.binding = None,
+                _ => return assert_eq!(claim(owner, check), Ok(())),
+            }
+            assert_eq!(claim(owner, check), Err(PublishError::Stale), "{change}");
+        });
+    }
+}
+
+#[test]
+fn stopped_binding_rolls_back_identity() {
+    let (time, draw, name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
+    let account = Account::new(ROOM);
+    let mut owner = fixture::crossing::trial_owner(
+        owner_with_budget(&time, &draw, &name, io.clone(), 300_000),
+        &time,
+        &account,
+        &crate::owner::tests::Stop,
+    );
+    let watch = Arc::new(crate::owner::tests::StopOnRepeat::default());
+    owner.idle.as_mut().unwrap().watch = watch.clone();
+    let frames = Frames::new(0);
+    let cfg = config(&frames);
+    watch.arm();
+    assert_eq!(
+        owner.bind_routes(&cfg, NAMES, (17, 11)),
+        Err(VfsError::Stale)
+    );
+    assert!(owner.route_identity.is_none() && owner.trial.is_none());
+    assert_eq!(io.reads(), 0);
+    assert_eq!(io.writes().len(), 0);
+}
+
+#[test]
+fn live_borrow_requires_both_clocks_network_and_location() {
+    for change in [
+        "network",
+        "boot doubt",
+        "awake doubt",
+        "boot",
+        "awake",
+        "unlink",
+    ] {
+        service(|owner, time, frames, account, _| {
+            let base = account.reserved();
+            let earlier = time.sample().unwrap();
+            time.advance(Duration::from_millis(10));
+            drop(status(owner, time, frames, 3, false));
+            owner.finish_routes();
+            let (check, _) = status(owner, time, frames, 4, false);
+            let mut stamp = time.sample().unwrap();
+            assert_eq!(owner.guard_routes(stamp), Ok(()));
+            match change {
+                "network" => owner.network_changed(),
+                "boot doubt" => stamp.doubt.boot += 1,
+                "awake doubt" => stamp.doubt.awake += 1,
+                "boot" => stamp.boot = earlier.boot,
+                "awake" => stamp.awake = earlier.awake,
+                _ => {
+                    owner.close(Close::Connection(owner.location_connection.unwrap()));
+                    assert_eq!(account.reserved(), base + FRESH);
+                }
+            }
+            assert_eq!(
+                owner.guard_routes(stamp),
+                Err(PublishError::Stale),
+                "{change}"
+            );
+            drop(check);
+        });
+    }
+}
+
+#[test]
+fn on_time_kinds_recheck_the_fresh_location_prefix() {
+    for crossed in [false, true] {
+        service(|owner, time, frames, _, _| {
+            let (check, _) = status(owner, time, frames, 3, false);
+            owner.io.would_block();
+            if crossed {
+                let clock = time.clone();
+                owner.io.after_queued_reads(move || {
+                    let mut stamp = clock.sample().unwrap();
+                    stamp.doubt.awake += 1;
+                    clock.scripted((0..32).map(|_| script::Sample::Exact(stamp)));
+                });
+            }
+            queue_body(&owner.io, 4, endpoint(2), &fixture::one_reply());
+            let before = owner.io.writes().len();
+            let (hints, cause) = owner.page_kinds(
+                &[check.binding_root],
+                &check.tickets,
+                check.deadline,
+                &check.cancel,
+            );
+            assert!(owner.io.writes().len() > before);
+            assert_eq!(cause, None);
+            assert_eq!(hints[0].is_some(), !crossed);
+        });
+    }
+}
+
+#[test]
+fn user_cancel_precedes_expired_route() {
+    service(|owner, time, frames, _, _| {
+        borrowed_call(owner, time, frames);
+        let cancel = Arc::new(Flag::default());
+        owner.active.as_mut().unwrap().cancel = cancel.clone();
+        owner.turn();
+        time.advance(Duration::from_secs(3));
+        cancel.fire();
+        owner.cancel_route(time.sample().unwrap());
+        assert!(!owner.route_vetoed(owner.active.as_ref().unwrap().id));
+        owner.turn();
+        assert_eq!(
+            owner.take().unwrap().unwrap_err(),
+            crate::CallError::Rpc(ironafs_rx::RpcError::NoReply(
+                ironafs_rx::NoReplyCause::Cancelled
+            ))
+        );
+    });
+}
+
+#[test]
+fn uncertain_entry_uses_the_first_possible_hand_off() {
+    service(|owner, time, frames, account, _| {
+        let base = account.reserved();
+        for _ in 0..2 {
+            owner
+                .io
+                .send_result(crate::Io::Error(std::io::ErrorKind::Interrupted));
+        }
+        let clock = time.clone();
+        let first = time.sample().unwrap();
+        owner
+            .io
+            .after_next_send(move || clock.advance(Duration::from_millis(100)));
+        let (check, answer) = status(owner, time, frames, 3, false);
+        assert_eq!(
+            check.tickets[0].location_call(17).unwrap().first_sent,
+            Some(first)
+        );
+        assert_eq!(
+            claim_status(owner, check, volume_root(VolumeId(VOLUME)), STATUS, answer),
+            Ok(())
+        );
+        owner.finish_routes();
+        assert_eq!(account.reserved(), base + 240);
+    });
+}
+
+#[test]
+fn replay_needs_the_pending_refusal_or_original_borrow() {
+    for hit in [false, true] {
+        service(|owner, time, frames, _, _| {
+            if hit {
+                drop(status(owner, time, frames, 3, false));
+                owner.finish_routes();
+            }
+            owner.io.would_block();
+            if !hit {
+                queue_body(&owner.io, 5, endpoint(0), &crossing_entries(frames)[0]);
+            }
+            let outcome = prepare_status(owner, time, frames, VOLUME + 1);
+            assert_eq!(outcome.answer, Err(ListingError::VolumeMismatch));
+            let check = outcome.check.unwrap();
+            assert_eq!(check.tickets.len(), usize::from(!hit));
+            assert_eq!(
+                owner.recheck_routes(&check.ledger, time.sample().unwrap()),
+                Ok(())
+            );
+            if hit {
+                time.advance(Duration::from_secs(30));
+            } else {
+                owner.trial.as_mut().unwrap().cancel_candidate();
+            }
+            assert_eq!(
+                owner.recheck_routes(&check.ledger, time.sample().unwrap()),
+                Err(PublishError::Stale),
+                "hit {hit}"
+            );
+        });
+    }
+}
+
+#[test]
+fn installation_requires_the_startup_file_link() {
+    service(|owner, _, _, account, _| {
+        let base = account.reserved();
+        owner.trial.as_mut().unwrap().store = None;
+        owner.close(Close::Connection(owner.file_connection.unwrap().0));
+        assert_eq!(owner.install_routes(), Err(VfsError::Stale));
+        assert!(owner.trial.as_ref().unwrap().store.is_none());
+        assert_eq!(account.reserved(), base);
+    });
+}
+
+#[test]
+fn closed_store_refuses_another_request() {
+    service(|owner, time, frames, account, _| {
+        let base = account.reserved();
+        owner.close_routes();
+        owner.io.would_block();
+        queue_location(&owner.io, frames, &crossing_entries(frames)[0], 5);
+        queue_body(&owner.io, 3, endpoint(2), &frames.replies[2]);
+        let outcome = prepare_status(owner, time, frames, VOLUME);
+        assert_eq!(
+            outcome.answer,
+            Err(ListingError::Publish(PublishError::Refused(
+                NotSentCause::Cancelled
+            )))
+        );
+        assert!(outcome.check.is_none());
+        owner.finish_routes();
+        assert_eq!(account.reserved(), base);
+    });
 }

@@ -1048,9 +1048,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
             }),
             fence,
         )?;
-        if let Some(ticket) = &result.ticket {
-            self.fresh_before_decode(ticket)?;
-        }
         let addresses = self.checked_reply(
             connection,
             addresses
@@ -1062,6 +1059,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     ListingFence::Legacy(_) => ListingError::Address(error),
                 }),
         )?;
+        if let Some(ticket) = &result.ticket {
+            self.fresh_after_decode(ticket)?;
+        }
         Ok((
             addresses.usable(request.location_loopback_only && request.location.is_loopback()),
             result.ticket,

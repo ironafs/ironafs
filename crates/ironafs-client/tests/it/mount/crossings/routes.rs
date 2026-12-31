@@ -690,3 +690,20 @@ fn aborted_entry_releases_candidate_before_error_write() {
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
     assert_eq!(account.reserved(), base);
 }
+
+#[test]
+fn failed_write_after_a_successful_claim_discards_the_request() {
+    let rig = Rig::new();
+    let account = Account::new(ROOM);
+    let mut owner = owner(&rig, &account);
+    let base = account.reserved();
+    let mut mount = trial(&rig, &mut owner);
+    rig.queue(&[&rig.frames.replies[2]]);
+    attributes(&rig, &mut mount).outcome.unwrap();
+    assert_eq!(mount.check(HeldReply::Answer), Ok(()));
+    mount.settle(SettledReply::NotAccepted);
+    assert_eq!(account.reserved(), base + 240);
+    assert!(mount.end());
+    drop(mount);
+    assert_eq!(account.reserved(), base);
+}

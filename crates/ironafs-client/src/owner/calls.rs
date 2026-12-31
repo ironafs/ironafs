@@ -725,7 +725,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         })
     }
 
-    pub(super) fn fresh_before_decode(&mut self, ticket: &Ticket) -> Result<(), PublishError> {
+    pub(super) fn fresh_after_decode(&mut self, ticket: &Ticket) -> Result<(), PublishError> {
         if self.has_trial() {
             let now = self.sample().map_err(PublishError::Refused)?;
             check_time(ticket.deadline, now, Duration::ZERO).map_err(PublishError::Refused)?;

@@ -142,6 +142,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             .map_err(|_| VfsError::Stale)?;
         let scope = self
             .route_facts(|_| None)
+            .inspect_err(|_| self.route_identity = None)
             .map_err(|_| VfsError::Stale)?
             .scope;
         self.trial = Some(Trial {
@@ -403,6 +404,7 @@ impl<D: Datagram> Owner<'_, D> {
         if self.trial.is_none() {
             return Ok(None);
         }
+        ledger.checked = false;
         let live = self.snapshot()?;
         let source = self.selected(context, &live)?;
         let trial = self.trial.as_mut().ok_or(ListingError::VolumeMismatch)?;
