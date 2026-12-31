@@ -634,7 +634,8 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
      For the [evidence program](callbacks.md#511-framing-and-registration)
      and the [first read-only mount](first-read-only-mount.md#56-where-the-volume-is),
      ask for the explicit read/write root `(volume id, 1, 1)`, using the
-     volume id from this request's own checked location entry `[OWN]`.
+     volume id from this request's own checked location entry or, in the
+     route trial, from a pair borrowed under first mount §5.6 point 9 `[OWN]`.
    - Mints: the grants of 5.7 for that file, in the caller's context and
      generation, subject to 5.7, point 9.
    - Errors: 5.9, rows FS.
@@ -1219,22 +1220,28 @@ rules below state when an unresolved value stops an operation.
    configuration generation, actual protection profile and lookup
    identity, including volume type where applicable. Null replies stay
    in the requesting operation (C20, ADR 0016), including in-flight
-   lookups. Share work only on the full key. Each waiter keeps its own
+   lookups, subject to the [lab route trial](../adr/0021-kept-volume-routes-lab-trial.md).
+   Share work only on the full key. Each waiter keeps its own
    deadline and cancellation.
    Replace evidence only with a qualified positive result under 5.4,
    points 11 to 13. An earlier-sent result cannot displace a later-sent
    accepted result for the same volume, also across name and id queries.
-   A refresh prompted by an abort starts a new query and evicts nothing
-   by itself (ADR 0006 D1.5).
+   An abort evicts nothing by itself (ADR 0006 D1.5). Outside the route
+   trial a refresh it prompts starts a new query. The trial makes no refresh.
 
-   Bind each use to the entry's selected site, partition, release
-   state, actual peer and provenance. Compare the route under
-   [volume-incarnation.md](volume-incarnation.md), 5.4, point 3.
+   Bind each use to the entry's selected site, release state, actual peer
+   and provenance, and to the partition outside the route trial. Compare
+   the route under [volume-incarnation.md](volume-incarnation.md), 5.4, point 3.
    The first-read mount keeps its own run-wide ticket and location
    values (first-read-only-mount.md, 5.2 and 5.6). Bound entries, bytes
    and lookups per context and in all before enabling reuse. Use the
    bounded fresh path at capacity if no expired or unpinned entry can
    be reclaimed. A hit does not extend expiry or permission.
+
+   The route trial keeps a qualified pair under
+   [first mount §5.6](first-read-only-mount.md#56-where-the-volume-is).
+   The 533 reply must still name the requested UUID and supply the
+   configured peer. Q10 still governs abort meanings.
 
 ### 5.7 Operation grants
 

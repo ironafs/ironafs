@@ -708,7 +708,8 @@ procedure in a jumbo body or later sequence prove none of that.
 
 An idle-service owner keeps no server answer, grant or callback trust between
 requests, subject to the [lab trial of ADR 0019](../adr/0019-kept-listings-lab-trial.md)
-for images and grants. The lab mount uses this path only as ADR 0015,
+for images and grants and the separate [route trial](../adr/0021-kept-volume-routes-lab-trial.md).
+The lab mount uses this path only as ADR 0015,
 "Prerequisites", allows.
 Use the [direct owner's turn](seams-and-scheduling.md#54-the-rpc-interface)
 and one local endpoint per run. Rebind requires first mount 5.10,
@@ -756,8 +757,9 @@ Keep the handed ticket through post-send and retransmission.
 A planned send checks every earlier request ticket.
 Check tickets again on return before use and at claim, including
 for object-dependent errors. Plain location tickets use first mount
-5.6, point 7. That point also defines the trial's retained location
-proof. For a local kept page use
+5.6, point 7. That point also defines the listing trial's retained location
+proof. For the separate route trial, first mount 5.6, point 9 governs
+kept pairs and their dependent file tickets. For a local kept page use
 [first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
 Before claiming a fileserver result, drain to `WouldBlock`
 without sending, within first mount 5.10, point 5's budget. Apply the count

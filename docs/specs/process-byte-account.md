@@ -21,6 +21,7 @@ Kind: behaviour. Class: S.
 | ADR 0015 point 6 | Firm | “Before all that a break or a reset covers is suspect, it is neither answered as done nor dropped for a limit of ours, whatever address it comes from.” | 4.2–4.3 | A3 |
 | ADR 0004 C16.6 | Firm | “An epoch advance is never dropped: space for it is kept free.” | 4.2–4.3 | A3 |
 | ADR 0004 O10.1 | Working | “Audit has reserved queue capacity apart from diagnostics. When that is exhausted, the daemon emits a gap event with the count lost.” | 4.2–4.3 | A3 |
+| [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), point 4 | Working | “Charge exactly 240 bytes per kept pair, at most two, to the process byte account.” “Reserve fresh work first.” | 5 | VR9 |
 
 Coding standards rules 2, 3 and 5 govern arithmetic, byte caps and safe Rust.
 
@@ -189,6 +190,11 @@ with retained tables, Rx and one crossing lookup.
 | 128 MiB | 55,487,273 B | Full modeled lab table caps and one maximal request | Ordinary growth past a local cap or the remaining bytes |
 | 1 GiB | 55,487,273 B | The same lab work | The same local caps |
 
+The [lab route trial](cache.md#55a-kept-volume-routes) adds 480 B for two
+slots and 240 B for one candidate (first mount §6, A10a), up to 720 B more
+for a sized peak of 55,487,993 B. Measure decoder, transport and reply
+storage too.
+
 [OWN] 128 MiB is the smallest evaluated ceiling that fits the sized full
 lab workload. Open safety layouts in 4.2, allocator excess, simultaneous
 requests, startup and reload, long-lived queues, first kept answers and
@@ -201,6 +207,7 @@ allocations fitting together.
 | A2 | Seeded buffer and map run with overlapping reservations, both copies, allocation failure, injected capacity excess and refusal, leaked and repeated return cases, and zero after normal teardown. Observe allocations independently: requested bytes ≤ charge ≤ ceiling at every allocation, and usable capacity ≤ charge everywhere but in the one step of 3.4, where the injected excess is recorded and undone. Read the fault count. Verify rejected growth leaves the old buffer and charge. |
 | A3 | With ordinary room exhausted, exercise each operation in 4.3, startup refusal, no eviction of pins, and audit and epoch control. Plant a fault for each. Check suspicion precedes acknowledgement. Ordinary tests check replies, receipts and fixed storage. Checking that cleanup takes no allocation requires a separate measurement. |
 | A4 | Encode, refuse, cancel and close an in-process completion. Check disposal before settlement or core end, with the workspace charged until settlement or teardown. Exercise settlement before disposal only for a transfer whose receipt stays with the buffer. Measure anonymous memory on a named Linux system at rest and peak. |
+| [VR9](first-read-only-mount.md#kept-volume-routes) | Route staging, slot pressure and return of charges. |
 
 ## 6. Sources and revisiting
 
@@ -208,6 +215,7 @@ allocations fitting together.
 |---|---|---|
 | [ADR 0004](../adr/0004-architecture.md), points in section 1 | Working or Firm as marked | Dependencies, scope, quota and safety invariants |
 | [ADR 0015](../adr/0015-callback-admission.md), point 6 | Firm | Break and reset ordering |
+| [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md#decision), point 4 | DECISION | Route slots, fresh priority and pressure fallback, 1, 5, 6 |
 | [E2](README.md), Rust 1.100.0 library documentation for `Vec` | DOCUMENTATION | Fallible exact reservation and the reported usable capacity, 3.4 |
 | [Coding standards](../coding-standards.md), rules 2, 3 and 5 | DECISION | Checked arithmetic, byte limits and safe Rust |
 | Code and specifications in 4.2, plus the [charge inventory](../memory-charge-inventory.md) | SOURCE / OWN | Existing caps and proposed workspaces and charge ownership |
@@ -220,3 +228,6 @@ require it. Revisit C27 if filesystem measurements miss their goals or
 quotas, pooling or another resource becomes necessary. Revisit C39 on
 starvation or an unavoidable lock/RPC wait and O10 on measured checkpoint
 cost or a better acknowledgement. Resolve the open layouts before use.
+
+Revisit ADR 0021 point 4 if the charged layout or measured peak fails
+the account's limits.

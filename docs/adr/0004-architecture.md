@@ -30,6 +30,9 @@ Partly superseded by [ADR 0019](0019-kept-listings-lab-trial.md),
 2026-12-29 (#41), for the lab trial alone, as its "What it supersedes" states.
 Amended and partly superseded 2026-12-29 (#634),
 by [ADR 0020](0020-personal-read-only-mount.md), for the personal Linux mount only.
+Partly superseded by [ADR 0021](0021-kept-volume-routes-lab-trial.md),
+2026-12-30 (#41), for the kept-route trial alone, as its "What it supersedes"
+states.
 
 ## Context
 
@@ -632,6 +635,9 @@ invariant.
 
 The lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) records its
 exceptions to this architecture in its supersession sweep.
+
+The route trial of [ADR 0021](0021-kept-volume-routes-lab-trial.md#supersession-sweep)
+records its exceptions to C20, C33, O23, O27 and O50 in its supersession sweep.
 
 - **Amended 2026-12-29 (#498): C4.3, C4.7 and C37.** A safe
   driver reuses the lab adapter without giving the OS bindings a dependency
