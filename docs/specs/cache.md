@@ -109,9 +109,10 @@ fit, position and cookie encoding, including EOF.
 
 ### 5.5a Kept volume routes
 
-Under ADR 0004 C1 the pair's record, age, admission order, expiry and
-comparison are pure state in `ironafs-cache`. `ironafs-client` asks,
-installs and uses it. The one or two names, anonymous reader and one peer
+Under ADR 0004 C3 point 2 and C4 points 1, 2 and 4, the pair's record,
+age, admission order, expiry and comparison are pure state in
+`ironafs-cache`. `ironafs-client` asks, installs and uses it.
+The one or two names, anonymous reader and one peer
 are mount settings. No layer crate depends on either crate. Use the trial
 location comparison in first mount §5.6 point 5. Its 197 words live in
 the pair's record in this trial.
@@ -129,9 +130,9 @@ the pair's record in this trial.
    | Two first-send stamps, 56 bytes each, including both doubt counts | 112 |
    | 527 and 533 call ids, location and file link connection ids, location and file link permit ids, endpoint generation, network generation, route serial and boot end, eight bytes each | 80 |
    | Selected server UUID | 16 |
-   | IPv4 peer and port | 6 |
+   | Peer address of either family (16 bytes), family tag (1 byte) and port (2 bytes) | 19 |
    | Read/write volume id and selected site row index | 5 |
-   | Padding and spare bytes | 17 |
+   | Padding and spare bytes | 4 |
    | Total | 1,024 |
 
    The site row and raw words give the remaining checked entry values.
@@ -154,12 +155,12 @@ the pair's record in this trial.
    compare 527 boot stamps, using the serial to order equal stamps. Only
    a later send can replace the same route, and only when it is unborrowed.
    A differing fresh entry retires under first mount §5.6 point 5 and is
-   never installed. Only a later request's own entry can fill the slot.
+   never installed. Only a later request's fresh entry can fill the slot.
 4. `[OWN]` Request proof borrows a named slot by its unique route serial,
    with no copy of the saved pair. A fresh candidate lives in the charged
    request workspace. Keep at most one qualification in flight. Never
-   hold two allocated slots for the same name. After a route ends a
-   borrowed slot supplies only comparison evidence; free it at settlement.
+   hold two allocated slots for the same name. Keep an ended borrowed slot
+   only until the request settles, then free it without allocating.
    Include the earliest live end in the idle owner’s next wait bound. Free
    unborrowed ended slots on waking and before new route selection.
    Do not reuse a serial after invalidation or allocate on cleanup. Stop

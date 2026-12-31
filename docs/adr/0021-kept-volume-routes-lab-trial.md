@@ -7,8 +7,8 @@ Status: proposed. Class S.
 
 ## Context
 
-A server-backed request asks for the volume entry (527) and the site's
-address (533). These are 4,642 of 10,080 calls in a [long listing of 768 files](../specs/first-read-only-mount.md#kept-volume-routes).
+With fresh routes, a server-backed request asks for the volume entry (527)
+and the site's address (533). These are 4,642 of 10,080 calls in a [long listing of 768 files](../specs/first-read-only-mount.md#kept-volume-routes).
 Routing needs no file server promise. File replies still need their checks.
 
 ## Decision
@@ -33,9 +33,9 @@ Routing needs no file server promise. File replies still need their checks.
    prompts no location call. A link that ends also ends its route.
 4. **Working.** Charge exactly 1,024 bytes per kept pair, at most two, to
    the process byte account. Reserve fresh work first. Serve fresh and
-   keep nothing from an admission that lacks room. Under ADR 0004 C1 the
-   pair's record, age, admission order, expiry and comparison are pure
-   state in [`ironafs-cache`](../specs/cache.md#55a-kept-volume-routes).
+   keep nothing from an admission that lacks room. Under ADR 0004 C3 point 2
+   and C4 points 1, 2 and 4, the pair's record, age, admission order, expiry
+   and comparison are pure state in [`ironafs-cache`](../specs/cache.md#55a-kept-volume-routes).
    `ironafs-client` asks, installs and uses it. The one or two names,
    anonymous reader and one peer are mount settings. No layer crate
    depends on either. Revisit if: the charged layout or measured peak fails
@@ -59,9 +59,9 @@ These exceptions take effect on approval, for this trial alone.
 | [ADR 0015](0015-callback-admission.md#prerequisites), Prerequisites (Working) | Except the route pair from the retention and crossing-freshness lines. Apply the gate to it and add the residual below to the fresh-answer condition. |
 | [ADR 0016](0016-uncached-mount-listings-and-times.md#decision) point 3 (Working), closed state and “Kept location evidence chooses no server” | Add the route pair that can choose a server. A handle’s open evidence still only compares. |
 | [First mount](../specs/first-read-only-mount.md#56-where-the-volume-is) §§2–3, 5.2 point 5, 5.6 points 2–3 and 5.11 point 6 (Working and local rules as marked) | Allow retained route selection. |
-| First mount §5.6 point 4 (Firm, C13.1 and ADR 0016 point 1), and point 7 (OWN, local) | An open may take its values from a borrowed pair. The address from that pair satisfies the last check. |
+| First mount §5.6 point 4 (Firm, C13.1 and ADR 0016 point 1), point 5 (“with its own entry”, Firm, ADR 0016 point 1) and point 7 (OWN, local) | An open may take its values from a borrowed pair and a later handle operation may compare against it. The address from that pair satisfies the last check. |
 | First mount §5.6 point 5, “Other handles and the node are not touched” (Firm as marked there) | Apply the existing trial retirement in this trial too. C24.3 still protects other readers and the pool. |
-| [VL/FS](../specs/vl-fs-read.md#56-states-and-ordering) §5.6 point 3, null replies stay in the requesting operation (Working, C20.1) | Allow the resolved route pair under first mount §5.6. |
+| [VL/FS](../specs/vl-fs-read.md#56-states-and-ordering) §5.1.4 point 4 (OWN, local) and §5.6 point 3, null replies stay in the requesting operation (Working, C20.1) | Allow the resolved route pair under first mount §5.6, including for the root's volume id. |
 
 ### Gates
 
@@ -73,17 +73,24 @@ These exceptions take effect on approval, for this trial alone.
    the revision's loss source and network observer. Use the direct-owner
    evidence for the fixed lab network under Rx Q28. Obtain the owner's
    approval of each run.
-3. Show live byte bounds, pressure fallback and teardown. For each command
-   in first mount §10.5, measure cold and repeat calls by procedure,
-   elapsed time, peak and settled charge and anonymous memory with and
-   without kept routes.
-   Compare calls and time with the usual client on the same machine on
-   Debian 13, Ubuntu 24.04 and Ubuntu 26.04. Record the utility versions,
-   including the different `ls` on Ubuntu 26.04. Account for differences
-   from the call model and report what still costs extra calls or time.
-   The goal is to stay near or below the usual client's calls and time.
-   The trial leaves fresh directory and status work and repeated file
-   reads. The usual client's figures and the gap come from later runs.
+3. Before any lab run, show live byte bounds, pressure fallback and
+   teardown under [byte account §5](../specs/process-byte-account.md#5-sizing-and-proof)
+   and VR9.
+
+### Trial measurement
+
+After Gates 1–3 pass and each run is approved, measure cold and repeat
+calls by procedure, elapsed time, peak and settled charge and anonymous
+memory with and without kept routes for each command in first mount §10.5.
+On the same isolated lab machine and synthetic volume on Debian 13,
+Ubuntu 24.04 and Ubuntu 26.04, compare cold and repeat calls and time with
+the stock OpenAFS client in anonymous mode. Record its version, cache state
+and the utility versions, including the different `ls` on Ubuntu 26.04.
+Account for differences from the call model and for extra calls or time,
+including fresh directory, status and repeated file reads. Apply point 1
+if the paired run saves too few calls. This trial reports the remaining
+gap, and after the later steps the project judges whether its client runs
+without much extra time or many extra calls.
 
 ## Consequences
 

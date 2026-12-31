@@ -634,7 +634,8 @@ procedure number (5.1.1, point 1), or of the reply. Caps are in 5.2.
      For the [evidence program](callbacks.md#511-framing-and-registration)
      and the [first read-only mount](first-read-only-mount.md#56-where-the-volume-is),
      ask for the explicit read/write root `(volume id, 1, 1)`, using the
-     volume id from this request's own checked location entry `[OWN]`.
+     volume id from this request's own checked location entry or, in the
+     route trial, from a pair borrowed under first mount §5.6 point 9 `[OWN]`.
    - Mints: the grants of 5.7 for that file, in the caller's context and
      generation, subject to 5.7, point 9.
    - Errors: 5.9, rows FS.
