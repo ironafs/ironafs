@@ -627,8 +627,21 @@ fn second_hit_preserves_the_earliest_guard() {
         drop(status(owner, time, frames, 3, false));
         owner.finish_routes();
         time.advance(Duration::from_secs(5));
-        for call in [4, 5] {
+        for (call, binding_end, earliest_end) in [(4, 30, 30), (5, 30, 30), (7, 58, 35)] {
+            if call == 7 {
+                // Renew only the binding route before borrowing both again.
+                time.advance(Duration::from_secs(23));
+                owner.io.would_block();
+                queue_location(&owner.io, frames, &crossing_entries(frames)[0], 9);
+                queue_body(&owner.io, 6, endpoint(2), &frames.replies[2]);
+                prepare_status(owner, time, frames, VOLUME).answer.unwrap();
+                owner.finish_routes();
+            }
             let (mut check, _) = status(owner, time, frames, call, false);
+            assert_eq!(
+                owner.route_end().unwrap().instant(),
+                BootInstant::from_nanos(binding_end * 1_000_000_000)
+            );
             if call == 4 {
                 queue_location(&owner.io, frames, &crossing_entries(frames)[1], 7);
             }
@@ -646,7 +659,7 @@ fn second_hit_preserves_the_earliest_guard() {
                 .unwrap();
             assert_eq!(
                 owner.route_end().unwrap().instant(),
-                BootInstant::from_nanos(30_000_000_000)
+                BootInstant::from_nanos(earliest_end * 1_000_000_000)
             );
             check.ledger.routes.swap(0, 1);
             assert_eq!(

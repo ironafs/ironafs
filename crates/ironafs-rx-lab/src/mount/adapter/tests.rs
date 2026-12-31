@@ -993,14 +993,23 @@ fn f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported() {
     }
 }
 
+#[track_caller]
+fn assert_warmup_replies(writes: &[Vec<u8>], warmup: &[Vec<u8>]) {
+    for request in warmup {
+        let id = word64(request, 8);
+        let reply = writes.iter().find(|bytes| word64(bytes, 8) == id).unwrap();
+        assert_eq!(&reply[4..8], &0_i32.to_le_bytes(), "warmup request {id}");
+    }
+}
+
 fn check_idle_binding(trial: trial::Trial) {
     for supported in [false, true] {
         let clock = Arc::new(SeededClock::from_seed(4));
         let closed = AtomicUsize::new(0);
+        let warmup = trial::warm_requests(trial);
         let mut waits = VecDeque::new();
         if supported {
-            waits.push_back((Duration::ZERO, device_hint(DEVICE_HINT)));
-            waits.push_back((Duration::ZERO, device_hint(DEVICE_HINT)));
+            waits.extend((0..=warmup.len()).map(|_| (Duration::ZERO, device_hint(DEVICE_HINT))));
             waits.push_back((
                 Duration::ZERO,
                 WaitMount::Ready {
@@ -1033,7 +1042,7 @@ fn check_idle_binding(trial: trial::Trial) {
             waits,
             ..IdleLink::new(&clock, &closed)
         };
-        let mut device = Script::new([frame(3, 3, 1, &[0; 16]), frame(3, 2, 1, &[0; 16])]);
+        let mut device = Script::new(warmup.iter().cloned().chain([frame(3, 2, 1, &[0; 16])]));
         let clock = clock.clone();
         let start_boot = clock.sample().unwrap().boot;
         device.on_receive = Some((
@@ -1062,12 +1071,13 @@ fn check_idle_binding(trial: trial::Trial) {
                     assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
                     assert!(end.stopped.closing_clean);
                     assert!(end.writes_accepted);
-                    assert_eq!(writes.len(), 3);
-                    assert_eq!(i32::from_le_bytes(writes[1][4..8].try_into().unwrap()), 0);
+                    assert_eq!(writes.len(), warmup.len() + 2);
+                    assert_warmup_replies(&writes, &warmup);
+                    assert_attrs(&writes, 2, false, 1, 2048, 0o040_755);
                 } else {
                     assert_eq!(end.stopped.cause, StopCause::WaitFailure);
                     assert!(writes.is_empty());
-                    assert_eq!(lock(&device.frames).len(), 3);
+                    assert_eq!(lock(&device.frames).len(), warmup.len() + 2);
                 }
             },
         );
@@ -1103,8 +1113,9 @@ fn check_wait_failure(trial: trial::Trial) {
             let clock = SeededClock::from_seed(4);
             let closed = AtomicUsize::new(0);
             let stop = Arc::new(Flag::default());
+            let warmup = trial::warm_requests(trial);
             let wake = || {
-                if stopped {
+                if stopped && result.is_err() {
                     stop.fire();
                 }
                 result.map(|(device, udp)| WaitMount::Ready {
@@ -1114,11 +1125,13 @@ fn check_wait_failure(trial: trial::Trial) {
                 })
             };
             let link = IdleLink {
-                waits: VecDeque::from([(Duration::ZERO, device_hint(DEVICE_HINT)); 2]),
+                waits: (0..=warmup.len())
+                    .map(|_| (Duration::ZERO, device_hint(DEVICE_HINT)))
+                    .collect(),
                 final_wait: Some(&wake),
                 ..IdleLink::new(&clock, &closed)
             };
-            let device = Script::new([frame(3, 2, 1, &[0; 16]), frame(3, 3, 1, &[0; 16])]);
+            let device = Script::new(warmup.iter().cloned().chain([frame(3, 3, 1, &[0; 16])]));
             with_trial_model(trial, link, stop.clone(), None, |runner, storage| {
                 let ended = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
                 assert_eq!(
@@ -1129,7 +1142,9 @@ fn check_wait_failure(trial: trial::Trial) {
                         StopCause::WaitFailure
                     }
                 );
-                assert_eq!(lock(&device.writes).len(), 2);
+                let writes = lock(&device.writes);
+                assert_eq!(writes.len(), warmup.len() + 1);
+                assert_warmup_replies(&writes, &warmup);
                 assert_eq!(lock(&device.frames).len(), 1);
                 assert!(crate::mount::idle_exit(ended).is_err());
             });
@@ -2324,12 +2339,14 @@ fn network_exhaustion_maps_to_the_same_terminal_cause_in_both_directions() {
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub(in crate::mount) fn serve_kernel_trial(
     device: &dyn Device,
+    route_calls: &Mutex<Vec<u32>>,
     poll: &mut dyn FnMut(i64) -> io::Result<WaitMount>,
 ) -> DirectEnded {
     let clock = SeededClock::from_seed(4);
     let closed = AtomicUsize::new(0);
     let link = IdleLink {
         poll: Some(poll),
+        route_calls: Some(route_calls),
         ..IdleLink::new(&clock, &closed)
     };
     let ended = with_trial_model(

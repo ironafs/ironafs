@@ -127,7 +127,21 @@ impl ProcessLimit {
 /// # Errors
 ///
 /// Returns a bind or owner construction error before serving.
-pub fn serve_lab<const KEEP_ROUTES: bool>(
+///
+/// ```compile_fail,E0107
+/// use ironafs_rx_lab::mount::linux::serve_lab;
+/// let _ = serve_lab::<true>;
+/// ```
+pub fn serve_lab(
+    device: File,
+    ids: ChildIds,
+    lab: &LabMount<'_>,
+    limit: &ProcessLimit,
+) -> io::Result<Infallible> {
+    serve_lab_mode::<false>(device, ids, lab, limit)
+}
+
+pub(super) fn serve_lab_mode<const KEEP_ROUTES: bool>(
     device: File,
     ids: ChildIds,
     lab: &LabMount<'_>,
@@ -260,7 +274,24 @@ pub fn serve_timed_models(
 /// # Errors
 ///
 /// Returns a failed clock sample, isolation, mount or child launch error.
-pub fn run_timed_parent<const KEEP_ROUTES: bool>(
+///
+/// ```compile_fail,E0107
+/// use ironafs_rx_lab::mount::linux::run_timed_parent;
+/// let _ = run_timed_parent::<true>;
+/// ```
+pub fn run_timed_parent(
+    target: &Path,
+    outside: &OsStr,
+    ids: ChildIds,
+    executable: &Path,
+    arguments: &[&OsStr],
+    mode: RunMode,
+    lab: Option<&LabMount<'_>>,
+) -> io::Result<RunVerdict> {
+    run_timed_parent_mode::<false>(target, outside, ids, executable, arguments, mode, lab)
+}
+
+pub(super) fn run_timed_parent_mode<const KEEP_ROUTES: bool>(
     target: &Path,
     outside: &OsStr,
     ids: ChildIds,

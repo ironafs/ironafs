@@ -143,6 +143,15 @@ struct Packet {
 }
 
 impl Packet {
+    fn call_key(&self) -> (u16, u32, u32, u32) {
+        (
+            self.port,
+            self.header.epoch,
+            self.header.connection,
+            self.header.call,
+        )
+    }
+
     fn idle_reset(&self) -> bool {
         same_call(self.header, IDLE_RESET)
     }
@@ -239,15 +248,24 @@ impl Peers {
         let mut end = None;
         assert!(
             poll_awake(WITNESS_WAIT, || {
-                end = lock(&self.trace)
+                let trace = lock(&self.trace);
+                let mut roots = trace
                     .packets
                     .iter()
-                    .position(|packet| packet.procedure == Some(132));
+                    .enumerate()
+                    .filter(|(_, packet)| packet.procedure == Some(132));
+                if let Some((_, first)) = roots.next() {
+                    end = roots
+                        .find(|(_, packet)| packet.call_key() != first.call_key())
+                        .map(|(index, _)| index + 1);
+                }
                 end.is_some()
             }),
-            "the child did not request the startup root"
+            "the child did not retry the startup root after the callback reset"
         );
-        end.unwrap() + 1
+        // The file worker consumes the fence only after sending the root reply.
+        self.fence();
+        end.unwrap()
     }
 
     pub(super) fn calls_since(
@@ -262,12 +280,7 @@ impl Peers {
         let mut calls = std::collections::BTreeMap::new();
         for (index, packet) in trace.packets.iter().enumerate() {
             if let Some(procedure) = packet.procedure
-                && seen.insert((
-                    packet.port,
-                    packet.header.epoch,
-                    packet.header.connection,
-                    packet.header.call,
-                ))
+                && seen.insert(packet.call_key())
                 && index >= start
             {
                 *calls.entry(procedure).or_default() += 1;

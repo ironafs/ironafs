@@ -16,12 +16,14 @@ use crate::{
     mount::{
         LabMount, RunMode, RunTimes, RunVerdict, finish_mount_result,
         linux::{
-            ChildIds, run_parent, run_timed_parent, serve_lab, serve_models, serve_timed_models,
-            serving_device, start_timed_child,
+            ChildIds, run_parent, serve_models, serve_timed_models, serving_device,
+            start_timed_child,
         },
         report_timed_verdict,
     },
 };
+
+use super::timed::{run_timed_parent_mode, serve_lab_mode};
 
 mod fixture;
 
@@ -48,7 +50,7 @@ fn dispatch<const KEEP_ROUTES: bool>() -> io::Result<RunVerdict> {
             if KEEP_ROUTES {
                 eprintln!("mount mode: kept volume routes (serving child)");
             }
-            serve_lab::<KEEP_ROUTES>(device, ids, &lab, &limit).map(|never| match never {})
+            serve_lab_mode::<KEEP_ROUTES>(device, ids, &lab, &limit).map(|never| match never {})
         }
         [mode, uid, gid] if !KEEP_ROUTES && mode == "serve" => {
             let ids = ChildIds::parse(uid, gid)?;
@@ -128,7 +130,7 @@ fn timed_parent<const KEEP_ROUTES: bool>(
     mode: RunMode,
     lab: Option<&LabMount<'_>>,
 ) -> io::Result<RunVerdict> {
-    let verdict = run_timed_parent::<KEEP_ROUTES>(
+    let verdict = run_timed_parent_mode::<KEEP_ROUTES>(
         Path::new(target),
         outside,
         ids,

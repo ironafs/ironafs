@@ -222,7 +222,7 @@ fn short_parent() {
         "lab-missing-target" | "lab-file-target" | "lab-missing-child" | "lab-spawn-error"
     )
     .then(|| LabMount::parse(&words).unwrap());
-    let result = run_timed_parent::<false>(
+    let result = run_timed_parent(
         &target,
         &fixture.outside,
         IDS,
@@ -511,22 +511,33 @@ fn cold_and_repeat_listing_count_calls_through_both_programs() {
             assert_eq!(cold_names, repeat_names);
             assert_eq!(cold_names.len(), 10);
             eprintln!("{program} cold {cold:?}, repeat {repeat:?}");
-            for calls in [&cold, &repeat] {
-                assert!(calls.get(&132).copied().unwrap_or_default() > 0);
-                assert!(calls.get(&65_537).copied().unwrap_or_default() > 0);
-            }
-            if program == PROGRAM {
-                for calls in [&cold, &repeat] {
-                    assert!(calls[&527] > 1);
-                    assert_eq!(calls[&527], calls[&533]);
+            // Three status-only requests and two READDIRs (page and EOF)
+            // use five status calls, two fetches and one fitted kind batch.
+            let expected = |pairs| {
+                let mut calls =
+                    std::collections::BTreeMap::from([(132, 5), (65_536, 1), (65_537, 2)]);
+                if pairs != 0 {
+                    calls.extend([(527, pairs), (533, pairs)]);
                 }
+                calls
+            };
+            let (cold_pairs, repeat_pairs) = if program == PROGRAM {
                 ordinary = Some(cold_names);
+                (5, 5)
             } else {
                 assert_eq!(ordinary.as_ref(), Some(&cold_names));
-                assert_eq!(cold.get(&527), Some(&1));
-                assert_eq!(cold.get(&533), Some(&1));
-                assert!(!repeat.contains_key(&527) && !repeat.contains_key(&533));
-            }
+                (1, 0)
+            };
+            assert_eq!(
+                cold,
+                expected(cold_pairs),
+                "{program} cold listing procedure counts"
+            );
+            assert_eq!(
+                repeat,
+                expected(repeat_pairs),
+                "{program} repeat listing procedure counts"
+            );
             fixture.unmount(&[]);
             let output = retained_output(&mut parent, WITNESS_WAIT);
             assert!(output.status.success(), "{output:?}");

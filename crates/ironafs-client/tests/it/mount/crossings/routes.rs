@@ -796,7 +796,8 @@ fn every_later_chunk_and_target_location_call_observes_the_end() {
 fn earliest_of_two_borrows_wins_in_both_orders() {
     for (renew, offset) in [false, true]
         .into_iter()
-        .flat_map(|renew| [-1_i64, 0, 1].map(|offset| (renew, offset)))
+        .flat_map(|renew| [-1_i64, 0, 1].map(|offset| (renew, Some(offset))))
+        .chain([(true, None)])
     {
         let rig = Rig::new();
         let account = Account::new(ROOM);
@@ -810,28 +811,87 @@ fn earliest_of_two_borrows_wins_in_both_orders() {
         rig.time
             .advance(Duration::from_secs(if renew { 23 } else { 22 }));
         if renew {
-            rig.location(&rig.frames.replies[0], Some(&rig.frames.replies[1]));
+            fill(&rig, &mut mount);
         }
         let end = if renew {
             35_000_000_000
         } else {
             30_000_000_000
         };
+        if offset.is_none() {
+            // Align the blocked attempts so one reaches 34.5 s.
+            rig.time.advance(Duration::from_millis(2_500));
+        }
+        let before = rig.calls().len();
         rig.script.would_block();
         replay::queue_holder(&rig, TARGET);
-        receive_before_end(&rig, end);
-        rig.fs(&rig.directory(31).0);
-        entry(lookup(&rig, &mut mount, ROOT));
-        claim_at(
-            &rig,
-            &mut mount,
-            end.checked_add_signed(offset).unwrap(),
-            if offset < 0 {
-                Ok(())
-            } else {
-                Err(VfsError::Stale)
-            },
-        );
+        if let Some(offset) = offset {
+            receive_before_end(&rig, end);
+            rig.fs(&rig.directory(31).0);
+            entry(lookup(&rig, &mut mount, ROOT));
+            claim_at(
+                &rig,
+                &mut mount,
+                end.checked_add_signed(offset).unwrap(),
+                if offset < 0 {
+                    Ok(())
+                } else {
+                    Err(VfsError::Stale)
+                },
+            );
+        } else {
+            // Keep refreshing receive evidence while FetchStatus is blocked.
+            // Then interrupt an attempt and leave 49 ms on the earlier pair.
+            fn interrupt_at_margin(
+                io: &Script,
+                time: Arc<Time>,
+                end: u64,
+                interrupted: std::rc::Rc<Cell<Option<usize>>>,
+            ) {
+                let trace = io.clone();
+                io.during_next_send(move || {
+                    let now = time.sample().unwrap().boot.as_nanos();
+                    if now < end - 500_000_000 {
+                        trace.send_result(ironafs_client::Io::WouldBlock);
+                        interrupt_at_margin(&trace, time, end, interrupted);
+                    } else {
+                        trace.send_result(ironafs_client::Io::Error(
+                            std::io::ErrorKind::Interrupted,
+                        ));
+                        let next = trace.clone();
+                        trace.after_next_send(move || {
+                            interrupted.set(Some(requests_on_wire(&next).len()));
+                            time.advance(Duration::from_nanos(end - 49_000_000 - now));
+                        });
+                    }
+                });
+            }
+            let io = rig.script.clone();
+            let time = rig.time.clone();
+            let interrupted = std::rc::Rc::new(Cell::new(None));
+            let witness = interrupted.clone();
+            rig.script
+                .before_read(rig.script.reads() + rig.script.unread(), move || {
+                    let next = io.clone();
+                    // Start blocking only after the mount-text ACK.
+                    io.after_next_send(move || interrupt_at_margin(&next, time, end, witness));
+                });
+            receive_before_end(&rig, end);
+            rig.fs(&rig.directory(31).0);
+            refused(lookup(&rig, &mut mount, ROOT), VfsError::Stale);
+            let calls = rig.calls();
+            assert_eq!(
+                calls.len(),
+                interrupted
+                    .get()
+                    .expect("interrupted target-root FetchStatus"),
+                "retried inside the earlier route's send margin"
+            );
+            assert_eq!(&calls[before..before + 4], [132, 65537, 132, 65537]);
+            assert!(calls[before + 4..].iter().all(|&call| call == 132));
+            continue;
+        }
+        assert_eq!(&rig.calls()[before..], [132, 65537, 132, 65537, 132]);
     }
 }
 

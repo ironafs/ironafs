@@ -7,20 +7,23 @@ use std::{
     net::UdpSocket,
     os::fd::AsFd as _,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
 
 use ironafs_client::{MountEvents, WaitMount};
-use ironafs_fuse::driver::{IdleProbe, LoopStep, StopCause, serve_direct};
+use ironafs_fuse::driver::{DirectEnded, IdleProbe, LoopStep, StopCause, serve_direct};
 use ironafs_fuse::init::Negotiated;
 use ironafs_os::{PollMount, poll_mount};
+use ironafs_test_support::lock;
 
 use crate::mount::linux::{open_fuse_nonblocking, with_mount};
 use crate::mount::stop;
 
 use super::*;
+
+const START_AND_WARMUP_ROUTES: [u32; 4] = [527, 533, 527, 533];
 
 struct ReceiveGate {
     file: File,
@@ -29,7 +32,7 @@ struct ReceiveGate {
     withdrawn: AtomicBool,
     readable: AtomicBool,
     kept: bool,
-    warmed: AtomicBool,
+    route_calls: Mutex<Vec<u32>>,
 }
 
 impl Device for ReceiveGate {
@@ -37,12 +40,9 @@ impl Device for ReceiveGate {
         if !self.init_accepted.load(Ordering::Relaxed) {
             return self.file.receive(out);
         }
-        if self.kept && !self.warmed.load(Ordering::Relaxed) {
-            let result = self.file.receive(out);
-            if matches!(result, Ok(1..)) {
-                self.warmed.store(true, Ordering::Relaxed);
-            }
-            return result;
+        if self.kept && !self.fixture.signals.join("warmed").exists() {
+            self.readable.store(false, Ordering::Relaxed);
+            return self.file.receive(out);
         }
         if self.withdrawn.swap(true, Ordering::Relaxed) {
             return self.file.receive(out);
@@ -51,6 +51,13 @@ impl Device for ReceiveGate {
             self.readable.swap(false, Ordering::Relaxed),
             "post-INIT receive without device readability from poll"
         );
+        if self.kept {
+            assert_eq!(
+                *lock(&self.route_calls),
+                START_AND_WARMUP_ROUTES,
+                "route calls before withdrawal"
+            );
+        }
         self.fixture.mark("ready-before-read");
         self.fixture.wait_for("request-reaped");
         let result = self.file.receive(out);
@@ -103,50 +110,58 @@ fn withdrawal_server() {
                 withdrawn: AtomicBool::new(false),
                 readable: AtomicBool::new(false),
                 kept,
-                warmed: AtomicBool::new(false),
+                route_calls: Mutex::default(),
             });
             let poll_gate = gate.clone();
             let mut poll = move |timeout_ms: i64| -> io::Result<WaitMount> {
-                if poll_gate.fixture.signals.join("would-block").exists() {
+                if kept && poll_gate.fixture.signals.join("would-block").exists() {
                     poll_gate.fixture.mark("returned-to-idle");
                 }
-                Ok(match poll_mount(poll_device.as_fd(), udp.as_fd(), stop.as_fd(), None, timeout_ms)
+                Ok(
+                    match poll_mount(
+                        poll_device.as_fd(),
+                        udp.as_fd(),
+                        stop.as_fd(),
+                        None,
+                        timeout_ms,
+                    )
                     .map_err(io::Error::other)?
-                {
-                    PollMount::Ready(roles) => {
-                        let device = MountEvents {
-                            readable: roles.device.readable,
-                            error: roles.device.errors.err,
-                            hangup: roles.device.errors.hup,
-                            invalid: roles.device.errors.nval,
-                        };
-                        if poll_gate.init_accepted.load(Ordering::Relaxed) && device.readable {
-                            poll_gate.readable.store(true, Ordering::Relaxed);
+                    {
+                        PollMount::Ready(roles) => {
+                            let device = MountEvents {
+                                readable: roles.device.readable,
+                                error: roles.device.errors.err,
+                                hangup: roles.device.errors.hup,
+                                invalid: roles.device.errors.nval,
+                            };
+                            if poll_gate.init_accepted.load(Ordering::Relaxed) && device.readable {
+                                poll_gate.readable.store(true, Ordering::Relaxed);
+                            }
+                            WaitMount::Ready {
+                                device,
+                                udp: MountEvents::default(),
+                                stop_byte: false,
+                            }
                         }
-                        WaitMount::Ready {
-                            device,
-                            udp: MountEvents::default(),
-                            stop_byte: false,
-                        }
-                    }
-                    PollMount::TimedOut { .. } => WaitMount::TimedOut,
-                    PollMount::Interrupted => WaitMount::Interrupted,
-                })
+                        PollMount::TimedOut { .. } => WaitMount::TimedOut,
+                        PollMount::Interrupted => WaitMount::Interrupted,
+                    },
+                )
             };
             let ended = if kept {
-                crate::mount::adapter::serve_kernel_trial(gate.as_ref(), &mut poll)
+                let ended = crate::mount::adapter::serve_kernel_trial(
+                    gate.as_ref(),
+                    &gate.route_calls,
+                    &mut poll,
+                );
+                assert_eq!(
+                    *lock(&gate.route_calls),
+                    START_AND_WARMUP_ROUTES,
+                    "the request after withdrawal made fresh route calls"
+                );
+                ended
             } else {
-                let mut core = Core::new();
-                core.idle_wait = Some(Box::new(move |_: IdleProbe| {
-                    assert!(poll_awake(INIT_WAIT, || matches!(
-                        poll(250).unwrap(),
-                        WaitMount::Ready { device, .. } if device.readable || device.hangup || device.error
-                    )));
-                    LoopStep::Continue
-                }));
-                let signals = Fixture::paths();
-                core.before_answer = Box::new(move || signals.mark("answered-next"));
-                serve_direct(gate.as_ref(), &mut core, BINDING).unwrap()
+                serve_withdrawal_model(gate.as_ref(), poll)
             };
             assert!(
                 matches!(
@@ -160,6 +175,34 @@ fn withdrawal_server() {
         },
     )
     .unwrap();
+}
+
+fn serve_withdrawal_model(
+    gate: &ReceiveGate,
+    mut poll: impl FnMut(i64) -> io::Result<WaitMount> + 'static,
+) -> DirectEnded {
+    let mut core = Core::new();
+    let signals = Fixture::paths();
+    core.idle_wait = Some(Box::new(move |probe| {
+        if probe == IdleProbe::Empty && signals.signals.join("would-block").exists() {
+            signals.mark("returned-to-idle");
+        }
+        assert!(
+            poll_awake(INIT_WAIT, || match poll(250).unwrap() {
+                WaitMount::Ready { device, .. } => {
+                    device.readable
+                        || signals.signals.join("would-block").exists()
+                            && (device.hangup || device.error)
+                }
+                _ => false,
+            }),
+            "device never became ready after {probe:?}"
+        );
+        LoopStep::Continue
+    }));
+    let signals = Fixture::paths();
+    core.before_answer = Box::new(move || signals.mark("answered-next"));
+    serve_direct(gate, &mut core, BINDING).unwrap()
 }
 
 #[test]
@@ -186,6 +229,7 @@ fn check_withdrawal(action: &str, kept: bool) {
         if kept {
             let output = request_output(fixture.stat());
             assert!(output.status.success(), "{output:?}");
+            fixture.mark("warmed");
         }
         first = Some(fixture.stat());
         fixture.wait_for_server(&mut server, "ready-before-read", WITNESS_WAIT);
