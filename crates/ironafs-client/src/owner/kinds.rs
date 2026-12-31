@@ -36,12 +36,18 @@ struct KindWindow {
     half: Duration,
 }
 
-fn kind_interval(request: Deadline, now: Stamp, margin: Duration) -> Option<Duration> {
+fn kind_interval(
+    request: Deadline,
+    now: Stamp,
+    margin: Duration,
+    route: Option<ironafs_time::BootDeadline>,
+) -> Option<Duration> {
     let own_end = now.boot.checked_add(SECOND)?;
     let reserve = u64::try_from(SECOND.as_nanos()).ok()?;
+    let end = request.boot_at()?;
     let request_end = BootInstant::from_nanos(
-        request
-            .boot_at()?
+        route
+            .map_or(end, |r| r.min(end))
             .instant()
             .as_nanos()
             .checked_sub(reserve)?,
@@ -166,6 +172,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         else {
             return (hints, None);
         };
+        if self.has_trial() && ids.iter().any(|id| Some(id.volume) != ticket.volume) {
+            return (hints, None);
+        }
         let link = match self.check_ticket_link(ticket, true) {
             Ok(Some(link)) => link,
             Ok(None) => return (hints, None),
@@ -232,7 +241,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         request: Deadline,
         now: Stamp,
     ) -> Result<Option<KindWindow>, NotSentCause> {
-        let Some(interval) = kind_interval(request, now, self.margin) else {
+        let Some(interval) = kind_interval(request, now, self.margin, self.route_end()) else {
             return Ok(None);
         };
         let Ok(ticks) = u64::try_from(interval.as_nanos()) else {
@@ -292,10 +301,14 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 _ => Batch::Stop,
             };
         }
-        self.drive_call(tickets, |owner| owner.take_kind_batch(&request))
+        self.drive_call(tickets, |owner| owner.take_kind_batch(&request, tickets))
     }
 
-    fn take_kind_batch(&mut self, request: &InlineBulkStatus<'_>) -> Option<Batch> {
+    fn take_kind_batch(
+        &mut self,
+        request: &InlineBulkStatus<'_>,
+        tickets: &[Ticket],
+    ) -> Option<Batch> {
         self.finish_close();
         self.active.as_ref()?.outcome.as_ref()?;
         self.drain_sends(&[]);
@@ -329,6 +342,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     .as_ref()
                     .is_none_or(|ticket| self.fence_ticket(ticket).is_err()) =>
             {
+                Batch::Stop
+            }
+            Some(Ok(_)) if self.has_trial() && self.check_earlier(tickets, now, true).is_err() => {
                 Batch::Stop
             }
             Some(Ok(_)) if late => Batch::Late,

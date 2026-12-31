@@ -178,6 +178,8 @@ struct EdgeProof {
 }
 
 pub(crate) struct Ledger {
+    pub(super) routes: Vec<super::routes::Choice>,
+    pub(super) trial: bool,
     observations: Vec<Observation>,
     edges: Vec<EdgeProof>,
     pub(super) names: Names,
@@ -190,19 +192,20 @@ pub(crate) struct Ledger {
 }
 
 // Include the replay record and edge proof in the request's byte allowance.
-const _: () = assert!(
-    MAX_TICKETS * (size_of::<Observation>() + size_of::<Ticket>())
-        + (MAX_DEPTH + 1) * size_of::<EdgeProof>()
-        + MAX_DEPTH * size_of::<Edge>()
-        + size_of::<CrossingCheck>()
-        + size_of::<CrossingClaim>()
-        + ironafs_vfs::MAX_NAME_BYTES
-        <= PROOF_BYTES
-);
+const PROOF_SIZE: usize = 2 * size_of::<super::routes::Choice>()
+    + MAX_TICKETS * (size_of::<Observation>() + size_of::<Ticket>())
+    + (MAX_DEPTH + 1) * size_of::<EdgeProof>()
+    + MAX_DEPTH * size_of::<Edge>()
+    + size_of::<CrossingCheck>()
+    + size_of::<CrossingClaim>()
+    + ironafs_vfs::MAX_NAME_BYTES;
+const _: () = assert!(PROOF_SIZE <= PROOF_BYTES);
 
 impl Ledger {
     pub(super) fn new(binding: &[u8], second: &[u8]) -> Self {
         Self {
+            routes: Vec::new(),
+            trial: false,
             observations: Vec::new(),
             edges: Vec::new(),
             names: Names::new(binding, second),
@@ -257,7 +260,39 @@ impl Ledger {
         agreement.unwrap_or(Ok(()))
     }
 
+    pub(in crate::owner::listing) fn destination(
+        &self,
+        location: Location,
+        volume: ironafs_proto::VolumeId,
+    ) -> Result<(), ListingError> {
+        if location.root.volume != volume || self.qualified(self.current_slot) != Some(location) {
+            return Err(ListingError::VolumeMismatch);
+        }
+        Ok(())
+    }
+
+    pub(in crate::owner::listing) fn fetch_target(
+        &self,
+        location: Location,
+        planning: &Ticket,
+        plan: FetchPlan,
+    ) -> Result<(), ListingError> {
+        let file = self.planning(planning)?;
+        self.destination(location, file.fid.volume)?;
+        if file.slot != self.current_slot
+            || file.location != location
+            || !matches!(file.record,StatusRecord::Known(status) if plan.matches_status(status))
+        {
+            return Err(ListingError::VolumeMismatch);
+        }
+        Ok(())
+    }
+
     pub(crate) fn planned_file(&self, ticket: &Ticket) -> Result<FileId, ListingError> {
+        self.planning(ticket).map(|file| file.fid)
+    }
+
+    fn planning(&self, ticket: &Ticket) -> Result<&FileObservation, ListingError> {
         self.observations
             .iter()
             .rev()
@@ -265,8 +300,9 @@ impl Ledger {
                 if let Evidence::File(file) = &observation.evidence
                     && file.data.is_none()
                     && observation.ticket.binds(ticket)
+                    && (!self.trial || observation.ticket.same_send(ticket))
                 {
-                    return Some(file.fid);
+                    return Some(file);
                 }
                 None
             })
@@ -312,7 +348,8 @@ impl Ledger {
     }
 
     pub(super) fn locations(&self) -> [Option<LocationEvidence>; 2] {
-        let mut values = [None; 2];
+        let mut values = [VolumeSlot::Binding, VolumeSlot::Second]
+            .map(|slot| self.hit(slot).map(|p| p.evidence));
         for observation in &self.observations {
             if let Evidence::Entry(entry) = observation.evidence {
                 *entry.context.slot.get_mut(&mut values) = Some(entry.entry.evidence);
@@ -327,11 +364,16 @@ impl Ledger {
         expected: Option<FileId>,
     ) -> EntryContext {
         let context = self
-            .observations
+            .routes
             .first()
-            .and_then(|observed| match observed.evidence {
-                Evidence::Entry(entry) => Some(entry.context),
-                _ => None,
+            .map(|choice| choice.context)
+            .or_else(|| {
+                self.observations
+                    .first()
+                    .and_then(|observed| match observed.evidence {
+                        Evidence::Entry(entry) => Some(entry.context),
+                        _ => None,
+                    })
             })
             .unwrap_or_else(|| EntryContext::startup(None));
         EntryContext {
@@ -346,7 +388,30 @@ impl Ledger {
         self.qualified(VolumeSlot::Binding)
     }
 
+    pub(super) fn fresh(&self, cursor: usize) -> Option<(EntryProof, &Ticket)> {
+        let item = self.observations.get(cursor)?;
+        let Evidence::Entry(entry) = item.evidence else {
+            return None;
+        };
+        Some((entry, &item.ticket))
+    }
+
+    fn hit(&self, slot: VolumeSlot) -> Option<super::routes::Pick> {
+        let super::routes::Source::Borrowed(Ok(pick)) = self
+            .routes
+            .iter()
+            .find(|choice| choice.context.slot == slot)?
+            .source
+        else {
+            return None;
+        };
+        Some(pick)
+    }
+
     pub(super) fn qualified(&self, wanted: VolumeSlot) -> Option<Location> {
+        if let Some(pick) = self.hit(wanted) {
+            return Some(pick.location);
+        }
         self.observations.iter().find_map(|observation| {
             let Evidence::Address {
                 slot,

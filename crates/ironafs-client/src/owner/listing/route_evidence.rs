@@ -17,7 +17,7 @@ use crate::owner::{Admission, OwnerStop, ipv4_peer, peer_identity};
 
 /// Why the direct owner could not supply a route snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RouteSnapshotError {
+pub(super) enum RouteSnapshotError {
     /// A stop takes precedence over route evidence.
     Stopped(OwnerStop),
     /// The active call must be settled before checking the links.
@@ -28,7 +28,7 @@ pub enum RouteSnapshotError {
 
 #[derive(Clone, Copy)]
 pub(in crate::owner) struct RouteIdentity<'a> {
-    owner: u64,
+    pub(in crate::owner) owner: u64,
     cell: u64,
     name: &'a CellName,
     binding: BindingId,
@@ -45,7 +45,7 @@ impl<D: Datagram> Owner<'_, D> {
     /// # Errors
     ///
     /// Refuses another setup or a missing permit.
-    pub fn set_route_identity(
+    pub(super) fn set_route_identity(
         &mut self,
         owner: u64,
         cell: u64,
@@ -75,7 +75,7 @@ impl<D: Datagram> Owner<'_, D> {
     /// # Errors
     ///
     /// Reports a stop, an unsettled call, or missing settings or permission.
-    pub fn live_route(&mut self) -> Result<LiveRoute, RouteSnapshotError> {
+    pub(super) fn live_route(&mut self) -> Result<LiveRoute, RouteSnapshotError> {
         self.check_route_stop()?; // A stop takes precedence over admission refusals.
         if self.active.is_some() {
             return Err(RouteSnapshotError::Unsettled);
@@ -145,7 +145,7 @@ impl<D: Datagram> Owner<'_, D> {
         })
     }
 
-    fn check_route_stop(&mut self) -> Result<(), RouteSnapshotError> {
+    pub(super) fn check_route_stop(&mut self) -> Result<(), RouteSnapshotError> {
         if let Some(cause) = self.stopped() {
             self.latch(cause);
             return Err(RouteSnapshotError::Stopped(self.stopped().unwrap_or(cause)));

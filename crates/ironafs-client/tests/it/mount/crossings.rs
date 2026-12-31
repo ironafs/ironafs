@@ -10,6 +10,7 @@ use ironafs_client::SendCutoff;
 
 mod depth;
 mod matrix;
+mod routes;
 
 use crate::{
     script::{PanicCutoff, UnexpectedCutoff, answer, callback},

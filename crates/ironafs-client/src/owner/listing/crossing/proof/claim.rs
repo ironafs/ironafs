@@ -51,7 +51,10 @@ impl Ledger {
                 .observations
                 .iter()
                 .zip(tickets)
-                .all(|(observation, ticket)| observation.ticket.binds(ticket))
+                .all(|(observation, ticket)| {
+                    observation.ticket.binds(ticket)
+                        && (!self.trial || observation.ticket.same_send(ticket))
+                })
         {
             return Err(PublishError::Stale);
         }
@@ -65,13 +68,15 @@ impl Ledger {
             locations: [None; 2],
             slot: VolumeSlot::Binding,
             finished: false,
+            choices: 0,
         };
         let outcome = match proof.replay(binding_root, replay) {
             Ok(()) => Ok(()),
             Err(Failure::Refusal(error)) => Err(error),
             Err(Failure::Stale) => return Err(PublishError::Stale),
         };
-        if proof.next != tickets.len()
+        if proof.choices != self.routes.len()
+            || proof.next != tickets.len()
             || proof.edges != self.edges.len()
             || proof.started_operation != self.operation.is_some()
             || proof.finished != self.finished
@@ -93,6 +98,7 @@ struct Claim<'a> {
     locations: [Option<Location>; 2],
     slot: VolumeSlot,
     finished: bool,
+    choices: usize,
 }
 
 impl<'a> Claim<'a> {
@@ -123,13 +129,33 @@ impl<'a> Claim<'a> {
     }
 
     fn qualify(&mut self, slot: VolumeSlot, expected: Option<FileId>) -> Checked<Location> {
+        if let Some(choice) = self.ledger.routes.get(self.choices) {
+            let ctx = choice.context;
+            if choice.cursor != self.next
+                || ctx.slot != slot
+                || ctx.expected != expected
+                || ctx.binding != *VolumeSlot::Binding.get(&self.locations)
+                || ctx.opening != self.expected.opening
+                || ctx.handle != self.expected.handle
+                || slot.get(&self.locations).is_some()
+            {
+                return Err(Failure::Stale);
+            }
+            self.choices += 1;
+            if let super::super::routes::Source::Borrowed(result) = choice.source {
+                self.finished = matches!(result, Err(ironafs_cache::routes::IdentityRefusal::Open));
+                let pick = result.map_err(|_| ListingError::VolumeMismatch)?;
+                *slot.get_mut(&mut self.locations) = Some(pick.location);
+                return Ok(pick.location);
+            }
+        }
         let entry_index = self.next;
         let entry = self.take()?;
         let Evidence::Entry(proof) = entry.evidence else {
             return Err(Failure::Stale);
         };
         let context = proof.context;
-        let (route, finished) = context.route(proof.entry);
+        let (route, finished) = context.route(proof.entry, self.ledger.trial);
         if context.slot != slot
             || context.expected != expected
             || context.binding != *VolumeSlot::Binding.get(&self.locations)

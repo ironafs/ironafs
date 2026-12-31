@@ -162,7 +162,50 @@ impl<D: Datagram> Owner<'_, D> {
     fn apply_cancel(&mut self, now: Stamp) {
         if let Some(id) = self.cancelled() {
             self.step_machine(Input::Cancel(id), Some(now));
+        } else {
+            self.cancel_route(now);
         }
+    }
+
+    pub(super) fn route_vetoed(&self, id: CallId) -> bool {
+        self.trial
+            .as_ref()
+            .is_some_and(|trial| trial.veto == Some(id))
+    }
+
+    // Only an outstanding request can be cancelled. A staged outcome is
+    // judged at take, after any completion ACK has been resolved.
+    pub(super) fn cancel_route(&mut self, now: Stamp) {
+        if !self.has_trial() {
+            return;
+        }
+        let Some(call) = self.active.as_ref().filter(|c| c.outcome.is_none()) else {
+            return;
+        };
+        if call.cancel.is_set()
+            || self.stopped().is_some()
+            || check_time(call.deadline, now, Duration::ZERO).is_err()
+        {
+            return;
+        }
+        let id = call.id;
+        if self.route_guard(id, now, Duration::ZERO).is_err() {
+            self.step_machine(Input::Cancel(id), Some(now));
+        }
+    }
+
+    fn route_guard(&mut self, id: CallId, now: Stamp, margin: Duration) -> Result<(), CallError> {
+        if self.guard_routes(now).is_err()
+            || self
+                .route_end()
+                .is_some_and(|end| end.remaining(now.boot) < margin)
+        {
+            if let Some(trial) = &mut self.trial {
+                trial.veto = Some(id);
+            }
+            return Err(CallError::Stale);
+        }
+        Ok(())
     }
 
     fn cancelled(&self) -> Option<CallId> {
@@ -176,6 +219,11 @@ impl<D: Datagram> Owner<'_, D> {
         (
             boot.into_iter()
                 .chain(incoming_boot)
+                .chain(
+                    self.route_end()
+                        .filter(|_| self.active.as_ref().is_some_and(|c| c.outcome.is_none()))
+                        .map(ironafs_time::BootDeadline::instant),
+                )
                 .chain(self.send_limit.as_ref().map(|limit| limit.mark))
                 .min(),
             awake.into_iter().chain(incoming_awake).min(),
@@ -217,7 +265,7 @@ impl<D: Datagram> Owner<'_, D> {
                         return Err((Some(self.send_refusal(NotSentCause::Admission)), false));
                     }
                 }
-                self.attempt(action, bytes)
+                self.attempt(action, bytes, earlier)
                     .map_err(|()| (Some(self.send_refusal(NotSentCause::Admission)), false))
             });
         let result = match attempted {
@@ -296,6 +344,7 @@ impl<D: Datagram> Owner<'_, D> {
                 .or_else(|| (fault && clock_ends_live_call).then(|| self.send_clock_refusal()));
             let refused = refusal.is_some();
             if let Some(error) = refusal
+                && !self.route_vetoed(action.call)
                 && let Some(call) = &mut self.active
                 && call.id == action.call
             {
@@ -353,11 +402,18 @@ impl<D: Datagram> Owner<'_, D> {
     ) -> Option<CallError> {
         let call = self.active.as_mut()?;
         let failure = bracket.failure(call.deadline);
+        let mut veto = None;
         if let Some(mut ticket) = ticket {
             if failure.is_none()
                 && let Some(stamp) = bracket.pre
             {
                 ticket.record_first_send(stamp, self.network);
+                if let Some(trial) = &mut self.trial
+                    && trial.sent(&ticket).is_err()
+                {
+                    trial.veto = Some(call.id);
+                    veto = Some(CallError::Stale);
+                }
             }
             call.ticket = Some(ticket);
         }
@@ -380,7 +436,15 @@ impl<D: Datagram> Owner<'_, D> {
                 });
             }
         }
-        None
+        veto
+    }
+
+    fn data_margin(&self) -> Duration {
+        if self.has_trial() {
+            self.margin.max(Duration::from_millis(50))
+        } else {
+            self.margin
+        }
     }
 
     fn pre_send(
@@ -441,19 +505,32 @@ impl<D: Datagram> Owner<'_, D> {
             .as_ref()
             .filter(|_| action.kind == SendKind::Request);
         let margin = if action.kind == SendKind::Request {
-            self.margin
+            self.data_margin()
         } else {
             Duration::ZERO
         };
         let own = (call.deadline, margin);
         check_times(plan.map(Ticket::time).into_iter().chain([own]), now).map_err(error)?;
-        if self.idle.is_some() && action.kind == SendKind::Request && !call.handed {
+        let check_prefix = self.idle.is_some() && !call.handed;
+        if action.kind == SendKind::Request && self.has_trial() {
+            self.route_guard(action.call, now, margin)
+                .map_err(|e| (e, false))?;
+        }
+        if check_prefix && action.kind == SendKind::Request {
             if !self.ready_at(now) {
                 return Err(error(NotSentCause::SocketGap));
             }
             self.check_earlier(earlier, now, handed)
                 .map_err(|error| (error, false))?;
         }
+        let call = self
+            .active
+            .as_ref()
+            .ok_or_else(|| error(NotSentCause::Closed))?;
+        let plan = call
+            .planning
+            .as_ref()
+            .filter(|_| action.kind == SendKind::Request);
         if action.kind == SendKind::Request
             && !call.handed
             && let Some(kind) = call.kind_hand_off
@@ -469,19 +546,42 @@ impl<D: Datagram> Owner<'_, D> {
             if plan.connection() != wire.handle {
                 return Err((CallError::Stale, false));
             }
-            self.fence_ticket(plan)
+            self.check_fresh(plan, Some(now))
                 .map_err(|_| (CallError::Stale, false))?;
         }
         Ok(())
     }
 
     /// Keeps the first possible hand-off if a repeat is refused.
-    fn attempt(&mut self, action: Send, bytes: &[u8]) -> Result<(Io<()>, Option<CallError>), ()> {
+    fn attempt(
+        &mut self,
+        action: Send,
+        bytes: &[u8],
+        earlier: &[Ticket],
+    ) -> Result<(Io<()>, Option<CallError>), ()> {
         let mut result = self.outgoing_attempt(action, bytes)?;
         if let Io::Error(kind) = result {
             self.hint(kind);
             if self.stopped().is_some() {
                 return Ok((result, None));
+            }
+            if self.has_trial() && action.kind == SendKind::Request {
+                let Ok(now) = self.sample_clock_for_bracket() else {
+                    return Ok((result, Some(self.send_clock_refusal())));
+                };
+                let call = self.active.as_ref().ok_or(())?;
+                if let Err(cause) = check_time(call.deadline, now, self.data_margin()) {
+                    return Ok((result, Some(rpc(cause, true))));
+                }
+                if call.cancel.is_set() {
+                    return Ok((result, Some(rpc(NotSentCause::Cancelled, true))));
+                }
+                if let Err(e) = self
+                    .route_guard(action.call, now, self.data_margin())
+                    .and_then(|()| self.check_earlier(earlier, now, true))
+                {
+                    return Ok((result, Some(e)));
+                }
             }
             match self.outgoing_attempt(action, bytes) {
                 Ok(Io::Accepted(())) => result = Io::Accepted(()),

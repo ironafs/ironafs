@@ -60,7 +60,7 @@ const ROOT: FileId = FileId {
     uniquifier: Uniquifier(1),
 };
 
-fn runner<'a, 'owner, D>(
+fn runner<'a, 'owner, D: Datagram>(
     owner: &'a mut Owner<'owner, D>,
     random: &'a SeededRng,
 ) -> MountRunner<'a, 'owner, D> {
@@ -129,7 +129,7 @@ fn policy_or_veto_ends_mount() {
     }
 }
 
-impl<'owner, D> MountRunner<'_, 'owner, D> {
+impl<'owner, D: Datagram> MountRunner<'_, 'owner, D> {
     pub(crate) fn test_owner(&mut self) -> &mut Owner<'owner, D> {
         self.owner
     }

@@ -120,7 +120,7 @@ pub struct MountStopped {
 }
 
 /// Drives one read-only request through prepare, check and settlement.
-pub struct MountRunner<'a, 'owner, D> {
+pub struct MountRunner<'a, 'owner, D: Datagram> {
     owner: &'a mut Owner<'owner, D>,
     config: MountConfig<'a>,
     second_volume: Option<&'a [u8]>,
@@ -213,6 +213,35 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         Self::start_mount(owner, config, Some(second), mint, random, cancel)
     }
 
+    /// Starts the fixed-name route trial. Supply the configured names in
+    /// binding order, a process-unique owner number and a canonical cell ID.
+    ///
+    /// # Errors
+    ///
+    /// Refuses unsupported geometry or missing idle, budget, policy or
+    /// transport prerequisites, and propagates startup failures.
+    pub fn start_routes(
+        owner: &'a mut Owner<'owner, D>,
+        config: MountConfig<'a>,
+        names: &'owner [&'owner str],
+        identity: (u64, u64),
+        mint: Mint,
+        random: &'a dyn Rng,
+        cancel: WatchRef,
+    ) -> Result<Self, VfsError> {
+        let [first, second] = names else {
+            return Err(VfsError::OutOfRange);
+        };
+        if first.as_bytes() != config.volume {
+            return Err(VfsError::OutOfRange);
+        }
+        owner.bind_routes(&config, names, identity)?;
+        let runner =
+            Self::start_mount(owner, config, Some(second.as_bytes()), mint, random, cancel)?;
+        runner.owner.install_routes()?;
+        Ok(runner)
+    }
+
     fn start_mount(
         owner: &'a mut Owner<'owner, D>,
         config: MountConfig<'a>,
@@ -221,21 +250,8 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         random: &'a dyn Rng,
         cancel: WatchRef,
     ) -> Result<Self, VfsError> {
-        let (ingress, deadline) = owner
-            .mount_ingress(RequestId(0), cancel.clone(), REQUEST_TIME)
-            .map_err(error::not_sent)?;
-        if owner.stopped().is_some() {
-            return Err(VfsError::Stale);
-        }
-        let deadline = deadline.ok_or(VfsError::TimedOut)?;
-        let request = config.listing_request(deadline, ingress.cancel);
-        let root = if let Some(second) = second_volume {
-            owner
-                .start_crossing(&request, second)
-                .map_err(listing_error)?
-        } else {
-            Self::start_single(owner, &request)?
-        };
+        let root = Self::start_root(owner, &config, second_volume, &cancel)
+            .inspect_err(|_| owner.unbind_routes())?;
         let tables = MountTables::attach(
             config.binding,
             config.context,
@@ -256,6 +272,29 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             settlement_failed: false,
             stopped: None,
         })
+    }
+
+    fn start_root(
+        owner: &mut Owner<'_, D>,
+        config: &MountConfig<'_>,
+        second_volume: Option<&[u8]>,
+        cancel: &WatchRef,
+    ) -> Result<FileId, VfsError> {
+        let (ingress, deadline) = owner
+            .mount_ingress(RequestId(0), cancel.clone(), REQUEST_TIME)
+            .map_err(error::not_sent)?;
+        if owner.stopped().is_some() {
+            return Err(VfsError::Stale);
+        }
+        let deadline = deadline.ok_or(VfsError::TimedOut)?;
+        let request = config.listing_request(deadline, ingress.cancel);
+        if let Some(second) = second_volume {
+            owner
+                .start_crossing(&request, second)
+                .map_err(listing_error)
+        } else {
+            Self::start_single(owner, &request)
+        }
     }
 
     fn start_single(
@@ -697,10 +736,20 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         self.request = None;
         self.tables.end_request();
         self.owner.settle_crossing();
+        self.owner.finish_routes();
     }
 }
 
-impl<D> fmt::Debug for MountRunner<'_, '_, D> {
+impl<D: Datagram> Drop for MountRunner<'_, '_, D> {
+    fn drop(&mut self) {
+        if self.owner.has_trial() {
+            self.discard_request();
+            self.owner.unbind_routes();
+        }
+    }
+}
+
+impl<D: Datagram> fmt::Debug for MountRunner<'_, '_, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MountRunner")
             .field("binding", &self.config.binding)

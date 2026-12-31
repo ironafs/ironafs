@@ -129,12 +129,12 @@ impl IdentityCheck<'_> {
         }
     }
 
-    pub(super) fn qualify(
-        self,
-        values: RouteValues,
-        site: bool,
-        second: bool,
-    ) -> Result<(), RouteError> {
+    /// Checks known differences before completeness and binding-site agreement.
+    ///
+    /// # Errors
+    ///
+    /// Reports the first identity refusal or unavailable location evidence.
+    pub fn qualify(self, values: RouteValues, site: bool, second: bool) -> Result<(), RouteError> {
         self.entry(values).map_err(RouteError::Identity)?;
         if values.read_write.is_none()
             || (self.require_open_values && values.complete().is_none())

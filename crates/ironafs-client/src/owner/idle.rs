@@ -183,6 +183,9 @@ impl<D> Owner<'_, D> {
         ) {
             self.veto = true;
         }
+        if previous.is_none() {
+            self.close_routes();
+        }
         previous.is_none()
     }
 

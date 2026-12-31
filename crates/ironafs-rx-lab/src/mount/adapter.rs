@@ -196,7 +196,7 @@ pub(super) fn run_idle_prepared<D: Datagram>(
 }
 
 /// Exposes a successfully started runner as a direct core.
-pub(super) struct Runner<'a, 'owner, D> {
+pub(super) struct Runner<'a, 'owner, D: Datagram> {
     mount: MountRunner<'a, 'owner, D>,
     close_transport: Option<fn(&mut D)>,
     stopped: Option<Stopped>,

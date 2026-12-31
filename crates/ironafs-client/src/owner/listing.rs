@@ -26,7 +26,7 @@ pub(super) mod crossing;
 mod error;
 mod route_evidence;
 pub(super) use route_evidence::RouteIdentity;
-pub use route_evidence::RouteSnapshotError;
+use route_evidence::RouteSnapshotError;
 #[cfg(test)]
 mod tests;
 
@@ -993,7 +993,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         site: Site,
         entry_ticket: &Ticket,
     ) -> Result<(Ipv4Addr, Ticket), ListingError> {
-        let (address, ticket) = self.site_reply(
+        let (address, ticket, _) = self.site_reply(
             request,
             connection,
             site,
@@ -1036,7 +1036,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         site: Site,
         entry_ticket: &Ticket,
         fence: ListingFence<'_>,
-    ) -> Result<(Option<Ipv4Addr>, Option<Ticket>), ListingError> {
+    ) -> Result<(Option<Ipv4Addr>, Option<Ticket>, ServerUuid), ListingError> {
         let addresses = GetAddrs::new(site.server);
         let (result, _) = self.listing_call(
             request,
@@ -1048,6 +1048,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
             }),
             fence,
         )?;
+        if let Some(ticket) = &result.ticket {
+            self.fresh_before_decode(ticket)?;
+        }
         let addresses = self.checked_reply(
             connection,
             addresses
@@ -1062,6 +1065,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         Ok((
             addresses.usable(request.location_loopback_only && request.location.is_loopback()),
             result.ticket,
+            addresses.server(),
         ))
     }
 
@@ -1469,6 +1473,11 @@ impl VolumeRead<'_> {
         fid: FileId,
         qualify_extent: bool,
     ) -> Result<(StatusRecord, Ticket, Connection<'a>), ListingError> {
+        if let Some(ledger) = &self.crossing
+            && owner.has_trial()
+        {
+            ledger.destination(self.location, fid.volume)?;
+        }
         self.reserve_ticket()?;
         let call = FetchStatus::new(fid)?;
         let mount = self.mode != ReadMode::Standalone;
@@ -1537,6 +1546,11 @@ impl VolumeRead<'_> {
         planning: &Ticket,
         fits: impl Fn(fs::FetchReply<'_>) -> bool,
     ) -> Result<(ResultReply, Connection<'a>), ListingError> {
+        if let Some(ledger) = &self.crossing
+            && owner.has_trial()
+        {
+            ledger.fetch_target(self.location, planning, plan)?;
+        }
         self.reserve_ticket()?;
         let (result, link) = owner.listing_call(
             self.request,

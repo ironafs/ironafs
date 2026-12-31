@@ -44,9 +44,17 @@ fn f86_f89_kind_window_reserves_request_time_and_checks_both_margins() {
         750_000_000
     );
     assert_eq!(window.half, Duration::from_millis(375));
-    assert!(kind_interval(request(1_499_999_999), now, Duration::ZERO).is_none());
-    assert!(kind_interval(request(1_500_000_000), now, Duration::from_millis(501)).is_none());
-    assert!(kind_interval(request(999_999_999), now, Duration::ZERO).is_none());
+    assert!(kind_interval(request(1_499_999_999), now, Duration::ZERO, None).is_none());
+    assert!(
+        kind_interval(
+            request(1_500_000_000),
+            now,
+            Duration::from_millis(501),
+            None
+        )
+        .is_none()
+    );
+    assert!(kind_interval(request(999_999_999), now, Duration::ZERO, None).is_none());
 
     let minimum = owner
         .fit_kind_window(request(1_500_000_000), now)
@@ -81,7 +89,7 @@ fn f89_overflow_building_one_second_from_the_fit_refuses_kinds() {
     let request =
         crate::time::deadline_after(&clock, ClockKind::Boot, &now, Duration::from_nanos(1))
             .unwrap();
-    assert!(kind_interval(request, now, Duration::ZERO).is_none());
+    assert!(kind_interval(request, now, Duration::ZERO, None).is_none());
 }
 
 use std::sync::Arc;
@@ -156,7 +164,7 @@ fn stage_reply(owner: &mut Owner<'_, Socket>, body: &[u8]) {
 #[track_caller]
 fn take(owner: &mut Owner<'_, Socket>) -> Batch {
     owner
-        .take_kind_batch(&InlineBulkStatus::new(&[FID]).unwrap())
+        .take_kind_batch(&InlineBulkStatus::new(&[FID]).unwrap(), &[])
         .unwrap()
 }
 

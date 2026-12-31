@@ -29,8 +29,10 @@ use crate::{
 };
 
 mod proof;
+mod routes;
 pub(super) use proof::{Contents, Evidence, FetchProof, FileObservation, Ledger};
 use proof::{EntryProof, MountText, Names};
+pub(in crate::owner) use routes::Trial;
 
 const STARTUP_TICKETS: usize = 6;
 
@@ -95,42 +97,41 @@ impl<D: Datagram> Owner<'_, D> {
         binding: Option<Location>,
         (tickets, mut live): (&mut Vec<Ticket>, Option<(&mut Ledger, EntryContext)>),
     ) -> Result<Location, ListingError> {
+        let context = live
+            .as_ref()
+            .map_or(EntryContext::startup(binding), |(_, ctx)| *ctx);
+        if let Some((ledger, _)) = &mut live
+            && let Some(hit) = self.select_route(ledger, context, tickets.len(), name)?
+        {
+            return Ok(hit);
+        }
         reserve_crossing_call(tickets, &mut live)?;
         let connection =
             self.listing_connection(Procedure::GetEntryByName, request.location, None)?;
         let lookup = Lookup::new(name, name, vl::Version::ReadWrite)?;
         let reply =
             self.entry_reply(request, connection, lookup, ListingFence::Checked(tickets))?;
+        let mut ticket = reply
+            .ticket
+            .ok_or(ListingError::Stale(Procedure::GetEntryByName))?;
+        self.fresh_before_decode(&ticket)?;
         let decoded = self.checked_reply(
             connection,
             decode_entry(lookup, &reply.reply.bytes).map_err(ListingError::from),
         )?;
         self.crossing_fence(tickets, request.cancel.as_ref())?;
-        let evidence = entry_evidence(&decoded);
-        let mut ticket = reply
-            .ticket
-            .ok_or(ListingError::Stale(Procedure::GetEntryByName))?;
+        let entry = EntryValues::decoded(&decoded);
+        let evidence = entry.evidence;
         ticket.volume = evidence.read_write_id;
-        let entry = EntryValues {
-            evidence,
-            site: decoded.entry.and_then(|entry| {
-                entry
-                    .sites()
-                    .next()
-                    .map(|site| (entry.flags, site))
-                    .ok_or_else(|| offline_error(Procedure::GetEntryByName, "read/write site"))
-            }),
-        };
-        let context = live
-            .as_ref()
-            .map_or(EntryContext::startup(binding), |(_, ctx)| *ctx);
-        let (route, finished) = context.route(entry);
-        if finished
-            || context
-                .expected
-                .zip(evidence.read_write_id)
-                .is_some_and(|(root, id)| root.volume != id)
-        {
+        self.fresh_entry(
+            context,
+            entry,
+            &ticket,
+            live.as_mut()
+                .map(|(ledger, _)| (&mut **ledger, tickets.len())),
+        )?;
+        let (route, finished) = context.route(entry, self.has_trial());
+        if finished || context.changed(evidence) {
             self.idle_change();
         }
         if let Some((ledger, _)) = &mut live {
@@ -148,7 +149,7 @@ impl<D: Datagram> Owner<'_, D> {
         tickets.push(ticket.clone());
         let (flags, site) = route?;
         reserve_crossing_call(tickets, &mut live)?;
-        let (address, address_ticket) = self.site_reply(
+        let (address, address_ticket, returned) = self.site_reply(
             request,
             connection,
             site,
@@ -177,14 +178,22 @@ impl<D: Datagram> Owner<'_, D> {
                 },
             );
         }
-        tickets.push(address_ticket);
-        route?;
-        Ok(Location {
+        let location = Location {
             root: volume_root(evidence.read_write_id.ok_or(ListingError::VolumeMismatch)?),
             flags,
             site,
             address: fixed_address,
-        })
+        };
+        self.admit_route(
+            context,
+            entry,
+            (&ticket, &address_ticket),
+            returned,
+            route.is_ok().then_some(location),
+        )?;
+        tickets.push(address_ticket);
+        route?;
+        Ok(location)
     }
 
     fn claim_crossing(
@@ -198,7 +207,7 @@ impl<D: Datagram> Owner<'_, D> {
             .map_err(ListingError::Publish)?;
         drained.map_err(ListingError::Publish)?;
         self.claim_evidence(tickets, now)?;
-        self.crossing_fence(tickets, request.cancel.as_ref())?;
+        self.crossing_at(tickets, request.cancel.as_ref(), Some(now))?;
         self.check(Server::File, None, false)
             .map_err(|cause| ListingError::Publish(PublishError::Refused(cause)))
     }
@@ -256,6 +265,19 @@ struct EntryValues {
 }
 
 impl EntryValues {
+    fn decoded(decoded: &vl::LookupReply<'_>) -> Self {
+        Self {
+            evidence: entry_evidence(decoded),
+            site: decoded.entry.and_then(|entry| {
+                entry
+                    .sites()
+                    .next()
+                    .map(|site| (entry.flags, site))
+                    .ok_or_else(|| offline_error(Procedure::GetEntryByName, "read/write site"))
+            }),
+        }
+    }
+
     /// Checks the retained shape of an accepted read/write lookup.
     fn matches_decoder(self) -> bool {
         let LocationEvidence {
@@ -294,7 +316,7 @@ impl EntryValues {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct EntryContext {
     slot: VolumeSlot,
     binding: Option<Location>,
@@ -318,7 +340,32 @@ impl EntryContext {
         }
     }
 
-    fn route(self, entry: EntryValues) -> (Result<(u32, vl::Site), ListingError>, bool) {
+    fn changed(self, evidence: LocationEvidence) -> bool {
+        self.expected
+            .zip(evidence.read_write_id)
+            .is_some_and(|(root, id)| root.volume != id)
+    }
+
+    fn route(
+        self,
+        entry: EntryValues,
+        trial: bool,
+    ) -> (Result<(u32, vl::Site), ListingError>, bool) {
+        if trial {
+            use ironafs_cache::routes::{IdentityRefusal, RouteError};
+            return match self.qualify(entry) {
+                Ok(()) => (entry.site.map_err(ListingError::from), false),
+                Err(RouteError::Identity(reason)) => (
+                    Err(ListingError::VolumeMismatch),
+                    reason == IdentityRefusal::Open,
+                ),
+                Err(RouteError::Request(ironafs_vfs::VfsError::Offline)) => (
+                    Err(offline(Procedure::GetEntryByName, "incarnation evidence")),
+                    false,
+                ),
+                Err(_) => (Err(ListingError::VolumeMismatch), false),
+            };
+        }
         let evidence = entry.evidence;
         if let Some(handle) = self.handle
             && handle.compare(self.slot, evidence) == Err(ironafs_vfs::VfsError::Stale)
@@ -558,6 +605,8 @@ impl<D: Datagram> Owner<'_, D> {
         let mut locations = [None; 2];
         let binding = (|| {
             self.begin_listing(request)?;
+            self.begin_routes(request.deadline)?;
+            ledger.trial = self.has_trial();
             let [fixed] = request.file_addresses else {
                 return Err(offline(Procedure::GetAddrs, "fixed fileserver address"));
             };
@@ -630,6 +679,10 @@ impl<D: Datagram> Owner<'_, D> {
                 binding_root: input.binding_root,
             })
         } else {
+            // A generic failure has no deciding prefix left to replay.
+            if let Some(trial) = &mut self.trial {
+                trial.cancel_candidate();
+            }
             None
         };
         CrossingOutcome {
@@ -667,7 +720,8 @@ impl<D: Datagram> Owner<'_, D> {
         {
             return Err(PublishError::Stale);
         }
-        self.crossing_fence(&check.tickets, check.cancel.as_ref())?;
+        self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(now))?;
+        self.recheck_routes(&check.ledger, now)?;
         self.check(Server::File, None, false)
             .map_err(PublishError::Refused)?;
         let fixed = self.server_peer(Server::File, address);

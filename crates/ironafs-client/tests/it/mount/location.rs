@@ -359,6 +359,7 @@ fn change_counts_known_handle_differences_once_before_site_refusal() {
         rig.location(&moved, None);
         refused(rig.page(&mut mount, &dir, ROOT, Cookie::START), error);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        drop(mount);
         assert_eq!(owner.suspect_count(), expected);
     }
 }

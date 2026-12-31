@@ -1833,11 +1833,11 @@ fn blocked_request_latches_first_send_only_on_accepted_retry() {
     read_reply(&mut owner, wire, &request, 1, &[4]);
     let result = owner.take().unwrap().unwrap();
     let ticket = result.ticket.unwrap();
-    let sent = ticket.first_send().unwrap();
+    let sent = ticket.location_call(1).unwrap();
     assert_eq!(result.reply.first_sent, Some(pre));
-    assert_eq!(sent.stamp, pre);
+    assert_eq!(sent.first_sent, Some(pre));
     assert_eq!(sent.network, 1);
-    assert_eq!(sent.peer, 0x7f00_0001_1b63);
+    assert_eq!(sent.ticket.link.peer, 0x7f00_0001_1b63);
 
     site.advance(Duration::from_millis(100));
     let next_pre = site.clock.sample().unwrap();
@@ -1846,10 +1846,13 @@ fn blocked_request_latches_first_send_only_on_accepted_retry() {
         .unwrap();
     owner.turn();
     let next = owner.active.as_ref().unwrap().ticket.as_ref().unwrap();
-    assert_eq!(next.first_send().unwrap().network, 2);
-    assert_eq!(next.first_send().unwrap().stamp, next_pre);
-    assert_eq!(next.first_send().unwrap().peer, sent.peer);
-    assert_eq!(ticket.first_send(), Some(sent));
+    assert_eq!(next.location_call(1).unwrap().network, 2);
+    assert_eq!(next.location_call(1).unwrap().first_sent, Some(next_pre));
+    assert_eq!(
+        next.location_call(1).unwrap().ticket.link.peer,
+        sent.ticket.link.peer
+    );
+    assert_eq!(ticket.location_call(1), Some(sent));
 }
 
 #[test]
@@ -1883,15 +1886,15 @@ fn uncertain_and_accepted_same_hold_repeats_keep_the_original_send_guard() {
         let request = owner.io.attempted[0].clone();
         read_reply(&mut owner, wire, &request, 1, &[4]);
         let result = owner.take().unwrap().unwrap();
-        let sent = result.ticket.unwrap().first_send();
+        let sent = result.ticket.unwrap().location_call(1);
         assert!(
             sent.is_some(),
             "first-send evidence missing after {repeat:?}"
         );
         let sent = sent.unwrap();
-        assert_eq!(sent.stamp, pre);
-        assert_eq!(result.reply.first_sent, Some(sent.stamp));
+        assert_eq!(sent.first_sent, Some(pre));
+        assert_eq!(result.reply.first_sent, sent.first_sent);
         assert_eq!(sent.network, 1);
-        assert_eq!(sent.peer, 0x7f00_0001_1b63);
+        assert_eq!(sent.ticket.link.peer, 0x7f00_0001_1b63);
     }
 }

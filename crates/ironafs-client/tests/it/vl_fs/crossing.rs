@@ -3,7 +3,38 @@
 
 //! Two-volume fixtures shared by runner and claim tests.
 
+use super::super::client::{Cutoff, Owner, SendLimit};
 use super::*;
+use ironafs_time::{BootInstant, Clock};
+use std::net::SocketAddrV4;
+
+pub(crate) const NAMES: &[&str] = &["vol.only1", "vol.only2"];
+pub(crate) const ROOM: usize = 96 << 20;
+// Independent expectation from the listing workspace in the byte account.
+pub(crate) const FRESH: usize = 2_440_344;
+
+pub(crate) fn trial_owner<'a>(
+    owner: Owner<'a, Script>,
+    time: &Time,
+    account: &'a ironafs_budget::Account,
+    cutoff: &'a dyn Cutoff,
+) -> Owner<'a, Script> {
+    let limit = SendLimit::new(
+        SocketAddrV4::new(VL, 7003),
+        SocketAddrV4::new(FILE, 7000),
+        BootInstant::from_nanos(300_000_000_000),
+        BootInstant::from_nanos(310_000_000_000),
+        time.sample().unwrap(),
+        cutoff,
+    )
+    .unwrap();
+    owner
+        .with_send_limit(limit)
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap()
+        .with_safety(account)
+        .unwrap()
+}
 
 pub(crate) const DEPTH: usize = 32;
 

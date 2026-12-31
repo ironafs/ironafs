@@ -12,7 +12,7 @@ use ironafs_vfs::{BindingId, ContextId, CredentialGeneration};
 
 use super::*;
 use crate::{
-    OwnerStop, Policy, RouteSnapshotError, SendCutoff, SendLimit,
+    OwnerStop, Policy, SendCutoff, SendLimit,
     owner::{
         tests::{Stop, StopOnRepeat},
         transport::tests::send_limit::{END, FILE, LOCATION, MARK, stopped},

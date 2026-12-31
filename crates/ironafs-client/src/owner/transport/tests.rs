@@ -1863,7 +1863,7 @@ fn invalid_post_sample_never_qualifies_first_send() {
                 .ticket
                 .as_ref()
                 .unwrap()
-                .first_send(),
+                .location_call(1),
             None,
             "post sample {post_millis:?}"
         );

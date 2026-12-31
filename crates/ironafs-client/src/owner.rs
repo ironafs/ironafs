@@ -40,13 +40,12 @@ mod transport;
 
 use callbacks::Callbacks;
 use calls::Active;
-pub use calls::{Call, CallError, FirstSend, PublishError, ResultReply, Ticket};
+pub use calls::{Call, CallError, PublishError, ResultReply, Ticket};
 use idle::Idle;
 pub use idle::OwnerStop;
 pub use idle_wait::{IdleStep, IdleWaitFailure};
 pub use listing::{
-    ListingError, ListingRequest, Located, LocatedError, LocationEvidence, ReadCheck,
-    RouteSnapshotError, UncheckedRead,
+    ListingError, ListingRequest, Located, LocatedError, LocationEvidence, ReadCheck, UncheckedRead,
 };
 pub use send_limit::{Cutoff, SendLimit};
 
@@ -129,6 +128,8 @@ pub struct Owner<'a, D> {
     policy: Option<Policy<'a>>,
     allowed_endpoints: Option<&'a [Peer]>,
     send_limit: Option<SendLimit<'a>>,
+    account: Option<&'a Account>,
+    trial: Option<listing::crossing::Trial<'a>>,
     route_identity: Option<listing::RouteIdentity<'a>>,
     location_connection: Option<ConnId>,
     file_connection: Option<(ConnId, ServerUuid)>,
@@ -187,6 +188,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
             links: SortedMap::new(),
             allowed_endpoints: None,
             send_limit: None,
+            account: None,
+            trial: None,
             route_identity: None,
             location_connection: None,
             file_connection: None,
@@ -260,6 +263,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         };
         owner.kind_records = records.0;
         owner.kind_charge = Some(records.1);
+        owner.account = Some(account);
         Ok(owner)
     }
 
@@ -483,6 +487,14 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     self.kind_records.clear();
                 }
                 self.policy = policy;
+                if self
+                    .trial
+                    .as_ref()
+                    .is_some_and(|trial| self.permit() != Some(trial.context))
+                {
+                    self.latch(OwnerStop::OwnerRefusal);
+                    self.enter_closing();
+                }
             }
             Close::ServiceLost => self.service_lost = true,
             Close::Shutdown => self.shutdown = true,
@@ -511,6 +523,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     fn enter_closing(&mut self) {
+        self.close_routes();
         if self.admission == Admission::Open {
             self.closing_permit = self.permit();
             let entry = self.closing_sample();
@@ -556,6 +569,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             self.file_connection = None;
         }
         if self.links.remove(&id).is_some() {
+            self.retire_route(id);
             let already_terminal = self.terminal();
             let now = self.closing_sample();
             self.refuse_ready(id, now);
@@ -763,6 +777,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Samples the clock and then runs due work for both Rx roles.
     fn observe(&mut self) -> Result<Stamp, NotSentCause> {
         let now = self.sample_for_tick()?;
+        self.cancel_route(now);
         self.step(Input::Tick, Some(now));
         Ok(now)
     }
