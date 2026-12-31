@@ -204,23 +204,12 @@ fn accepted_start_fixes_directory_even_after_last_record_leaves() {
     let mut second = first;
     second.key.file.vnode = Vnode(11);
 
-    assert_eq!(
-        store.admit_open(HANDLE, first, Some(proof(first, false)), &live(first.key)),
-        ObservationUse::Proceed
-    );
+    admit(&mut store, HANDLE, first, &live(first.key));
     assert!(store.begin_fill(HANDLE, &live(first.key)));
     assert_eq!(stage(&mut store, first, 1), ObservationUse::Proceed);
     assert!(!store.settle_start(false));
     assert_eq!(store.chosen(), None);
-    assert_eq!(
-        store.admit_open(
-            HandleId(2),
-            second,
-            Some(proof(second, false)),
-            &live(second.key)
-        ),
-        ObservationUse::Proceed
-    );
+    admit(&mut store, HandleId(2), second, &live(second.key));
     store.release(HANDLE);
     install(&mut store, HANDLE, first, 1);
     assert_eq!(store.chosen(), Some(first.key.file));
@@ -369,10 +358,7 @@ fn checked_fetch_compares_defeated_and_staged_images() {
     for staged in [false, true] {
         let mut store = store(&account);
         if staged {
-            assert_eq!(
-                store.admit_open(HANDLE, first, Some(proof(first, false)), &live(first.key)),
-                ObservationUse::Proceed
-            );
+            admit(&mut store, HANDLE, first, &live(first.key));
             assert!(store.begin_fill(HANDLE, &live(first.key)));
             assert_eq!(stage(&mut store, first, 1), ObservationUse::Proceed);
         } else {
@@ -460,37 +446,18 @@ fn newest_pins_survive_pressure_and_fresh_room_is_funded_first() {
     install(&mut store, HANDLE, first, 1);
     let later = status(key(), 2);
     install(&mut store, HandleId(2), later, 2);
-    assert_eq!(
-        store.admit_open(
-            HandleId(3),
-            later,
-            Some(proof(later, false)),
-            &live(later.key)
-        ),
-        ObservationUse::Proceed
-    );
+    admit(&mut store, HandleId(3), later, &live(later.key));
     assert!(!store.begin_fill(HandleId(3), &live(later.key)));
     for id in [3, 4] {
         let handle = HandleId(id);
         if id == 4 {
-            assert_eq!(
-                store.admit_open(handle, later, Some(proof(later, false)), &live(later.key)),
-                ObservationUse::Proceed
-            );
+            admit(&mut store, handle, later, &live(later.key));
         }
         assert!(store.begin_reuse(handle, &live(later.key)));
         assert!(store.check_start(&live(later.key)));
         assert!(store.settle_start(true));
     }
-    assert_eq!(
-        store.admit_open(
-            HandleId(5),
-            later,
-            Some(proof(later, false)),
-            &live(later.key)
-        ),
-        ObservationUse::Proceed
-    );
+    admit(&mut store, HandleId(5), later, &live(later.key));
     assert!(!store.begin_reuse(HandleId(5), &live(later.key)));
     assert!(!store.begin_fill(HandleId(5), &live(later.key)));
     assert_eq!(page(&store, HandleId(4), &live(later.key)).bytes(), &[2, 2]);
@@ -698,10 +665,7 @@ fn image_allocation_refusal_refunds_the_partial_fill() {
     let _other = account.reserve(1).unwrap();
     let mut store = store(&account);
     let first = status(key(), 1);
-    assert_eq!(
-        store.admit_open(HANDLE, first, Some(proof(first, false)), &live(first.key)),
-        ObservationUse::Proceed
-    );
+    admit(&mut store, HANDLE, first, &live(first.key));
     assert!(store.begin_fill(HANDLE, &live(first.key)));
     assert_eq!(stage(&mut store, first, 1), ObservationUse::FreshOnly);
     assert_eq!(account.reserved(), base + 1);
@@ -742,15 +706,7 @@ fn retention_refuses_the_ninth_eligible_open() {
     let mut store = store(&account);
     let first = status(key(), 1);
     for id in 0..8 {
-        assert_eq!(
-            store.admit_open(
-                HandleId(id),
-                first,
-                Some(proof(first, false)),
-                &live(first.key)
-            ),
-            ObservationUse::Proceed
-        );
+        admit(&mut store, HandleId(id), first, &live(first.key));
     }
     assert_eq!(
         store.admit_open(
@@ -762,15 +718,7 @@ fn retention_refuses_the_ninth_eligible_open() {
         ObservationUse::FreshOnly
     );
     store.release(HandleId(0));
-    assert_eq!(
-        store.admit_open(
-            HandleId(8),
-            first,
-            Some(proof(first, false)),
-            &live(first.key)
-        ),
-        ObservationUse::Proceed
-    );
+    admit(&mut store, HandleId(8), first, &live(first.key));
 }
 
 #[test]
@@ -810,10 +758,7 @@ fn location_difference_retires_all_open_proofs_and_pins() {
     let first = status(key(), 1);
     install(&mut store, HANDLE, first, 1);
     let second = HandleId(2);
-    assert_eq!(
-        store.admit_open(second, first, Some(proof(first, false)), &live(first.key)),
-        ObservationUse::Proceed
-    );
+    admit(&mut store, second, first, &live(first.key));
     assert!(store.begin_reuse(second, &live(first.key)));
     assert!(store.check_start(&live(first.key)));
     assert!(store.settle_start(true));
@@ -1032,10 +977,7 @@ fn fill_compares_the_reserved_unpinned_slot_before_replacing_it() {
         ObservationUse::Reject(VfsError::Access)
     );
     store.release(HANDLE);
-    assert_eq!(
-        store.admit_open(HANDLE, first, Some(proof(first, false)), &live(first.key)),
-        ObservationUse::Proceed
-    );
+    admit(&mut store, HANDLE, first, &live(first.key));
     assert!(store.begin_fill(HANDLE, &live(first.key)));
     assert_eq!(stage(&mut store, first, 2), ObservationUse::Retire);
 }
@@ -1173,10 +1115,7 @@ fn fill_refuses_invalid_indexes_and_an_open_proof() {
     let account = Account::new(TRIAL_BYTES);
     let mut store = store(&account);
     let first = status(key(), 1);
-    assert_eq!(
-        store.admit_open(HANDLE, first, Some(proof(first, false)), &live(first.key)),
-        ObservationUse::Proceed
-    );
+    admit(&mut store, HANDLE, first, &live(first.key));
     let base = account.reserved();
     let beyond = [IndexRecord {
         offset: 2,
@@ -1272,10 +1211,7 @@ fn open_refuses_non_directory_and_extent_over_the_image_cap() {
         extent: MAX_IMAGE_BYTES as u64,
         ..first
     };
-    assert_eq!(
-        store.admit_open(HANDLE, fits, Some(proof(first, false)), &live(first.key)),
-        ObservationUse::Proceed
-    );
+    admit(&mut store, HANDLE, fits, &live(first.key));
 }
 
 fn short_fetch(kind: u32, extent: u32, mask: u32) -> [u8; 8 + 2048 + 120] {
@@ -1595,10 +1531,7 @@ fn open_and_fill_refuse_a_proof_for_another_version_or_incarnation() {
             "{other:?}",
         );
     }
-    assert_eq!(
-        store.admit_open(HANDLE, first, Some(proof(first, false)), &current),
-        ObservationUse::Proceed
-    );
+    admit(&mut store, HANDLE, first, &current);
     store.fresh_bytes()[..2].fill(1);
     for other in wrong {
         assert!(store.begin_fill(HANDLE, &current));
@@ -1745,10 +1678,7 @@ fn fill_staging_checks_open_and_image_proof() {
         ),
     ] {
         let mut store = store(&account);
-        assert_eq!(
-            store.admit_open(HANDLE, first, Some(proof(first, false)), &current),
-            ObservationUse::Proceed
-        );
+        admit(&mut store, HANDLE, first, &current);
         assert!(store.begin_fill(HANDLE, &current));
         if readmit {
             store.release(HANDLE);
@@ -1757,10 +1687,7 @@ fn fill_staging_checks_open_and_image_proof() {
                 store.observe_location(Some(&WORDS), true, false),
                 LocationUse::Kept
             );
-            assert_eq!(
-                store.admit_open(HANDLE, later, Some(proof(later, false)), &current),
-                ObservationUse::Proceed
-            );
+            admit(&mut store, HANDLE, later, &current);
         }
         store.fresh_bytes()[..2].fill(1);
         let charge = account.reserved();
@@ -1833,10 +1760,7 @@ fn request_end_unblocks_start_after_an_unfinished_fill() {
             live
         } else {
             let live = live(first.key);
-            assert_eq!(
-                store.admit_open(HANDLE, first, Some(proof(first, false)), &live),
-                ObservationUse::Proceed
-            );
+            admit(&mut store, HANDLE, first, &live);
             assert!(!store.begin_reuse(HANDLE, &live));
             assert!(store.begin_fill(HANDLE, &live));
             live
@@ -2006,15 +1930,7 @@ fn fill_reserves_unpinned_slots_with_obsolete_live_proof_without_dropping_bytes(
             now: seconds(5),
             ..live(other.key)
         };
-        assert_eq!(
-            store.admit_open(
-                HANDLE,
-                other,
-                Some(proof_at(other, &live, false, CAP)),
-                &live
-            ),
-            ObservationUse::Proceed
-        );
+        admit(&mut store, HANDLE, other, &live);
         assert!(!store.begin_fill(HANDLE, &live));
         store.release(HANDLE);
 
@@ -2024,15 +1940,7 @@ fn fill_reserves_unpinned_slots_with_obsolete_live_proof_without_dropping_bytes(
             now: seconds(6),
             ..live
         };
-        assert_eq!(
-            store.admit_open(
-                HANDLE,
-                first,
-                Some(proof_at(first, &live, false, CAP)),
-                &live
-            ),
-            ObservationUse::Proceed
-        );
+        admit(&mut store, HANDLE, first, &live);
         assert!(store.begin_fill(HANDLE, &live), "{current:?}");
         assert_eq!(
             stage_at(&mut store, first, 2, &live, CAP),
@@ -2054,15 +1962,7 @@ fn t7_compares_expired_images_and_images_from_an_older_fence() {
 
         live.now = seconds(9);
         live.current.fence = fence(!expired);
-        assert_eq!(
-            store.admit_open(
-                HANDLE,
-                first,
-                Some(proof_at(first, &live, false, CAP)),
-                &live
-            ),
-            ObservationUse::Proceed
-        );
+        admit(&mut store, HANDLE, first, &live);
         assert!(store.begin_fill(HANDLE, &live));
         assert_eq!(
             stage_at(&mut store, first, 2, &live, CAP),
@@ -2088,15 +1988,7 @@ fn defeated_image_cannot_serve_a_newly_admitted_open() {
         now: seconds(5),
         ..live(first.key)
     };
-    assert_eq!(
-        store.admit_open(
-            second,
-            first,
-            Some(proof_at(first, &current, false, CAP)),
-            &current
-        ),
-        ObservationUse::Proceed
-    );
+    admit(&mut store, second, first, &current);
     assert!(!store.begin_reuse(second, &current));
 }
 
