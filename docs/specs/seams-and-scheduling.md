@@ -2552,13 +2552,13 @@ role. The owner takes its samples through the clock driver of 5.2.
 6. **Stop and dispatch.** For the personal mount, use the two-way stream in
    [first mount 5.4a](first-read-only-mount.md#54a-the-personal-mounts-stop-interface)
    for control readiness and dispatch. The wait never reads the personal
-   control peer. When row 31 holds that peer in the stop slot, the wait
-   reports its readable, error, hangup and invalid flags. The control
-   step in first mount 5.4a, point 7 handles the flags and drains and judges
-   the octets. The personal mount's code must decide whether `Ready` needs
-   a different form for those flags. Apply the device and bounded turn
-   rules below. The personal model has no UDP role and needs its own
-   approved wait (ADR 0020, decision 4).
+   control peer. The control step in first mount 5.4a, point 7 handles the
+   peer's flags and drains and judges the octets. `WaitMount::Ready` in
+   point 1 is the lab's form: its `stop_byte` cannot carry a control error,
+   hangup or invalidity, so the personal mount does not use it. That mount
+   has no UDP role and needs its own approved wait (ADR 0020, decision 4).
+   Its result must carry `MountEvents` for the control peer as well as for
+   the device. Apply the device and bounded turn rules below.
 
    For the lab stop wake, use a standard-library nonblocking Unix stream
    pair with a sole writer.
