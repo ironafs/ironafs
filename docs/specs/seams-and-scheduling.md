@@ -1183,7 +1183,7 @@ encoding is the simulator's specification's.
    The Rx machine's retransmission, round-trip and keepalive timers run
    on the awake clock inside the endpoint (C37, point 1), whatever the
    clock of the call's deadline; a call whose deadline is on the boot
-   clock still retransmits at awake-clock cadence, and ends at its boot
+   clock, when it may retransmit, does so at awake-clock cadence, and ends at its boot
    deadline through point 4, across a suspend too. A request's deadline
    is on the boot clock (C37, point 1; vfs-contract.md, 5.8, point 2).
    This interface takes a deadline on either clock.
@@ -1258,22 +1258,21 @@ encoding is the simulator's specification's.
      planning ticket before hand-off and the fileserver fence on
      success ([callbacks.md](callbacks.md#511-framing-and-registration),
      5.1.1, point 2). For first DATA hand-off apply the send bracket
-     and margin below. A resend passes the whole guard of a new
-     attempt of the first DATA after "would block": a fresh pre sample
-     with the same margin, the same checks in the same order, against
-     the call's original planning and earlier tickets and its borrowed
-     route, then the same post sample. The turn's expiry rule above
-     decides T before it. No further check runs at the socket's own
-     sample `[OWN]`. It differs in four things only:
-     - it is one owner attempt, with no same-hold repeat;
-     - it is no first hand-off: it binds no ticket, sets no
-       `first_sent`, marks no callback eligibility and needs no fresh
-       socket-gap sample;
-     - a refusal by its guard ends the call as after a possible
-       hand-off: `NoReply` with the guard's cause, where a wrong
-       destination is `ProtocolViolation`, and `Stale` when a borrowed
-       route's end or a crossed ticket alone decides;
-     - an attempt that was lost changes no verdict; it rearms the timer.
+     and margin below. **Before a resend** `[OWN]`, take
+     one fresh pre sample. Send only if at that sample the call is live
+     with no cancel, stop, fence or deferred retirement, T and the
+     deadline are not reached and the hand-off margin is left, and every
+     check of a first hand-off still passes against the original
+     tickets: link and permit, planning and earlier tickets, borrowed
+     route and retained proof, destination and mark. Socket-gap
+     freshness is not needed. If a check fails, do not send, and turn
+     the timer off for the rest of the call. That alone settles nothing:
+     T, the deadline, a stop, a cutoff and the fences on the reply end
+     the call by the rules they have without a resend. A resend is one
+     owner attempt with no same-hold repeat. It binds no ticket, never
+     sets or changes `first_sent`, callback eligibility or its stamp,
+     and extends no ticket, route or T. Its post sample is judged as
+     after every send. Only a good one rearms the timer.
      A missing or doubtful post sample, or one at or past the deadline,
      fixes the handed send's verdict at `NoReply(Deadline)`. A clock
      failure after an on-time hand-off gives `NoReply(ClockFailed)`.
@@ -1545,7 +1544,7 @@ encoding is the simulator's specification's.
    wait is a candidate only with an opted-in transport, a live handed
    call, pacing clear, and every present due (saved and current,
    including any pending awake request DATA 1 RTO from `Machine::due()`,
-   which also governs the receive guard and is cleared on readiness) at
+   cleared on readiness) at
    least 10 ms away from the tick sample; otherwise (including the
    default, model and non-Linux transports) go directly to the existing
    clock wait unchanged (at most 1 ms, same arrival stamp, constructor

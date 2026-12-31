@@ -1326,14 +1326,14 @@ wire fact, since it governs only what IronAFS sends.
       on the awake clock at `rx.rto_initial` (1 s) from `post.awake`,
       doubling up to `rx.rto_max` (10 s): 1, 2, 4, 8 and 10 s (1, 3, 7
       and 15 s inside 20 s without sleep; no RTT sample). Publish
-      pending RTO in `Machine::due()` for waits and the receive guard;
-      clear it on readiness or disarm, rearm once from the valid post
-      awake sample. A late tick sends one copy. If that awake sample is
-      in doubt, or the due time overflows, the timer stays off for the
-      rest of the call: it changes no verdict, and T and the deadline
-      decide as they do today. Guards, single-attempt
-      resolution and bounds are in [seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface),
-      5.12, point 4 and section 6, point 11.
+      pending RTO in `Machine::due()` for the owner's waits and the idle
+      receive batch; clear it on readiness or disarm, rearm once from a
+      good post sample. A late tick sends one copy. An overflow of the
+      due time turns the timer off for the rest of the call and changes
+      no verdict. A queued receipt may be read before a resend that is
+      due; it then stops it. The checks before a resend are in
+      [seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface),
+      its bounds in section 6, point 11.
     - **Stop rule.** Clear timer and ready work and free retained
       request bytes once on the first event that meets our stop rule:
       accepted ACK with `F = 2`; accepted ACK with `F = 1`, `N ≥ 1`
@@ -2032,10 +2032,11 @@ Q28. The first anonymous read uses points 1 and 11.
     Register service 1 and publish its known server addresses on the
     endpoint generation before the first permitted fileserver request
     can leave. On the sponsored path a reply needs open admission and a
-    live, still permitted anonymous fileserver call whose request DATA the socket
-    actually accepted on that local generation to the exact normalised
+    live, still permitted anonymous fileserver call whose first request DATA
+    hand-off the socket actually accepted on time on that local generation to the exact normalised
     peer address **and UDP port**. An attempted send or `sent_any`
-    inferred after an error does not suffice. This condition confers no
+    inferred after an error does not suffice, nor does an accepted
+    resend after it. This condition confers no
     verification or authority. It is a transport eligibility check only;
     no credential, grant or context reference enters the incoming slot.
     The lab mount applies its idle and send rules
@@ -2123,9 +2124,10 @@ Q28. The first anonymous read uses points 1 and 11.
     caps and attempt quotas. In place of a live sponsor, use the mount's
     current anonymous fileserver connection for the endpoint. It must
     still be permitted on this generation and in this admission period,
-    with no send fence such as deferred retirement. Its request DATA must
-    have been accepted by the socket to this exact address and port since
-    it was opened.
+    with no send fence such as deferred retirement. The first hand-off of
+    a request DATA packet on it must have been accepted by the socket, on
+    time, to this exact address and port since it was opened. A resend
+    does not count.
     Bind the slot to that outgoing connection's identity for eligibility
     only. The incoming call keeps its own Rx identity with no credential
     context, grant or token.
@@ -2391,27 +2393,25 @@ call, so an event the queue does not hold never loses an outcome.
    it. The request returns only after that step.
 
    For Q1 outgoing calls `[OWN]`, a prepared send must be resolved
-   before the machine takes another input. A refused first request or
-   refused resend ends a still-live call as `Cancelled`; a refused ACK
-   drops that ACK. A possible hand-off (accepted or uncertain, on time
-   or late) of request DATA 1 sets `sent_any`; only an on-time one
-   advances `S` to 2, admits matching input, arms T, and (if eligible)
+   before the machine takes another input. A refused first request ends
+   a still-live call as `Cancelled`. A refused resend or ACK drops that
+   packet. A possible hand-off (accepted or uncertain, on time or late)
+   of request DATA 1 sets `sent_any`; only an on-time one advances `S`
+   to 2, admits matching input, arms T, and (if first and eligible)
    retains request bytes (independent of `sent_any`) and arms the awake
-   resend timer until receipt meets our stop rule (5.7, point 11) or
-   the call ends. A definite `WouldBlock` or refusal does none of
-   these. If either bracket sample is missing, in doubt or at or past
-   deadline, the machine counts it late and ends the call as
-   `DeadlineExceeded`. A pre sample later than the post sample on the
-   awake clock or on the call's deadline clock is a clock failure. A
-   request retransmission follows [seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface):
-   one owner attempt with no same-hold repeat; `WouldBlock` and OS
-   error lose the copy (non-`WouldBlock` error counts one hint), while
-   interruption keeps the socket layer's existing repeat rule. A
-   missing bracket, resend or blocked-send stamp also ends other live
-   calls as a clock fault. The owner uses Cancel to end a call it has
-   already settled. Before returning a handed failure covered by Q1,
-   row 2, the owner closes the connection (with first mount 5.10,
-   point 2's deferred retirement for optional kind calls).
+   resend timer until receipt meets our stop rule (5.7, point 11) or the
+   call ends. A definite `WouldBlock` or refusal does none of these. If
+   either bracket sample is missing, in doubt or at or past deadline,
+   the machine counts it late and ends the call as `DeadlineExceeded`. A
+   pre sample later than the post sample on the awake clock or on the
+   call's deadline clock is a clock failure. A resend that returns
+   `WouldBlock` or an OS error is lost (non-`WouldBlock` error counts
+   one hint), while interruption keeps the socket layer's existing
+   repeat rule. A missing bracket, resend or blocked-send stamp also
+   ends other live calls as a clock fault. The owner uses Cancel to end
+   a call it has already settled. Before returning a handed failure
+   covered by Q1, row 2, the owner closes the connection (with first
+   mount 5.10, point 2's deferred retirement for optional kind calls).
 
    **What a send returns** `[OWN]`. Incoming answers under 5.10,
    point 11 and Q1 single-packet request DATA 1 retransmissions under
@@ -3384,7 +3384,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | "Would block" on a retransmission, ACK, PING, BUSY, ABORT or RESPONSE | Nothing stays queued. The retransmission next runs at its timeout, and the next PING comes KT after the dropped one was queued. |
   | An error other than "would block", twice, on a retransmission (other than Q1 request DATA 1), ACK or PING | Two sends of the same bytes and two errors counted as hints. The retransmission or PING next runs on its usual timer. |
   | DATA 1 and 2 of a request are queued, and the send of DATA 1 would block. Repeat with DATA 2 blocked until after the deadline | DATA 2 is not tried before DATA 1 is accepted. In the repeat `DeadlineExceeded`, and DATA 2 is never sent. |
-  | User cancels before request DATA 1 is accepted. Repeat after acceptance. Two more packets arrive for each ended call | `Cancelled` both times. First `NotSent(Cancelled)`, then `NoReply(Cancelled)`. No ABORT. Later packets are `unmatched` and draw nothing. |
+  | User cancels before any possible hand-off of request DATA 1. Repeat after one. Two more packets arrive for each ended call | `Cancelled` both times. First `NotSent(Cancelled)`, then `NoReply(Cancelled)`. No ABORT. Later packets are `unmatched` and draw nothing. |
 
   **Growing sender window.** Start with a window of two DATA packets.
   The sender uses the cumulative first-packet field of ACKs the socket
@@ -3466,19 +3466,19 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | First copy lost | Eligible call; drop initial DATA 1 (`0x05`). At 1 s awake resend DATA 1 with `0x07`, new serial, same call and payload; reply completes. | Reuse serial or drop request bytes at hand-off. |
   | Doubling and cap | Drop all copies on 60 s silent call and 20 s call. Resends at 1, 3, 7, 15, 25, 35, 45 and 55 s (4 on 20 s); T is not extended. | Fixed 1 s interval or double past `rx.rto_max`. |
   | Uncertain first send then reply | First send errors twice (`Uncertain` on time), then reply DATA arrives (and separately an accepted resend). Sets `sent_any`, `S = 2`, accepts reply without `early_reply`, keeps callback eligibility unset. | Drop reply as `early_reply` after uncertain first send, or grant callback eligibility on resend. |
-  | Four stop events | Test `F = 2` ACK, positive `F = 1, N ≥ 1` (`01`, `A = 1`), kept reply DATA (also with gap), and eligible ABORT/call end — each once before resend is ready and once after ready before attempt (plus ACK echoing copy 1 after copy 2). Clears timer and ready work, frees bytes, zero further resends. | Leave a ready resend queued or ignore one of the stop events. |
+  | Four stop events | At machine level, test `F = 2` ACK, positive `F = 1, N ≥ 1` (`01`, `A = 1`), kept reply DATA (also with gap), and eligible ABORT/call end — each once before resend is ready and once after ready before attempt (plus ACK echoing copy 1 after copy 2). Clears timer and ready work, frees bytes, zero further resends. | Leave a ready resend queued or ignore one of the stop events. |
   | Negative report keeps resending | Deliver `F = 1, N = 0`, `F = 1, N = 1` (`00`), invalid `F = 0`, and post-`A=2` backwards `F = 1`. Negative/`N = 0` refreshes T and keeps resending; invalid/backwards does neither. | Stop retransmission on a negative or `N = 0` report. |
   | Positive then negative | Deliver `F = 1` (`01`) then `F = 1` (`00`) or `N = 0`. Refreshes T without rearming RTO. | Rearm RTO on a later negative report. |
   | Reply lost | Deliver both copies to model server (model-only dispatch check = 1) and drop replies and receipt ACKs; separately send `F = 2` and drop reply. Never starts a second call. | Start a second call when the reply is lost. |
   | Error or `WouldBlock` loses copy | Inject OS error and `WouldBlock` (with `Writable`) separately on a due resend. One owner attempt, no same-hold repeat, no writable wake; error counts one hint. | Repeat resend on error or wake it on `Writable`. |
-  | Guard of a new attempt is used | Inject cancel, borrowed route end, a crossed planning ticket and a wrong destination separately before a due resend. No resend leaves; the verdicts are those of seams 5.4, point 4 after a possible hand-off. | Skip the guard before a resend. |
+  | Checks before a resend | After readiness and before the pre sample, inject separately: T, cancel, borrowed route end, a crossed planning ticket, a crossed earlier ticket, a wrong destination. No resend leaves, now or later. The call ends as it does with resends disabled and the same event. | Skip one check, or give the refusal a verdict of its own. |
   | Suspend | Suspend 5 s at 0.5 s awake (resend at 1 s awake / 6 s boot); suspend 25 s crossing 20 s boot deadline (zero resends, `DeadlineExceeded`). | Schedule RTO on the boot clock. |
   | Late tick sends one | Advance awake clock 0→10 s with post sample later than pre sample. Sends one copy; next RTO anchors at post sample. | Emit catch-up resends or anchor at pre sample. |
-  | Timer cannot be armed | Raise awake doubt at the post sample, and separately overflow the due time. No resend follows; the reply still completes the call, or its deadline ends it. | End the call, or arm a wrapped due time. |
+  | Timer cannot be armed | Overflow the due time. No resend follows; the reply still completes the call, or its deadline ends it. | End the call, or arm a wrapped due time. |
   | Due time in wait and receive guard | Pending RTO in `Machine::due()` governs `poll()` 10 ms margin and `receive_after` exit; cleared on readiness. | Omit RTO from `Machine::due()` or leave it set when ready. |
   | Bytes freed before growth | Cap account so 1,416 B request plus reply gap or prefix growth fits only if freed first; deliver DATA 1 and DATA 2. Frees after validation before growth; reuses 1,444 B workspace. | Grow reply gap or prefix buffer before freeing request bytes. |
   | Counter | `request_retransmits` counts 1 per owner resend attempt regardless of result and 0 for cleared, purged or refused resends. | Count refused/cleared resends or double-count attempts. |
-  | Lab mark | Sending mark before due resend sends nothing and cuts off; ≤ 19 resends per 20 s request and ≤ 89 per 90 s mark. | Omit lab mark check on a resend. |
+  | Lab mark | Cross the mark after readiness and before the pre sample: nothing is sent and the cutoff runs; ≤ 19 resends per 20 s request and ≤ 89 per 90 s mark. | Omit lab mark check on a resend. |
 
 ### 10.6 Gaps
 
