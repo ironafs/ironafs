@@ -22,6 +22,7 @@ Kind: behaviour. Class: S.
 | ADR 0004 C16.6 | Firm | “An epoch advance is never dropped: space for it is kept free.” | 4.2–4.3 | A3 |
 | ADR 0004 O10.1 | Working | “Audit has reserved queue capacity apart from diagnostics. When that is exhausted, the daemon emits a gap event with the count lost.” | 4.2–4.3 | A3 |
 | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), point 4 | Working | “Charge exactly 240 bytes per kept pair, at most two, to the process byte account.” “Reserve fresh work first.” | 5 | VR9 |
+| [ADR 0022](../adr/0022-kept-directory-names.md), point 4 | Working | Fixed image slots and a charged staging index allow an allocation-free swap. | 5 | KN4 |
 
 Coding standards rules 2, 3 and 5 govern arithmetic, byte caps and safe Rust.
 
@@ -195,6 +196,16 @@ slots and 240 B for one candidate (first mount §6, A10a), up to 720 B more
 for a sized peak of 55,487,993 B. Measure decoder, transport and reply
 storage too.
 
+[ADR 0022](../adr/0022-kept-directory-names.md) uses the
+[249 KiB allowance](cache.md#52-caps), plus one 240-byte route slot
+and one 240-byte candidate, for a sized peak of 55,742,729 B.
+The allowance covers two image slots, the whole-fetch buffer and
+staging index, and fixed proof and metadata. The swap follows
+[cache §5.6.1](cache.md#561-state-and-room). Kind calls share the
+existing one-batch workspace. Measure steady charge, overlapping peak
+and anonymous RSS with the exact revision, and observe receipts at
+refusal and teardown as in A2–A4 and KN4.
+
 [OWN] 128 MiB is the smallest evaluated ceiling that fits the sized full
 lab workload. Open safety layouts in 4.2, allocator excess, simultaneous
 requests, startup and reload, long-lived queues, first kept answers and
@@ -216,6 +227,7 @@ allocations fitting together.
 | [ADR 0004](../adr/0004-architecture.md), points in section 1 | Working or Firm as marked | Dependencies, scope, quota and safety invariants |
 | [ADR 0015](../adr/0015-callback-admission.md), point 6 | Firm | Break and reset ordering |
 | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md#decision), point 4 | DECISION | Route slots, fresh priority and pressure fallback, 1, 5, 6 |
+| [ADR 0022](../adr/0022-kept-directory-names.md#decision), point 4 | DECISION | Fixed slots, staging and settlement, 1, 5 |
 | [E2](README.md), Rust 1.100.0 library documentation for `Vec` | DOCUMENTATION | Fallible exact reservation and the reported usable capacity, 3.4 |
 | [Coding standards](../coding-standards.md), rules 2, 3 and 5 | DECISION | Checked arithmetic, byte limits and safe Rust |
 | Code and specifications in 4.2, plus the [charge inventory](../memory-charge-inventory.md) | SOURCE / OWN | Existing caps and proposed workspaces and charge ownership |
@@ -231,3 +243,5 @@ cost or a better acknowledgement. Resolve the open layouts before use.
 
 Revisit ADR 0021 point 4 if the charged layout or measured peak fails
 the account's limits.
+Revisit ADR 0022 point 4 if image pressure forces too many fresh answers
+or the measured charge exceeds the allowance.

@@ -1230,6 +1230,8 @@ C19.
 
 For the lab trial's kept listings, see [ADR 0019](0019-kept-listings-lab-trial.md).
 For the separate trial's kept routes, see [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes).
+[ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+permits the combined trial to keep routes and directory answers.
 
 Why: it is the simplest rule that makes C19 true. The cost falls on
 anonymous use of public cells only.
@@ -1318,6 +1320,8 @@ active context caches its own copy. That cost is accepted (Consequences).
    context and generation. Identical requests already authorised there may
    share one RPC. A reader in another context never joins a fetch.
 
+[ADR 0022](0022-kept-directory-names.md#what-it-supersedes) applies the kept snapshot endings to the combined trial.
+
 Why: the first goal of the overview. A cached answer about one user says
 nothing about another, and the server is the only authority on rights.
 
@@ -1328,6 +1332,8 @@ discards replies on ordinary roaming often enough to matter, or the ACL
 specification shows a revocation source this list lacks.
 
 See the lab trial exception in [ADR 0019](0019-kept-listings-lab-trial.md).
+[ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+uses the lab network observer for the combined trial.
 
 1. A grant ends at the earliest of: the credential's expiry, the end of
    the callback's validity, and a local authorisation timeout (C14,
@@ -1458,6 +1464,8 @@ filesystem. Revisit point 4 before adding another credential context,
 shared residency, or any resource that uses the deferred quotas.
 
 See the lab trial exception in [ADR 0019](0019-kept-listings-lab-trial.md).
+[ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+sets the combined trial’s in-memory image and slot rules.
 
 1. **The data store** holds chunks keyed by namespace, then cell, volume
    and its incarnation, the local file epoch, vnode, uniquifier, data
@@ -1680,6 +1688,8 @@ clients (then a protected break is authoritative evidence under C24), or
 the test cell shows a callback procedure this table lacks.
 
 See the lab trial exception in [ADR 0019](0019-kept-listings-lab-trial.md).
+[ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+uses the run-wide suspicion rules in the combined trial.
 
 (Partly superseded by ADR 0006: its decision 2, point 3, adds what an
 ABORT or BUSY on an incoming call does. The table and points 1 to 4
@@ -1718,6 +1728,8 @@ NAT show the intervals below serve stale data or cost too many
 revalidations.
 
 See the lab trial exception in [ADR 0019](0019-kept-listings-lab-trial.md).
+[ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+uses bounded proof without keepalives in the combined trial.
 
 (Partly superseded by ADR 0006: its decision 2, point 4, draws the
 keepalive's epoch and connection id as its point 1 says, and point 5
@@ -1829,6 +1841,8 @@ supported configuration, or the status of RHEL's local resolver changes
 
 See [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes) for
 the route trial's exceptions to points 6 and 7.
+[ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+extends the route trial’s exceptions to points 6 and 7 to the combined trial.
 
 Why: looking up a cell name tells the network which cell a user wants, so
 the query must go where the host's own policy sends it. On Linux a

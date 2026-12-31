@@ -5,6 +5,9 @@
 
 Status: accepted (2026-12-30), in effect with the owner's approval of this
 record's merge. Raised in issue #41. Class S.
+Partly superseded by [ADR 0022](0022-kept-directory-names.md),
+2026-12-31 (#41), for the combined trial alone, as its “What it supersedes”
+states.
 
 ## Context
 
@@ -48,6 +51,9 @@ Routing needs no file server promise. File replies still need their checks.
    throughout its trial. Use separate builds for the two trials. A later
    ADR must decide route selection and how open and image proof end in a
    combined build, including at claim.
+
+[ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+sets the combined trial’s exceptions to points 1, 3 and 5.
 
 ### What it supersedes
 
@@ -112,8 +118,8 @@ can reach paging or a dump. The trial has no disk cache. A claim made in
 time can finish later.
 
 Before any use outside the trial, decide how the client learns of a move
-sooner. Kept LOOKUP could save parent status and directory calls. It needs
-its own approval and the proof in ADR 0019's Consequences.
+sooner. [ADR 0022](0022-kept-directory-names.md#decision) covers kept LOOKUP in
+the combined trial.
 
 ## Alternatives considered
 
