@@ -1229,6 +1229,7 @@ C19.
 2. Anonymous reads therefore fetch every time.
 
 For the lab trial's kept listings, see [ADR 0019](0019-kept-listings-lab-trial.md).
+For the separate trial's kept routes, see [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes).
 
 Why: it is the simplest rule that makes C19 true. The cost falls on
 anonymous use of public cells only.
@@ -1825,6 +1826,9 @@ supported configuration, or the status of RHEL's local resolver changes
 8. Discovery can be turned off globally and per cell. Status reports
    where each answer came from and, separately, what the resolver said
    about validation.
+
+See [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes) for
+the route trial's exceptions to points 6 and 7.
 
 Why: looking up a cell name tells the network which cell a user wants, so
 the query must go where the host's own policy sends it. On Linux a

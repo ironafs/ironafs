@@ -876,6 +876,8 @@ stated there.)
 
 The lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) states
 the retained anonymous proof residual.
+[ADR 0021](0021-kept-volume-routes-lab-trial.md#consequences) states what
+remains for network attackers and hostile fileservers in the route trial.
 
 Rules that follow from the table:
 
@@ -1005,6 +1007,8 @@ storage protection reliably.
    reports a failure to do so.
 
 See [ADR 0019](0019-kept-listings-lab-trial.md) for the synthetic-data trial.
+See [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes) for
+the route trial's exceptions to points 1 and 3.
 
 Why: the local administrator is outside the threat model (O23), and the
 operating system's disk encryption already protects against a stolen disk.
@@ -1935,6 +1939,8 @@ and the reasons. It is a plan, and it promises no dates.
      several credential contexts, and on a real cell in the next phase.
    See [ADR 0019](0019-kept-listings-lab-trial.md) for the isolated
    kept-listing trial.
+   See [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes)
+   for the separate kept-route trial.
 2. **A Windows SMB identity spike, in parallel and small.** A prototype
    SMB 3.1.1 listener on disposable Windows VMs settles A3 and A4 early:
    the caller's identity, dialect and signing through the loopback route;

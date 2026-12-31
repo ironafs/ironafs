@@ -588,9 +588,10 @@ in this order `[OWN]`:
    Missing evidence alone refuses the operation and is never a match. The
    mount specifies the values and their sources. It makes no cached record or
    `epoch`, is no outcome of this section, and tells no other context anything.
-   The first such mount says it in
-   [first-read-only-mount.md](first-read-only-mount.md), 5.6, points 2 to 8.
-   For the trial's location record use [first mount §5.6](first-read-only-mount.md#56-where-the-volume-is).
+   Use [first mount §5.6 point 5](first-read-only-mount.md#56-where-the-volume-is)
+   for comparison and retirement, including the listing trial's rule.
+   In the route trial a borrowed pair can supply entry evidence. Its slot
+   adds no table entry.
    For trial comparisons, see [cache §5.6.2](cache.md#562-evidence-and-comparison).
 2. **Lookup.** Use the full key of 5.1.2.
    If none exists, the outcome is **new** if 5.2 lets a record be made,
@@ -1462,8 +1463,9 @@ was found and is raised as section 13, Q3.
   from evicting or retiring anything, while an incarnation change
   retires handles and quarantines journal records. This version keeps
   ADR 0006 (5.6, point 7), so an off-line period seen only through aborts
-  is not ambiguity. Blocks: nothing in M2a (no real-cell cache, C20);
-  the authenticated cache of M2b. Recommendation, a design issue for the
+  is not ambiguity. This question gates the authenticated cache of M2b.
+  The first mount follows §5.4, point 1.
+  Recommendation, a design issue for the
   owner: amend C25, point 3, to say that "seen offline" means a decoded
   reply that shows it (the VL entry, or volume status once vl-fs-read.md's
   Q9 is settled), and record the residual of section 8; or amend ADR 0006,
