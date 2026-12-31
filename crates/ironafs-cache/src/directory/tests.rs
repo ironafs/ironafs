@@ -1886,7 +1886,6 @@ fn local_page_distinguishes_defeated_proof_from_an_ended_snapshot() {
 fn fill_reserves_unpinned_slots_with_obsolete_live_proof_without_dropping_bytes() {
     let account = Account::new(TRIAL_BYTES);
     let first = status(key(), 1);
-    let ceiling = MAX_IMAGE_BYTES + size_of::<DirectoryStore<'_>>() + IMAGE_BYTES;
     let original = current_fence();
     let fresh = [
         LiveFence {
@@ -1916,11 +1915,7 @@ fn fill_reserves_unpinned_slots_with_obsolete_live_proof_without_dropping_bytes(
         },
     ];
     for current in fresh {
-        let mut store = store_in(&account, ceiling, first.key).unwrap();
-        assert_eq!(
-            store.observe_location(Some(&WORDS), true, false),
-            LocationUse::Kept
-        );
+        let mut store = one_slot_store(&account);
         install(&mut store, HANDLE, first, 1);
         store.release(HANDLE);
 
