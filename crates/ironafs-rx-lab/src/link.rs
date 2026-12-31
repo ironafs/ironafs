@@ -34,7 +34,7 @@ pub const LINK_ENDPOINT: Local = (AddrFamily::V4, EndpointGeneration(1));
 /// One bound socket.
 #[derive(Debug)]
 pub struct Link {
-    socket: Udp4,
+    socket: Option<Udp4>,
 }
 
 impl Link {
@@ -45,7 +45,7 @@ impl Link {
     /// Returns the system's error.
     pub fn bind(address: Ipv4Addr, port: u16) -> Result<Self, Udp4Error> {
         Ok(Self {
-            socket: Udp4::bind(address, port)?,
+            socket: Some(Udp4::bind(address, port)?),
         })
     }
 
@@ -55,7 +55,18 @@ impl Link {
     ///
     /// Returns the system's error.
     pub fn port(&self) -> Result<u16, Udp4Error> {
-        self.socket.port()
+        self.socket()?.port()
+    }
+
+    fn socket(&self) -> Result<&Udp4, Udp4Error> {
+        self.socket
+            .as_ref()
+            .ok_or_else(|| Udp4Error::System(ErrorKind::NotConnected.into()))
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn close(&mut self) {
+        self.socket = None;
     }
 }
 
@@ -64,7 +75,7 @@ impl Datagram for Link {
         let Some(bytes) = bytes.first_chunk_mut::<RECEIVE_SIZE>() else {
             return Io::Error(ErrorKind::InvalidInput);
         };
-        match self.socket.receive(bytes) {
+        match self.socket().and_then(|socket| socket.receive(bytes)) {
             Ok(Some(read)) => Io::Accepted(Received {
                 len: read.len,
                 cut: read.cut,
@@ -80,7 +91,7 @@ impl Datagram for Link {
         if local != LINK_ENDPOINT {
             return Io::Error(ErrorKind::InvalidInput);
         }
-        send_result(self.socket.send(peer, bytes))
+        send_result(self.socket().and_then(|socket| socket.send(peer, bytes)))
     }
 
     fn send_checked(
@@ -94,7 +105,10 @@ impl Datagram for Link {
         if local != LINK_ENDPOINT {
             return CheckedSend::Refused(SendRefusal::Destination);
         }
-        match self.socket.send_checked(peer, bytes, endpoints, time) {
+        let Ok(socket) = self.socket() else {
+            return CheckedSend::Refused(SendRefusal::Destination);
+        };
+        match socket.send_checked(peer, bytes, endpoints, time) {
             CheckedSend::Refused(refusal) => CheckedSend::Refused(refusal),
             CheckedSend::Attempted { result, cutoff } => CheckedSend::Attempted {
                 result: send_result(result),
@@ -108,7 +122,7 @@ impl Datagram for Link {
     }
 
     fn wait_read(&mut self) -> Result<WaitRead, ErrorKind> {
-        match self.socket.wait_read() {
+        match self.socket().and_then(Udp4::wait_read) {
             Ok(UdpWaitRead::Ready) => Ok(WaitRead::Ready),
             Ok(UdpWaitRead::TimedOut) => Ok(WaitRead::TimedOut),
             Ok(UdpWaitRead::Interrupted) => Ok(WaitRead::Interrupted),
@@ -251,8 +265,11 @@ impl Datagram for MountLink<'_> {
         #[cfg(target_os = "linux")]
         {
             map_mount_wait(
-                link.socket
-                    .wait_mount(self.device, self.stop.as_fd(), timeout_ms),
+                link.socket().map_err(|error| error.kind())?.wait_mount(
+                    self.device,
+                    self.stop.as_fd(),
+                    timeout_ms,
+                ),
                 || self.stop.try_read_byte(),
             )
         }

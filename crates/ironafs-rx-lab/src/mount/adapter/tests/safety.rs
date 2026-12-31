@@ -501,7 +501,14 @@ fn guarded_exit_child() {
             interval,
             &watchdog,
             &mut owner,
-            blocking_run(model_config(UID), None, &random, storage, || {}),
+            blocking_run(
+                model_config(UID),
+                None,
+                &random,
+                storage,
+                || {},
+                IdleLink::close,
+            ),
             |owner| {
                 close_owner(owner);
                 closed.fetch_add(1, Ordering::Relaxed);

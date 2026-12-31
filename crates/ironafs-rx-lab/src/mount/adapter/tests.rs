@@ -586,6 +586,71 @@ fn short_write_rejects_original_and_stops_the_runner() {
 }
 
 #[test]
+fn silent_policy_refusal_closes_before_the_owed_write() {
+    let clock = SeededClock::from_seed(4);
+    let random = SeededRng::new(9);
+    for (expired, short) in [(false, false), (true, false), (false, true)] {
+        let armed = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(AtomicUsize::new(0));
+        let withdraw = Arc::new(AtomicBool::new(false));
+        let mut device = Script::new([frame(3, 2, 1, &[0; 16]), frame(3, 3, 1, &[0; 16])]);
+        device.short = short.then_some(2);
+        let armed_at_write = armed.clone();
+        let closed_at_write = closed.clone();
+        device.on_write = Some((
+            2,
+            Box::new(move || {
+                assert!(armed_at_write.load(Ordering::Relaxed));
+                assert_eq!(closed_at_write.load(Ordering::Relaxed), 1);
+            }),
+        ));
+        device.on_stopping = Some(Box::new(move || armed.store(true, Ordering::Relaxed)));
+        let link = IdleLink {
+            advance_on_close: Duration::from_secs(20),
+            ..IdleLink::new(&clock, &closed)
+        };
+        let cell = CellName::new(b"model.invalid").unwrap();
+        with_owner(link, &cell, &clock, &random, |owner| {
+            let mut owner = owner.with_allowed_endpoints(&ENDPOINTS);
+            let observe = |event| {
+                if matches!(event, Submission::Checking) {
+                    if expired {
+                        clock.advance(Duration::from_secs(20)).unwrap();
+                    }
+                    withdraw.store(true, Ordering::Relaxed);
+                }
+            };
+            let mut runner = start(&mut owner, model_config(UID), None, &random).unwrap();
+            runner.blocking = true;
+            runner.close_transport = Some(IdleLink::close);
+            runner.withdraw_policy = Some(withdraw.clone());
+            runner.observe.0 = Some(&observe);
+            let ended = run(&device, &mut runner);
+            if short {
+                assert!(matches!(
+                    ended,
+                    Err(DriverError::ShortSend {
+                        expected: 16,
+                        written: 15
+                    })
+                ));
+            } else {
+                assert_eq!(ended.unwrap().reason, EndReason::CoreStopped);
+            }
+            assert_reply(
+                &lock(&device.writes),
+                2,
+                if expired { -110 } else { -116 },
+                &[],
+            );
+            assert_eq!(lock(&device.frames).len(), 1);
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn silent_start_uses_the_runners_boot_budget() {
     let clock = SeededClock::from_seed(4);
     let random = SeededRng::new(9);

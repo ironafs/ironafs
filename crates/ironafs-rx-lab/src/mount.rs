@@ -7,7 +7,7 @@ use std::{convert::Infallible, fmt, io, time::Duration};
 
 use ironafs_budget::{Account, PROCESS_BYTES};
 use ironafs_client::{Close, Datagram, Owner};
-use ironafs_fuse::driver::{Device, DriverError, Ended};
+use ironafs_fuse::driver::{Device, DriverError, EndReason, Ended};
 #[cfg(any(target_os = "linux", test))]
 use ironafs_fuse::driver::{DirectEnded, StopCause};
 
@@ -51,6 +51,8 @@ pub enum ServeError {
     Driver(DriverError),
     /// Refusal while starting the mount owner.
     Setup(ironafs_vfs::VfsError),
+    /// The blocking core stopped serving.
+    CoreStopped,
     /// Refusal while selecting idle service.
     #[cfg(target_os = "linux")]
     IdleSetup(ironafs_rx::NotSentCause),
@@ -97,6 +99,7 @@ impl fmt::Display for ServeError {
             }
             Self::Driver(error) => error.fmt(out),
             Self::Setup(error) => error.fmt(out),
+            Self::CoreStopped => out.write_str("blocking mount core stopped"),
             #[cfg(target_os = "linux")]
             Self::IdleSetup(reason) => write!(out, "idle service startup refused: {reason:?}"),
             #[cfg(any(target_os = "linux", test))]
@@ -112,9 +115,9 @@ impl fmt::Display for ServeError {
 /// Runs startup, serving and shutdown on one thread inside the serving process.
 ///
 /// The serving callback owns startup and any startup deadline. Its temporary
-/// borrows of the state end before closing. The device stays armed from helper
-/// creation through startup, and closing gets a fresh interval after every
-/// return from the serving callback. This function exits the process.
+/// borrows of the state end before the final cleanup callback. The device
+/// stays armed from helper creation through startup. Cleanup gets a fresh
+/// interval after the serving callback returns. This function exits the process.
 pub fn serve<S>(
     device: impl Device,
     interval: Duration,
@@ -144,7 +147,10 @@ fn serve_prepared<S>(
         helper::Serving::Blocking,
         watchdog,
         |device| {
-            let result = run(state, &device).map(|_| ());
+            let result = run(state, &device).and_then(|ended| match ended.reason {
+                EndReason::CoreStopped => Err(ServeError::CoreStopped),
+                _ => Ok(()),
+            });
             device.arm();
             close(state);
             device.finish(exit_status(result))

@@ -11,6 +11,15 @@ use super::*;
 use crate::model::{ModelLink, Models};
 
 #[test]
+fn closing_link_releases_its_udp_port() {
+    let mut link = Link::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let port = link.port().unwrap();
+    link.close();
+    assert_eq!(link.port().unwrap_err().kind(), ErrorKind::NotConnected);
+    let _replacement = Link::bind(Ipv4Addr::LOCALHOST, port).unwrap();
+}
+
+#[test]
 fn model_link_wait_mount_reports_unsupported() {
     let mut model = ModelLink::new(Models::new().unwrap());
     assert_eq!(model.wait_mount(1), Ok(WaitMount::Unsupported));

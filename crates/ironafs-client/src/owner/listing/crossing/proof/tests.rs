@@ -1082,8 +1082,8 @@ fn veto_while_replaying_a_crossed_node_ends_the_mount() {
             .outcome,
         Err(VfsError::Stale)
     ));
-    assert_eq!(mount.check(HeldReply::Answer), Ok(()));
-    mount.settle(accepted);
+    assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
+    mount.settle(SettledReply::NotAccepted);
     assert!(mount.end());
 }
 

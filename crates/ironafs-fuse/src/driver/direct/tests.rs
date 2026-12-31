@@ -1134,19 +1134,30 @@ fn f97f_receive_end_and_error_preserve_an_observed_stop() {
 }
 
 #[test]
-fn blocking_check_stop_settles_the_discarded_answer() {
-    let (device, mut core) = pair([default_init_frame(), access_frame(2, 1, UID, 0)]);
-    core.stop_on_check = Some((2, StopCause::Signal, false));
-    assert_eq!(
-        serve_pair(&device, &mut core).unwrap().reason,
-        EndReason::CoreStopped
-    );
-    assert_eq!(headers(&device), [(80, 0, 1)]);
-    assert!(lock(&device.events).ends_with(&[
-        Event::Check(Held::Answer),
-        Event::Settle(Settled::NotAccepted),
-        Event::End,
-    ]));
+fn blocking_check_stop_closes_before_the_owed_write() {
+    for (request, held) in [
+        (access_frame(2, 1, UID, 0), Held::Answer),
+        (open_frame(2, FILE, UID, 0), Held::Error),
+    ] {
+        let (device, mut core) = pair([default_init_frame(), request]);
+        core.stop_on_check = Some((2, StopCause::OwnerRefusal, false));
+        let binding = core.binding;
+        let account = Account::new(PROCESS_BYTES);
+        let mut storage = DirectStorage::new(&account).unwrap();
+        // Exhaust the driver's handle numbers so OPEN encodes a local Busy.
+        storage.handles.next = None;
+        let ended = serve_direct_blocking_prepared(&device, &mut core, binding, storage).unwrap();
+        assert_eq!(ended.reason, EndReason::CoreStopped);
+        assert!(lock(&device.events).ends_with(&[
+            Event::Check(held),
+            Event::Arm,
+            Event::Close(StopCause::OwnerRefusal),
+            Event::Settle(Settled::NotAccepted),
+            Event::Write(2),
+            Event::End,
+        ]));
+        assert_eq!(headers(&device), [(80, 0, 1), (16, -116, 2)]);
+    }
 }
 
 #[test]

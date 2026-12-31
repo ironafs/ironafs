@@ -214,17 +214,19 @@ fn run_models(
             adapter::model_config(ids.uid),
             second,
             check,
+            ModelLink::close,
         )
     })
 }
 
-fn run_mount(
+fn run_mount<D: Datagram>(
     device: impl Device,
-    owner: Owner<'_, impl Datagram>,
+    owner: Owner<'_, D>,
     account: &Account,
     config: MountConfig<'_>,
     second: Option<&[u8]>,
     check: impl Fn(),
+    close_transport: fn(&mut D),
 ) -> io::Result<Infallible> {
     let watchdog = WatchdogStorage::new(account).map_err(io::Error::other)?;
     let (mut owner, storage) = adapter::prepare(owner, account).map_err(io::Error::other)?;
@@ -233,7 +235,14 @@ fn run_mount(
         HELPER_INTERVAL,
         &watchdog,
         &mut owner,
-        adapter::blocking_run(config, second, &SystemRandom, storage, &check),
+        adapter::blocking_run(
+            config,
+            second,
+            &SystemRandom,
+            storage,
+            &check,
+            close_transport,
+        ),
         |owner| {
             check();
             close_owner(owner);

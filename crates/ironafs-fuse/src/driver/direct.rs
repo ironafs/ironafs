@@ -412,14 +412,16 @@ pub fn serve_direct_prepared(
         }
         probe = IdleProbe::First;
     };
-    Ok(state.finish_stop(device, core, cause, owed, in_hand, writes_accepted))
+    Ok(state
+        .finish_stop(device, core, cause, owed, in_hand, writes_accepted)
+        .0)
 }
 
 /// Serves a direct mount whose owner stays silent between requests.
 ///
-/// The caller owns teardown. Receive interruption retries without an owner
-/// step and write and negotiation failures retain their original errors.
-/// A stop before claim discards the answer and leaves teardown to the caller.
+/// Receive interruption retries without an owner step. A stop at the check
+/// closes the owner before writing any owed reply. The caller handles teardown
+/// on paths that have no owed stop reply.
 ///
 /// # Errors
 ///
@@ -461,19 +463,22 @@ pub fn serve_direct_blocking_prepared(
             Received::Interrupted => continue,
             Received::End(reason) => break reason,
         };
-        let result = state.serve_frame(device, core, frame);
-        if matches!(
-            &result,
-            Err(FrameEnd::Stop(_, Some(Owed::Error { answered: true, .. })))
-        ) {
-            core.settle(Settled::NotAccepted);
-        }
+        let result = match state.serve_frame(device, core, frame) {
+            Err(FrameEnd::Stop(cause, owed)) => {
+                state.finish_stop(device, core, cause, owed, true, true).1?;
+                break EndReason::CoreStopped;
+            }
+            Err(FrameEnd::Driver(error)) => {
+                core.end();
+                return Err(error);
+            }
+            Ok(result) => result,
+        };
         let stop = core.end();
         match result {
-            Ok(Some(reason)) => break reason,
-            Err(FrameEnd::Driver(error)) => return Err(error),
-            Ok(None) if stop == LoopStep::Continue => (),
-            Ok(None) | Err(FrameEnd::Stop(..)) => break EndReason::CoreStopped,
+            Some(reason) => break reason,
+            None if stop == LoopStep::Continue => (),
+            None => break EndReason::CoreStopped,
         }
     };
     Ok(Ended {
@@ -791,8 +796,8 @@ impl<'a> DirectState<'a> {
         cause: StopCause,
         owed: Option<Owed<'_>>,
         in_hand: bool,
-        mut writes_accepted: bool,
-    ) -> DirectEnded {
+        writes_accepted: bool,
+    ) -> (DirectEnded, Result<(), DriverError>) {
         let cause = cause.prefer(core.stopped());
         device.stopping();
         let finished = in_hand && owed.is_none();
@@ -805,6 +810,7 @@ impl<'a> DirectState<'a> {
         if matches!(&owed, Some(Owed::Error { answered: true, .. })) {
             core.settle(Settled::NotAccepted);
         }
+        let mut write = Ok(());
         if !stopped.cause.terminal() {
             let reply = match owed {
                 Some(Owed::Reply(reply)) => Some(reply),
@@ -832,19 +838,20 @@ impl<'a> DirectState<'a> {
                 None => None,
             };
             if let Some(reply) = reply {
-                writes_accepted &= self.submit(device, reply).is_ok();
+                write = self.submit(device, reply);
                 let _ = core.stopped();
             }
         }
         if in_hand && !finished {
             core.end();
         }
-        DirectEnded {
+        let ended = DirectEnded {
             offered: self.offered,
             negotiated: self.negotiated,
             stopped,
-            writes_accepted,
-        }
+            writes_accepted: writes_accepted && write.is_ok(),
+        };
+        (ended, write)
     }
 
     fn envelope(&self, ingress: Ingress) -> Envelope {

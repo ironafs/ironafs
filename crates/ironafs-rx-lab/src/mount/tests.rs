@@ -58,6 +58,7 @@ struct Core {
     answered: bool,
     overreported: bool,
     before_answer: Box<dyn FnMut()>,
+    stop_at_check: Option<fn()>,
     idle_wait: Option<Box<dyn FnMut(IdleProbe) -> LoopStep>>,
     hold_close: Option<Duration>,
 }
@@ -70,6 +71,7 @@ impl Core {
             answered: false,
             overreported: false,
             before_answer: Box::new(|| {}),
+            stop_at_check: None,
             idle_wait: None,
             hold_close: None,
         }
@@ -126,7 +128,11 @@ impl DirectCore for Core {
     }
 
     fn check(&mut self, _held: Held) -> Result<Option<VfsError>, StopCause> {
-        Ok(None)
+        if self.stop_at_check.is_some() {
+            Err(StopCause::OwnerRefusal)
+        } else {
+            Ok(None)
+        }
     }
 
     fn settle(&mut self, reply: Settled) {
@@ -167,6 +173,9 @@ impl DirectCore for Core {
     }
 
     fn stop(&mut self, cause: StopCause) -> Stopped {
+        if let Some(close) = self.stop_at_check.take() {
+            close();
+        }
         if let Some(hold) = self.hold_close {
             closing_witness();
             thread::sleep(hold);
@@ -952,8 +961,8 @@ fn assert_process(case: &str, code: i32, closed: bool) {
 }
 
 #[test]
-fn owner_closed_after_loop() {
-    for case in ["eof", "enodev", "destroy", "core-stop", "page-overreported"] {
+fn blocking_process_closes_the_owner_and_reports_the_outcome() {
+    for case in ["eof", "enodev", "destroy"] {
         assert_process(case, 0, true);
     }
     for case in [
@@ -961,6 +970,8 @@ fn owner_closed_after_loop() {
         "short-write",
         "receive-error",
         "start-refused",
+        "core-stop",
+        "page-overreported",
     ] {
         assert_process(case, 1, true);
     }
@@ -971,7 +982,7 @@ fn helper_ends_what_hangs() {
     for case in ["start-hangs", "write-hangs", "close-hangs", "no-init"] {
         assert_process(case, 124, false);
     }
-    assert_process("fresh-close", 0, true);
+    assert_process("fresh-close", 1, true);
 }
 
 #[test]

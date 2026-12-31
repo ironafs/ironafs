@@ -3820,3 +3820,75 @@ anchor: self.store.retire_prior_period(live, None);
 change: let _ = live;
 package: ironafs-cache
 test: routes::tests::idle_period_loss_releases_the_pair_before_fresh_funding
+
+# Silent mount claims and shutdown.
+
+guard: an exhausted silent owner samples the deadline before refusing a legacy answer
+file: crates/ironafs-client/src/mount.rs
+anchor: result = result.and(Err(VfsError::Stale));
+change: result = if held == HeldReply::Answer { Err(VfsError::Stale) } else { result.and(Err(VfsError::Stale)) };
+package: ironafs-client
+test: owner::listing::tests::prepared::silent_exhaustion_at_read_claim_preserves_the_deadline
+
+guard: exhaustion first seen in the legacy final drain still claims the deadline
+file: crates/ironafs-client/src/mount.rs
+anchor: claim_time = !idle
+change: claim_time = idle
+package: ironafs-client
+test: owner::listing::tests::prepared::held_answer_and_live_call_stop_on_lasting_refusal
+
+guard: a timely driver replacement cannot mask a silent owner refusal
+file: crates/ironafs-client/src/mount.rs
+anchor: result = result.and(Err(VfsError::Stale));
+change: if held == HeldReply::Answer { result = result.and(Err(VfsError::Stale)); }
+package: ironafs-client
+test: owner::listing::tests::prepared::silent_exhaustion_at_replacement_claim_replaces_busy
+
+guard: silent count exhaustion refuses the held replacement
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: self.record_stop(OwnerStop::CountExhausted);
+change: self.veto = self.idle.is_some(); self.record_stop(OwnerStop::CountExhausted);
+package: ironafs-client
+test: owner::listing::tests::prepared::silent_exhaustion_at_replacement_claim_replaces_busy
+
+guard: silent period exhaustion refuses the held replacement
+file: crates/ironafs-client/src/owner.rs
+anchor: self.latch(OwnerStop::PeriodExhausted);
+change: if self.idle.is_none() { return; } self.latch(OwnerStop::PeriodExhausted);
+package: ironafs-client
+test: owner::listing::tests::prepared::silent_exhaustion_at_replacement_claim_replaces_busy
+
+guard: silent network generation exhaustion refuses the held replacement
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: if advance(&mut self.network).is_none() {
+change: if advance(&mut self.network).is_none() && self.idle.is_some() {
+package: ironafs-client
+test: owner::listing::tests::prepared::silent_exhaustion_at_replacement_claim_replaces_busy
+
+guard: the blocking driver closes the owner before writing the owed refusal
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: state.finish_stop(device, core, cause, owed, true, true).1?;
+change: if let Some(Owed::Error { reply, .. }) = owed { state.submit(device, reply.into_error(Errno::ESTALE))?; } state.finish_stop(device, core, cause, None, true, true).1?;
+package: ironafs-fuse
+test: driver::direct::tests::blocking_check_stop_closes_before_the_owed_write
+
+guard: silent stop after claim closes the transport before the owed write
+file: crates/ironafs-rx-lab/src/mount/adapter.rs
+anchor: let transport = self.close_transport.take();
+change: let transport = self.close_transport.take().filter(|_| !self.blocking);
+package: ironafs-rx-lab
+test: mount::adapter::tests::silent_policy_refusal_closes_before_the_owed_write
+
+guard: silent shutdown reuses the claim deadline verdict
+file: crates/ironafs-client/src/mount.rs
+anchor: .filter(|_| cause == OwnerStop::OwnerRefusal)
+change: .filter(|_| cause == OwnerStop::OwnerRefusal && self.owner.stopped().is_some())
+package: ironafs-rx-lab
+test: mount::adapter::tests::silent_policy_refusal_closes_before_the_owed_write
+
+guard: a blocking core stop fails the serving process
+file: crates/ironafs-rx-lab/src/mount.rs
+anchor: EndReason::CoreStopped => Err(ServeError::CoreStopped),
+change: EndReason::CoreStopped => Ok(()),
+package: ironafs-rx-lab
+test: mount::tests::blocking_process_closes_the_owner_and_reports_the_outcome
