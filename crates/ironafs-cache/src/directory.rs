@@ -120,13 +120,12 @@ impl StatusPhase {
     ) -> bool {
         match self {
             Self::Planning(Some(_)) => {
-                status.kind != Some(ObjectKind::Directory)
-                    || (decision == Decision::Granted
-                        && pinned.is_none_or(|kept| {
-                            !kept.same_object(status)
-                                || kept.version != status.version
-                                || (lower && kept.extent == status.extent)
-                        }))
+                decision == Decision::Granted
+                    && pinned.is_none_or(|kept| {
+                        !kept.same_object(status)
+                            || kept.version != status.version
+                            || (lower && kept.extent == status.extent)
+                    })
             }
             Self::Data {
                 handle: Some(_), ..
@@ -322,10 +321,12 @@ enum Attempt {
 /// tickets and own right. A fresh revalidation authorises only that page.
 /// Reserve the page's records and cookie and fit and encode the reply
 /// before claim. Treat only a complete write as accepted, then publish
-/// the new snapshot and cookies. Spend every drawn mark. Under §5.5, an eligible
-/// fence refusal during answer preparation permits one fresh attempt on
-/// the same request after discarding the candidate; a new Start draws a
-/// new mark. At claim substitute the error or stop, with no retry.
+/// the new snapshot and cookies. Call [`Self::end_snapshot`] after an
+/// accepted fresh Start replaces a kept snapshot. An unaccepted fresh
+/// Start leaves its prior pin alone. Spend every drawn mark. Under §5.5,
+/// an eligible fence refusal during answer preparation permits one fresh
+/// attempt on the same request after discarding the candidate; a new Start
+/// draws a new mark. At claim substitute the error or stop, with no retry.
 #[derive(Debug)]
 pub struct DirectoryStore<'a> {
     account: &'a Account,
@@ -414,12 +415,15 @@ impl<'a> DirectoryStore<'a> {
         self.location.is_kept()
     }
 
-    /// Before routing or refusing an entry, supply all 197 raw words from
-    /// the accepted, ticket-checked entry. Set `may_start` only for the
-    /// qualified read/write layouts with no release flag on the selected
-    /// site. Independently compare the known incarnation values with all
-    /// live handle copies and earlier checked entries of this request and
-    /// report any difference here. Apply [`LocationUse::Retire`] immediately.
+    /// Before using the route or giving any entry, site or route refusal,
+    /// supply all 197 raw words from the accepted, ticket-checked entry.
+    /// Set `may_start` only for qualified read/write layouts whose selected
+    /// site has no release flag. Independently compare the known incarnation
+    /// values with all live handle copies and earlier checked entries of
+    /// this request.
+    /// Set `known_difference` for any such difference or a known read/write
+    /// volume ID that differs from the requesting node's or handle's, even
+    /// without a retained record. Apply [`LocationUse::Retire`] immediately.
     /// After retirement, a known difference still decides. Call
     /// [`Self::end_request`] at teardown before a later request can start a record.
     pub fn observe_location(
@@ -520,7 +524,9 @@ impl<'a> DirectoryStore<'a> {
         self.clear_unused_location();
     }
 
-    /// Ends a snapshot. End its cookies in the owner too. EOF leaves the
+    /// Ends a snapshot. End its cookies in the owner too. Call this after
+    /// an accepted fresh Start replaces the handle's kept snapshot. An
+    /// unaccepted fresh Start leaves the prior pin alone. EOF leaves the
     /// snapshot and its pin live.
     pub fn end_snapshot(&mut self, handle: HandleId) {
         for pin in &mut self.pins {
@@ -719,7 +725,10 @@ impl<'a> DirectoryStore<'a> {
     /// Settle a candidate once after claim and write or when discarded.
     /// Pass true only for the completely accepted kept reply. On success
     /// publish its snapshot and cookies in the owner. On failure discard
-    /// the candidate and preserve any prior snapshot still live.
+    /// the candidate and preserve any prior snapshot still live. If a fresh
+    /// Start is accepted and replaces a kept snapshot, call
+    /// [`Self::end_snapshot`] for that handle after acceptance. An unaccepted
+    /// fresh Start leaves the prior pin alone.
     pub fn settle_start(&mut self, accepted: bool) -> bool {
         let Some(Attempt::Start {
             pin,
@@ -944,6 +953,14 @@ impl<'a> DirectoryStore<'a> {
         }
         if matches!(phase, StatusPhase::Data { .. }) && status.kind != Some(ObjectKind::Directory) {
             ObservationUse::Reject(VfsError::Stale)
+        } else if matches!(phase, StatusPhase::Planning(Some(_)))
+            && status.kind != Some(ObjectKind::Directory)
+        {
+            ObservationUse::Reject(if status.kind.is_none() {
+                VfsError::NotSupported
+            } else {
+                VfsError::Stale
+            })
         } else if phase.refuses(decision) {
             ObservationUse::Reject(VfsError::Access)
         } else if phase.stales(decision, pinned, status, lower) {

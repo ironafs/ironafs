@@ -682,8 +682,8 @@ test: mount::lab::tests::refuses_each_invalid_endpoint_in_either_role
 
 guard: undecided planning defers the continuation refusal
 file: crates/ironafs-cache/src/directory.rs
-anchor: || (decision == Decision::Granted
-change: || (decision != Decision::Denied
+anchor: Self::Planning(Some(_)) => {
+change: Self::Planning(Some(_)) => { let decision = if decision == Decision::Undecided { Decision::Granted } else { decision };
 package: ironafs-cache
 test: directory::tests::undecided_planning_defeats_and_ends_but_leaves_the_fetch_to_decide
 
@@ -1022,3 +1022,87 @@ anchor: if accepted
 change: if (accepted || claimed)
 package: ironafs-cache
 test: directory::tests::seeded_store_matches_open_pin_and_charge_model
+
+guard: a checked unknown continuation planning kind gives NotSupported
+file: crates/ironafs-cache/src/directory.rs
+anchor: ObservationUse::Reject(if status.kind.is_none() {
+change: ObservationUse::Reject(if false {
+package: ironafs-cache
+test: directory::tests::continuation_kind_refusal_precedes_the_listing_decision
+
+guard: a continuation planning kind refusal wins over a listing denial
+file: crates/ironafs-cache/src/directory.rs
+anchor: } else if matches!(phase, StatusPhase::Planning(Some(_)))
+change: } else if matches!(phase, StatusPhase::Planning(Some(_))) && !phase.refuses(decision)
+package: ironafs-cache
+test: directory::tests::continuation_kind_refusal_precedes_the_listing_decision
+
+guard: an eligible open requires a location record
+file: crates/ironafs-cache/src/directory.rs
+anchor: || !self.has_location()
+change: || false
+package: ironafs-cache
+test: directory::tests::open_admission_checks_location_right_and_proof
+
+guard: an eligible open requires the handle's open right
+file: crates/ironafs-cache/src/directory.rs
+anchor: || !live.open_right
+change: || false
+package: ironafs-cache
+test: directory::tests::open_admission_checks_location_right_and_proof
+
+guard: an open needs its own proof without data
+file: crates/ironafs-cache/src/directory.rs
+anchor: || proof.has_data()
+change: || false
+package: ironafs-cache
+test: directory::tests::open_admission_checks_location_right_and_proof
+
+guard: the open status key must be the live key
+file: crates/ironafs-cache/src/directory.rs
+anchor: || status.key != live.key
+change: || false
+package: ironafs-cache
+test: directory::tests::open_admission_checks_location_right_and_proof
+
+guard: the admitted open proof must match the live checks
+file: crates/ironafs-cache/src/directory.rs
+anchor: if !proof.matches(live.key, Operation::ReadDirectory, &live.current, live.now)
+change: if false
+package: ironafs-cache
+test: directory::tests::open_admission_checks_location_right_and_proof
+
+guard: staging requires an eligible open at reply time
+file: crates/ironafs-cache/src/directory.rs
+anchor: || self.open(handle, &reply.live).is_none()
+change: || { let _ = handle; false }
+package: ironafs-cache
+test: directory::tests::fill_staging_checks_open_and_image_proof
+
+guard: the staged image proof must match the live checks
+file: crates/ironafs-cache/src/directory.rs
+anchor: || !proof.matches(
+change: || false && !proof.matches(
+package: ironafs-cache
+test: directory::tests::fill_staging_checks_open_and_image_proof
+
+guard: teardown drops unused location evidence
+file: crates/ironafs-cache/src/directory.rs
+anchor: pub fn end_request(&mut self) {
+change: pub fn end_request(&mut self) { if core::hint::black_box(true) { self.settle_start(false); self.attempt = None; self.retired = false; return; }
+package: ironafs-cache
+test: directory::tests::request_end_drops_an_unused_location
+
+guard: teardown settles and refunds an unaccepted staged Start
+file: crates/ironafs-cache/src/directory.rs
+anchor: pub fn end_request(&mut self) {
+change: pub fn end_request(&mut self) { if core::hint::black_box(true) { self.attempt = None; self.clear_unused_location(); self.retired = false; return; }
+package: ironafs-cache
+test: directory::tests::request_end_refunds_an_unsettled_start
+
+guard: teardown clears an unfinished fill so a later Start can begin
+file: crates/ironafs-cache/src/directory.rs
+anchor: pub fn end_request(&mut self) {
+change: pub fn end_request(&mut self) { if core::hint::black_box(true) { self.settle_start(false); self.clear_unused_location(); self.retired = false; return; }
+package: ironafs-cache
+test: directory::tests::request_end_unblocks_start_after_an_unfinished_fill

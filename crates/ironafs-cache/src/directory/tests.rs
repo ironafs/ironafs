@@ -1421,6 +1421,186 @@ fn open_and_fill_refuse_a_proof_for_another_version_or_incarnation() {
 }
 
 #[test]
+fn open_admission_checks_location_right_and_proof() {
+    let account = Account::new(TRIAL_BYTES);
+    let first = status(key(), 1);
+    let current = live(first.key);
+    let open = proof(first, false);
+    let other = DirectoryStatus {
+        key: CacheKey {
+            file: FileId {
+                vnode: Vnode(20),
+                ..first.key.file
+            },
+            ..first.key
+        },
+        ..first
+    };
+    let no_right = LiveProofs {
+        open_right: false,
+        ..current
+    };
+    let advanced = LiveProofs {
+        current: LiveFence {
+            fence: fence(true),
+            ..current.current
+        },
+        ..current
+    };
+    for (case, location, status, proof, live) in [
+        ("control", true, first, open, current),
+        ("no location", false, first, open, current),
+        ("no right", true, first, open, no_right),
+        ("data proof", true, first, proof(first, true), current),
+        ("different status key", true, other, open, current),
+        ("different live fence", true, first, open, advanced),
+    ] {
+        let mut store = store_in(&account, TRIAL_BYTES, first.key).unwrap();
+        if location {
+            assert_eq!(
+                store.observe_location(Some(&WORDS), true, false),
+                LocationUse::Kept
+            );
+        }
+        let expected = if case == "control" {
+            ObservationUse::Proceed
+        } else {
+            ObservationUse::FreshOnly
+        };
+        assert_eq!(
+            store.admit_open(HANDLE, status, Some(proof), &live),
+            expected,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn fill_staging_checks_open_and_image_proof() {
+    let account = Account::new(TRIAL_BYTES);
+    let first = status(key(), 1);
+    let current = live(first.key);
+    let granted = FillReply {
+        status: first,
+        decision: Decision::Granted,
+        length: 2,
+        index: &INDEX,
+        proof: proof(first, true),
+        live: current,
+    };
+    let other_fence = LiveProofs {
+        current: LiveFence {
+            fence: fence(true),
+            ..current.current
+        },
+        ..current
+    };
+    for (case, reply, expected) in [
+        ("control", granted, ObservationUse::Proceed),
+        (
+            "open right lost",
+            FillReply {
+                live: LiveProofs {
+                    open_right: false,
+                    ..current
+                },
+                ..granted
+            },
+            ObservationUse::FreshOnly,
+        ),
+        (
+            "proof on a different fence",
+            FillReply {
+                proof: proof_at(first, &other_fence, true, CAP),
+                ..granted
+            },
+            ObservationUse::FreshOnly,
+        ),
+    ] {
+        let mut store = store(&account);
+        assert_eq!(
+            store.admit_open(HANDLE, first, Some(proof(first, false)), &current),
+            ObservationUse::Proceed
+        );
+        assert!(store.begin_fill(HANDLE, &current));
+        store.fresh_bytes()[..2].fill(1);
+        assert_eq!(store.fetched_for_start(&reply), expected, "{case}");
+    }
+}
+
+#[test]
+fn request_end_drops_an_unused_location() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = store(&account);
+    assert!(store.has_location());
+    store.end_request();
+    assert!(!store.has_location());
+}
+
+#[test]
+fn request_end_refunds_an_unsettled_start() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = store(&account);
+    let first = status(key(), 1);
+    let live = live(first.key);
+    assert_eq!(
+        store.admit_open(HANDLE, first, Some(proof(first, false)), &live),
+        ObservationUse::Proceed
+    );
+    let base = account.reserved();
+    assert!(store.begin_fill(HANDLE, &live));
+    assert_eq!(stage(&mut store, first, 1), ObservationUse::Proceed);
+    assert_eq!(account.reserved(), base + IMAGE_BYTES);
+    store.end_request();
+    assert_eq!(account.reserved(), base);
+    assert!(store.begin_fill(HANDLE, &live));
+}
+
+#[test]
+fn request_end_unblocks_start_after_an_unfinished_fill() {
+    let account = Account::new(TRIAL_BYTES);
+    let first = status(key(), 1);
+    for reclaim in [false, true] {
+        let mut store = store(&account);
+        let mut live = live(first.key);
+        let base = account.reserved();
+        if reclaim {
+            install_with_cap(&mut store, HANDLE, first, 1, &live, Duration::from_secs(8));
+            assert_eq!(
+                observe(&mut store, first, None, Decision::Denied, false),
+                ObservationUse::Reject(VfsError::Access)
+            );
+            store.release(HANDLE);
+            live.now = seconds(8);
+        }
+        assert_eq!(
+            store.admit_open(
+                HANDLE,
+                first,
+                Some(proof_at(first, &live, false, CAP)),
+                &live
+            ),
+            ObservationUse::Proceed
+        );
+        assert!(!store.begin_reuse(HANDLE, &live));
+        assert!(store.begin_fill(HANDLE, &live));
+        if reclaim {
+            assert_eq!(account.reserved(), base + IMAGE_BYTES);
+            live.now = seconds(9);
+            store.reclaim_expired(live.now);
+            assert_eq!(account.reserved(), base);
+        }
+        assert!(!store.begin_fill(HANDLE, &live), "reclaimed: {reclaim}");
+        store.end_request();
+        assert!(store.begin_fill(HANDLE, &live), "reclaimed: {reclaim}");
+        assert_eq!(
+            stage_at(&mut store, first, 1, &live, CAP),
+            ObservationUse::Proceed
+        );
+    }
+}
+
+#[test]
 fn checked_unknown_kind_defeats_proofs_and_takes_part_in_t8() {
     let account = Account::new(TRIAL_BYTES);
     let first = status(key(), 10);
@@ -1450,6 +1630,44 @@ fn checked_unknown_kind_defeats_proofs_and_takes_part_in_t8() {
         ),
         ObservationUse::Retire,
     );
+}
+
+#[test]
+fn continuation_kind_refusal_precedes_the_listing_decision() {
+    let account = Account::new(TRIAL_BYTES);
+    let first = status(key(), 10);
+    for (kind, planning_error) in [
+        (None, VfsError::NotSupported),
+        (Some(ObjectKind::File), VfsError::Stale),
+    ] {
+        let changed = DirectoryStatus { kind, ..first };
+        for decision in [Decision::Undecided, Decision::Denied] {
+            for data in [false, true] {
+                let mut store = store(&account);
+                install(&mut store, HANDLE, first, 1);
+                let pin = store.pin(HANDLE).unwrap();
+                let (result, error) = if data {
+                    store.fresh_bytes()[..2].fill(1);
+                    (
+                        store.fetched_for_page(HANDLE, changed, decision, fence(false), 2),
+                        VfsError::Stale,
+                    )
+                } else {
+                    (
+                        observe(&mut store, changed, Some(HANDLE), decision, false),
+                        planning_error,
+                    )
+                };
+                assert_eq!(
+                    result,
+                    ObservationUse::Reject(error),
+                    "{kind:?}, {decision:?}, data: {data}"
+                );
+                assert!(store.image(pin.slot).unwrap().defeated);
+                assert!(store.opens.iter().flatten().next().unwrap().defeated);
+            }
+        }
+    }
 }
 
 #[test]

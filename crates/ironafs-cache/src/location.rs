@@ -28,11 +28,14 @@ pub struct TrialLocation {
 }
 
 impl TrialLocation {
-    /// Compares an accepted entry after its ticket passes and before route
-    /// refusal. A failed ticket supplies no words. The owner establishes
-    /// layout qualification, absence of release flags and any known
-    /// difference against live handles or earlier entries. Use the fresh
-    /// location pair for routing and retain the deciding evidence for claim.
+    /// Compares an accepted entry after its ticket passes and before any
+    /// site or route refusal. A failed ticket supplies no words. The owner
+    /// establishes layout qualification, absence of release flags and any
+    /// known difference against live handles or earlier entries. Set
+    /// `known_difference` also when a known read/write volume ID differs
+    /// from the requesting node's or handle's, even without a retained
+    /// record. Use the fresh location pair for routing and retain the
+    /// deciding evidence for claim.
     pub fn observe(
         &mut self,
         words: Option<&[u32; LOCATION_WORDS]>,
