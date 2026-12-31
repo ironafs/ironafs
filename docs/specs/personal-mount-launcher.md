@@ -172,10 +172,9 @@ apply in full.
    §5.12. For the parent require both CPU, address-space and data
    limits unlimited, both stack limits at least 8 MiB and both
    descriptor limits at least 64. Reserve both mountinfo buffers
-   and their bounded record storage, the cut state and diagnostics
-   before acquiring the lock. Refuse reservation failure. Keep
-   them through cleanup. File-size limits need no override because
-   §7 confines parent writes to the last act. **UNVERIFIED (QL2)**.
+   and their bounded record storage and the cut state before
+   acquiring the lock. Refuse reservation failure. Keep them
+   through cleanup. **UNVERIFIED (QL2)**.
    Native pressure tests must show these minima suffice. [OWN]
 
 ### 5.5 Signal mask
@@ -196,8 +195,9 @@ apply in full.
 1. With the mask in place, set SIGINT, SIGTERM, SIGHUP and SIGCHLD to
    `SIG_DFL` with flags zero. Read back defaults and no SIGCHLD
    auto-reap. Install no handler. Check that the four are absent
-   from both §5.2 masks. Allow ignored dispositions for other
-   blocked signals. The fault signals must not be ignored. Accept
+   from the ignored and caught masks (`SigIgn` and `SigCgt` in §5.2).
+   Allow ignored dispositions for other blocked signals. The fault
+   signals must not be ignored. Accept
    only the pinned std startup dispositions for `SIGBUS` and
    `SIGSEGV` as caught. **UNVERIFIED (QL1, QL4)**. Measure that
    startup profile and closed-peer protection on the installed build.
@@ -287,8 +287,8 @@ apply in full.
    blocking serve wait with its remaining timeout. Clear the timeout
    and restore nonblocking before the next step. Refuse a failed
    transition or write. **UNVERIFIED (QL4)**. Prove closed-peer errors
-   on both peers and fd 2 without signal death. ADR 0020 excludes
-   direct SIGPIPE control and a `MSG_NOSIGNAL` fallback.
+   on both control peers and the worker's fd 2 without signal death.
+   ADR 0020 excludes direct SIGPIPE control and a `MSG_NOSIGNAL` fallback.
    [First mount §5.4a point 4: OWN for the stream route]
 
 ### 5.9 Live stdio at exit
@@ -346,8 +346,9 @@ apply in full.
    [ADR 0004 L3: Firm;
    ADR 0005 sheet 15 and ADR 0020 decision 4: Working]
 
-2. From entry to `mount` until confirmed gone, take every fact about
-   the target and its ancestry from `/proc/self/mountinfo` alone.
+2. From the moment the `mount` call is entered until the attachment
+   is confirmed gone, take every fact about the target and its
+   ancestry from `/proc/self/mountinfo` alone.
    No walk, stat, open or directory listing of that path while the
    rule applies. Keep the namespace comparison of §5.2 and the
    original lock. Read at most 1 MiB and 4,096 records, with lines
@@ -441,7 +442,7 @@ apply in full.
    |---|---|
    | Std argument and environment, working directory and wall sample, short sleep | P/W. Exact exec arguments, chosen environment, unchanged due time and clocks on return. |
    | Std file read/metadata, read_link, read_dir, descriptor clone and close | P/W. Bounded read-only proc files, qualified proc links and referent metadata, and exact `/proc/self/fd` and retained-target listings. W checks the immediate settings directory by path under ADR 0020 decision 1. P uses safe std file try-lock and verifies both modes and busy refusal. |
-   | Std Unix streams, stdio, spawn, process group, child try-wait and kill, diagnostic write and exit status | P/W for I/O; P only for spawn and custody. Prove paired stream type by creation and inheritance, modes, closed-peer operation and §§5.6, 5.8 and 7 outcomes. |
+   | Std Unix streams, stdio, spawn, process group, child try-wait and kill, worker diagnostics and parent exit status | P/W for control, W for diagnostics and P for spawn, custody and verdict status. Prove paired stream type by creation and inheritance, modes, closed-peer operation and §§5.6, 5.8 and 7 outcomes. |
 
 ### 5.13 Detach scope
 
@@ -464,27 +465,21 @@ apply in full.
 ## 7. Errors and failure
 
 1. Dispose of launch descriptors on refusal. Apply first mount §5.4a
-   for cancellation, cut and timing. Before any parent diagnostic
-   write, decide and freeze the end and release the lock and all
-   device and control fds. If an attachment or a worker may remain,
-   use the verdict status alone and let the fixture report it and
-   complete teardown. Never resume. [ADR 0020 decisions 4, 16–18:
+   for cancellation, cut and timing. Decide the end and release the
+   lock and all device and control fds before exit. Never resume.
+   [ADR 0020 decisions 4, 16–18:
    Working for 4, Firm for 16–18]
-2. The parent keeps a fixed record of result, detach, reap and time.
-   Exit 0 means confirmed clean end. Otherwise exit
+2. The parent's only report is its exit status. Exit 0 means
+   confirmed clean end. Otherwise exit
    `1 + detach + 3*reap + 9*time`. For detach and reap use 0 for
    not needed, 1 for confirmed and 2 for unconfirmed. For time use
-   0 for known and 1 for unconfirmed. The fixture also records
-   caller failure independently. As its last act before exit, if
-   both resources are settled, time is known and fd 2 was validated,
-   make one write to fd 2 of `result=<clean or failed> detach=D reap=R time=T`
-   and a newline. Use the same numeric values as the status and a
-   96-byte cap. On a clock fault use the exit status immediately.
-   No retry. An output error or block cannot delay the cut
-   or change that verdict. The fixture treats failure to obtain a
-   status as an unsuccessful run. **UNVERIFIED (QL1, QL4)**.
-   Qualify the status through sudo and the write behaviour on the
-   pinned build. [OWN]
+   0 for known and 1 for unconfirmed. The fixture decodes the status,
+   prints failures and cleanup outcomes, and records caller failure
+   independently. It completes teardown if needed and counts a
+   missing status as an unsuccessful run. The parent never writes
+   to fd 2, including panic or library messages, as tested by
+   tracing those paths with a full pipe. **UNVERIFIED (QL1, QL4)**.
+   Qualify the status through sudo on the pinned build. [OWN]
 
 ## 8. Security
 
@@ -558,7 +553,7 @@ No new wire decoder. Apply ADR 0005 §6 to owned foreign-result validation.
 | Mask, relay and loop (§§5.5–5.7) | M/E/H, ABI | Exercise sudo stop relay before spawn, at mount entry and at service. Stage pending stop at the spawn check. Deliver timer, CPU, file-size and job-control signals at the signal seam. Check exact mask and worker group. Flood stops during grace and after cut. Check capped sleeps. | Allow unsafe relay, omit a required mask bit, spawn on pending stop, inherit the parent's group or use a signal wait during grace or reap. Run mask faults at the mask assertion only. Personal stop owns drain and interruption plants. |
 | Custody (§5.6) | M/E/H, ABI | Enter with SIGCHLD or a stop signal ignored and check the corresponding default after masking. Supply separate EINTR and non-EINTR child wait errors. Assert Owned survives EINTR and Lost bars a kill. | Omit the staged disposition reset, lose custody on EINTR, signal after loss or use a bare PID at the handle check. Personal stop owns cut ordering. |
 | Descriptor entry and ready (§5.8) | M/E/H | At each audit inject an extra fd, an fd 2 with `FD_CLOEXEC` set, or missing stdio that a listing could reuse. Include a leak past worker spawn. Observe listing closure and fill the ready direction before ready. Assert audit refusal, listing closure and prompt nonblocking ready failure respectively. | List before standard fd validation, accept the extra fd or fd 2 flag, retain the listing descriptor or use blocking ready. Personal stop owns device and peer closure and the isolated unsuppressed closed-peer control. |
-| Originals and output (§5.9, §7) | E/H | Drop a clone and observe the original until exit. Capture the worker notice's fd in isolation from the control protocol. Fill fd 2 and clear nonblocking on a shared description. Observe fd ownership at the sole parent write and the exit-only result when the end is uncertain. | Count clone drop as original closure, omit or send the notice to stdout, write before release or write on an uncertain end. Run wrong-fd output only in the isolated capture. Personal stop owns cutoff timing under blocked output and the process-start trace. |
+| Originals and output (§5.9, §7) | E/H | Drop a clone and observe the original until exit. Capture the worker notice's fd in isolation from the control protocol. Fill the pipe on fd 2 and leave its reader open and idle. Require prompt parent exit with the encoded status. Trace a parent panic and a library failure separately with the same full pipe and require no fd 2 write. | Count clone drop as original closure, omit or send the worker notice to stdout, or make the parent write to fd 2. Run wrong-fd worker output only in the isolated capture. Personal stop owns cutoff timing and the process-start trace. |
 | Lock (§5.10) | E/H | A qualified root holder takes each lock mode separately. Assert immediate busy refusal. In the broken setup try both modes as the other uid and fail qualification. Substitute a FIFO and require prompt refusal. Replace the lock with another compliant inode before the retry walk. Probe competing lock acquisition during cleanup before its decision. | Block or continue on busy, qualify the other-uid setup, open the FIFO blocking, skip the post-lock identity check or release before the cleanup decision. Assert at the named open, lock or identity step. |
 | Target (§§5.10–5.11) | M/E/H | Swap the empty retained target's name with an occupied directory between open and listing. Assert the listing still reports the retained directory empty. Use an empty replacement for the final identity refusal. Stage a non-private ancestor or conflicting before-mount topology separately and refuse before target access. Refuse linked, occupied, dot, overlong and out-of-alphabet targets. | List by target name, skip the final identity check, accept non-private or conflicting preflight topology, or admit one of the forbidden paths. The listing assertion precedes the final rewalk. |
 | Admission, settings and model (§2, §5.10) | M/E/H | Run ADR 0020's unmanaged, one-file and model cases including daemon marker survival. Inject sheet 8 failure after valid settings and role checks, before ready. Assert the matching local fence, read identity, tuple rejection or refusal before ready. | Skip an absence or live fence, read settings as root, allow a bad tuple or stale permit, or ignore entropy failure or use a fallback. Originals and output owns the notice. |
@@ -613,7 +608,7 @@ measurements.
 | QL1. Installed entry and relay | Does the pinned sudo/session/loader profile enforce §§5.1 and 5.7, including literal argv selection, no unmasked fatal or stopping relay, and the verdict status? Trace each denial and the exec-to-mask interval on each build. |
 | QL2. Proc and budgets | Does the pinned proc view satisfy all selected fields, links, descriptor shapes and host identities in §§5.2–5.4 and 5.8? Compare with independent observations and measure preflight and cleanup at the stated resource minima, under the stated schedule and timer profile. |
 | QL3. Dump and ID reset | With the required zero reset setting and limits, do both exec and ID setter sequences satisfy #394? Exercise a working marker collector, both collection modes, and trace and device-access denial across each interval. |
-| QL4. Safe std actions | Does std implement the prescribed custody, original fd life, wait, closed-peer and last-write rules? Trace PID churn, stdio and child setup, closed peers, blocked output and safe library return values on each build. |
+| QL4. Safe std actions | Does std implement the prescribed custody, original fd life, wait and closed-peer rules? Trace PID churn, stdio and child setup, closed peers and safe library return values on each build. Check §7's no-write rule with a full pipe. |
 | QL5. Lock and attachment | Do the stated lock, anchored listing and before/after mountinfo predicates identify the same object and convey only claimed authority? Compare device/inode and all selected records against outside observations with §10.5's races and refusals. |
 | QL6. Headers and ABI | Do the proposed ordered headers and per-site assumptions hold on each GNU and musl triple? Run ADR 0005's native type, constant, signature and layout controls, including the capability bit, reserved signals, signal layouts, flags and errno paths. |
 | First mount Q1, Q9, Q10 | Run the cited held-write, hostile path and ordinary-host identity cases and measure parent loss and every stop budget interval separately on each exact candidate. Blocks ordinary hosting even with models. |
