@@ -577,6 +577,9 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
     /// Checks current authority and the settled entry ticket before deciding
     /// whether to ask for the address. Supply the original deadline and the
     /// retained identity evidence. Act on the entry only after this check.
+    /// An identity refusal releases staging. The pending hand-off keeps its
+    /// serial for the claim recheck. A later [`Self::admit`] of the same
+    /// qualification returns `Ok(false)` if it passes the other checks.
     ///
     /// # Errors
     /// Applies [`Self::check`]'s error order before comparing any entry
@@ -590,7 +593,11 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
     ) -> Result<(), RouteError> {
         self.check(live, deadline).map_err(RouteError::Request)?;
         let index = self.settled_index(entry)?;
-        self.compare_entry(index, identity, entry.values, entry.site.is_some())
+        let result = self.compare_entry(index, identity, entry.values, entry.site.is_some());
+        if matches!(result, Err(RouteError::Identity(_))) {
+            self.active.staging = None;
+        }
+        result
     }
 
     fn settled_index(&mut self, entry: &Entry<'_>) -> Result<usize, RouteError> {
@@ -808,11 +815,11 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
     /// Selects an exact-name slot and checks the request's identity evidence
     /// before exposing a serial. Supply the original deadline as for
     /// [`Self::check`]. A new borrow requires at least three boot seconds of
-    /// authority. Startup uses fresh evidence. At claim, repeat the decision
-    /// for a borrow already held, using the deciding evidence even after
-    /// the handle was finished. See [`Self::check`] for which replies need
-    /// route verification. Fresh qualification keeps its own tickets through
-    /// claim and cannot acquire a borrow there.
+    /// authority. Startup uses fresh evidence. This method can borrow a pair
+    /// admitted earlier in the same request. At claim, call it only to verify
+    /// a borrow already held, using the deciding evidence even after the
+    /// handle was finished. Fresh qualification uses its own tickets through
+    /// claim. See [`Self::check`] for which replies need route verification.
     ///
     /// # Errors
     /// As for [`Self::check`], or a deciding identity refusal. Stop at the

@@ -166,6 +166,58 @@ fn claim_rechecks_the_original_refusal() {
 }
 
 #[test]
+fn entry_refusal_releases_staging_and_keeps_the_claim_ticket() {
+    let account = Account::new(4096);
+    let fresh = account.reserve(64).unwrap();
+    let now = live(5 * SECOND);
+    let end = deadline(20 * SECOND);
+    let mut routes = routes(&account, 100 * SECOND);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
+    let input = replies(ROOT, 1, SECOND);
+    let identity = IdentityCheck {
+        open: Some(values(2)),
+        ..input.check
+    };
+    let serial = stage_first_send(&mut request, &input.entry)
+        .unwrap()
+        .unwrap();
+    assert_eq!(account.reserved(), 64 + 240);
+    let refused = Err(RouteError::Identity(IdentityRefusal::Open));
+    assert_eq!(
+        request.check_entry(&input.entry, identity, &now, end),
+        refused
+    );
+    let after_refusal = account.reserved();
+
+    let mut request = routes.request().unwrap();
+    assert_eq!(
+        request.first_send(input.entry.key, &input.entry.call),
+        Ok(Some(serial)),
+        "the pending hand-off keeps its serial"
+    );
+    assert_eq!(
+        request.check_entry(&input.entry, identity, &now, end),
+        refused,
+        "claim recheck"
+    );
+    assert_eq!(
+        request.admit(&input, &now, end),
+        Ok(false),
+        "dropping the evidence cannot keep the pair"
+    );
+    assert_eq!(
+        after_refusal, 64,
+        "entry refusal releases staging immediately"
+    );
+    assert_eq!(account.reserved(), 64);
+    assert_eq!(
+        request.select(input.entry.key, input.check, &now, end),
+        Ok(None)
+    );
+    drop(routes.finish_request().unwrap());
+}
+
+#[test]
 fn ended_borrow_defeats_and_cancels_the_staged_entry() {
     let account = Account::new(4096);
     let now = live(5 * SECOND);
@@ -184,34 +236,15 @@ fn ended_borrow_defeats_and_cancels_the_staged_entry() {
             .unwrap()
             .unwrap();
         borrow_root(&mut request, &selected, end, serial);
-        assert_eq!(
-            request.check(&live(6 * SECOND), end),
-            Ok(deadline(cap * SECOND)),
-            "sample at {check_at}s, initial borrow cap"
+        assert_ended_borrow_cancels_staged_entry(
+            &mut request,
+            deadline(cap * SECOND),
+            end,
+            &live(check_at * SECOND),
+            expected,
+            observe_first,
+            format_args!("sample at {check_at}s, borrow cap at {cap}s"),
         );
-        let entry = replies(OTHER, 2, 6 * SECOND).entry;
-        stage_first_send(&mut request, &entry).unwrap().unwrap();
-        assert_eq!(
-            account.reserved(),
-            64 + 480,
-            "sample at {check_at}s, staged"
-        );
-        let expired = live(check_at * SECOND);
-        if observe_first {
-            request.observe(&expired);
-            assert_eq!(account.reserved(), 64 + 240, "storage ended at {check_at}s");
-        }
-        assert_eq!(
-            request.check(&expired, end),
-            Err(expected),
-            "sample at {check_at}s"
-        );
-        assert_eq!(
-            account.reserved(),
-            64 + 240,
-            "sample at {check_at}s, borrow cap at {cap}s"
-        );
-        assert!(request.active.pending.is_none(), "sample at {check_at}s");
     }
 }
 
@@ -291,13 +324,7 @@ fn ended_binding_cannot_supply_the_entry_comparison() {
     let end = deadline(20 * SECOND);
     let mut routes = routes(&account, 100 * SECOND);
     let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
-    let serial = install(&mut request, &replies(ROOT, 1, SECOND), &now)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        request.select(key(ROOT), IdentityCheck::new(false), &now, end),
-        Ok(Some(serial))
-    );
+    install_and_borrow_root(&mut request, &now, end);
     request.routes.places.first_mut().unwrap().ended = true;
     assert_eq!(
         request.compare_entry(1, IdentityCheck::new(false), values(2), true),
