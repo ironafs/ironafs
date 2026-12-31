@@ -19,14 +19,6 @@ fn owner<'a>(rig: &'a Rig, account: &'a Account) -> Owner<'a, Script> {
     crossing::trial_owner(rig.owner(), &rig.time, account, &UnexpectedCutoff)
 }
 
-fn config(rig: &Rig) -> MountConfig<'_> {
-    MountConfig {
-        context: ContextId(1),
-        generation: CredentialGeneration(1),
-        ..rig.mount_config(&[FILE])
-    }
-}
-
 fn trial<'a, 'r>(rig: &'r Rig, owner: &'a mut Owner<'r, Script>) -> Runner<'a, 'r> {
     trial_for(rig, owner, false)
 }
@@ -51,7 +43,7 @@ fn configured<'a, 'r>(
 ) -> Result<Runner<'a, 'r>, VfsError> {
     MountRunner::start_routes(
         owner,
-        config(rig),
+        crossing::trial_config(rig.frames.name, BINDING),
         names,
         (17, 11),
         Mint::new(),
@@ -128,7 +120,7 @@ fn geometry_and_reader_precede_io() {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut owner = owner(&rig, &account);
-        let mut cfg = config(&rig);
+        let mut cfg = crossing::trial_config(rig.frames.name, BINDING);
         let mut names = NAMES;
         match bad {
             0 => names = &[],
@@ -189,7 +181,7 @@ fn fill(rig: &Rig, mount: &mut Runner<'_, '_>) {
 
 fn edge(rig: &Rig, fresh_second: bool) {
     rig.script.would_block();
-    replay::queue_holder(rig, TARGET);
+    queue_holder(rig, TARGET);
     if fresh_second {
         rig.queue_location(&second_entry(rig, VOLUME + 2), Some(&rig.frames.replies[1]));
     }
@@ -542,7 +534,7 @@ fn no_room_held_on_local_refusal_failed_start_or_stopped_drop() {
         assert!(
             MountRunner::start_routes(
                 &mut service,
-                config(&other),
+                crossing::trial_config(other.frames.name, BINDING),
                 if single { &NAMES[..1] } else { NAMES },
                 (18, 11),
                 Mint::new(),
@@ -746,20 +738,29 @@ fn model(rig: &Rig, mount: &mut Runner<'_, '_>, plain: bool) {
 
 // Move the clock inside the selected hand-off, before the socket's post sample.
 fn expire_on(rig: &Rig, opcode: u32, ordinal: usize) {
-    fn arm(io: &Script, time: Arc<Time>, opcode: u32, ordinal: usize) {
-        let trace = io.clone();
-        io.after_next_send(move || {
-            let writes = trace.writes();
-            let packet = writes.last().unwrap();
-            let hit = packet[20] == 1 && packet[28..32] == opcode.to_be_bytes();
-            if hit && ordinal == 1 {
-                time.advance(Duration::from_secs(3));
-            } else {
-                arm(&trace, time, opcode, ordinal - usize::from(hit));
-            }
-        });
-    }
-    arm(&rig.script, rig.time.clone(), opcode, ordinal);
+    let time = rig.time.clone();
+    after_request_send(&rig.script, opcode, ordinal, move || {
+        time.advance(Duration::from_secs(3));
+    });
+}
+
+fn after_request_send(
+    script: &Script,
+    opcode: u32,
+    ordinal: usize,
+    effect: impl FnOnce() + 'static,
+) {
+    let wire = script.clone();
+    script.after_next_send(move || {
+        let writes = wire.writes();
+        let packet = writes.last().unwrap();
+        let hit = packet[20] == 1 && packet[28..32] == opcode.to_be_bytes();
+        if hit && ordinal == 1 {
+            effect();
+        } else {
+            after_request_send(&wire, opcode, ordinal - usize::from(hit), effect);
+        }
+    });
 }
 
 #[test]
@@ -839,7 +840,7 @@ fn earliest_of_two_borrows_wins_in_both_orders() {
         }
         let before = rig.calls().len();
         rig.script.would_block();
-        replay::queue_holder(&rig, TARGET);
+        queue_holder(&rig, TARGET);
         if let Some(offset) = offset {
             receive_before_end(&rig, end);
             rig.fs(&rig.directory(31).0);
@@ -934,7 +935,7 @@ fn blocked_entry_does_not_start_the_age_clock() {
                 time.advance(Duration::from_millis(300));
                 queue_body(&send, entry_call, endpoint(0), &frames[0]);
                 let address = send.clone();
-                lifecycle::after_request_send(&send, 533, move || {
+                after_request_send(&send, 533, 1, move || {
                     time.advance(Duration::from_millis(200));
                     queue_body(&address, entry_call + 1, endpoint(0), &frames[1]);
                     queue_body(&address, file_call, endpoint(2), &frames[2]);
@@ -986,7 +987,7 @@ fn aborted_entry_releases_candidate_before_error_write() {
             if at_address {
                 rig.queue_location(&rig.frames.replies[0], None);
             }
-            admission::abort_location(&rig);
+            rig.abort_location();
             refused(attributes(&rig, &mut mount), VfsError::Protocol);
             assert_eq!(account.reserved(), base + FRESH);
             finish(&mut mount, HeldReply::Answer, ACCEPTED);

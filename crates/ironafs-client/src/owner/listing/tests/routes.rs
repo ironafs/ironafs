@@ -25,8 +25,8 @@ fn live(owner: &mut Owner<'_, impl Datagram>) -> LiveRoute {
     owner.live_route().unwrap()
 }
 
-fn limited(site: &TestSite) -> Owner<'_, Socket> {
-    let mut owner = site.owner().with_send_limit(
+fn sending(site: &TestSite) -> Owner<'_, Socket> {
+    site.owner().with_send_limit(
         SendLimit::new(
             LOCATION,
             FILE,
@@ -36,8 +36,12 @@ fn limited(site: &TestSite) -> Owner<'_, Socket> {
             &Stop,
         )
         .unwrap(),
-    );
-    setup(&mut owner, 13);
+    )
+}
+
+fn limited(site: &TestSite, id: u64) -> Owner<'_, Socket> {
+    let mut owner = sending(site);
+    setup(&mut owner, id);
     owner
 }
 
@@ -69,7 +73,7 @@ fn snapshot_takes_no_route_without_the_sending_mark() {
 #[test]
 fn snapshot_uses_live_generations_and_policy_scope() {
     let site = TestSite::new();
-    let mut owner = limited(&site);
+    let mut owner = limited(&site, 13);
     let baseline = live(&mut owner);
     assert_eq!(baseline.owner, 13);
     assert_eq!(baseline.endpoint, 7);
@@ -196,7 +200,7 @@ fn snapshot_samples_once_and_applies_the_existing_clock_cutoff() {
 #[test]
 fn snapshot_uses_both_live_links_and_sending_mark() {
     let site = TestSite::new();
-    let mut owner = limited(&site);
+    let mut owner = limited(&site, 13);
     let (location, file) = qualify(&mut owner);
     let snapshot = live(&mut owner);
     let file_link = snapshot.file.unwrap();
@@ -256,7 +260,7 @@ fn snapshot_hides_closing_unpermitted_and_missing_links() {
         "endpoint",
         "service",
     ] {
-        let mut owner = limited(&site);
+        let mut owner = limited(&site, 13);
         let (location, file) = qualify(&mut owner);
         match guard {
             "closing" => owner.enter_closing(),
@@ -289,7 +293,7 @@ fn snapshot_hides_closing_unpermitted_and_missing_links() {
 fn snapshot_hides_links_at_the_current_endpoint_policy() {
     let site = TestSite::new();
     let location_only = [Peer(LOCATION.into())];
-    let mut owner = limited(&site);
+    let mut owner = limited(&site, 13);
     qualify(&mut owner);
     owner.allowed_endpoints = Some(&location_only);
     let filtered = live(&mut owner);
@@ -390,7 +394,7 @@ fn snapshot_keeps_deferred_links_through_claim_but_refuses_sends() {
 #[test]
 fn live_facts_during_a_call_use_the_supplied_stamp_and_current_fence() {
     let site = TestSite::new();
-    let mut owner = limited(&site);
+    let mut owner = limited(&site, 13);
     let (_, file) = qualify(&mut owner);
     owner
         .begin(site.read(file, Server::File, Duration::from_secs(1)))
@@ -468,7 +472,7 @@ fn snapshot_reports_stop_during_link_comparison() {
         (4, u64::MAX, OwnerStop::CountExhausted, u64::MAX),
     ] {
         let watch = Arc::new(StopOnRepeat::default());
-        let mut owner = limited(&site).with_idle_service(watch.clone()).unwrap();
+        let mut owner = limited(&site, 13).with_idle_service(watch.clone()).unwrap();
         qualify(&mut owner);
         owner.count = count;
         watch.arm_after(clear_probes);
@@ -495,7 +499,7 @@ fn snapshot_reports_stops_before_touching_the_clock() {
         OwnerStop::Shutdown,
     ] {
         let site = TestSite::new();
-        let mut owner = limited(&site)
+        let mut owner = limited(&site, 13)
             .with_idle_service(Arc::new(Flag::default()))
             .unwrap();
         owner.latch(cause);
@@ -506,7 +510,7 @@ fn snapshot_reports_stops_before_touching_the_clock() {
         );
     }
     let site = TestSite::new();
-    let mut owner = limited(&site);
+    let mut owner = limited(&site, 13);
     owner.close(crate::Close::Shutdown);
     owner.route_identity = None;
     site.clock.set_failing(ironafs_time::ClockKind::Boot, true);
@@ -519,17 +523,7 @@ fn snapshot_reports_stops_before_touching_the_clock() {
 #[test]
 fn snapshot_requires_settings_and_a_permit_before_sampling() {
     let site = TestSite::new();
-    let mut owner = site.owner().with_send_limit(
-        SendLimit::new(
-            LOCATION,
-            FILE,
-            MARK,
-            END,
-            site.clock.sample().unwrap(),
-            &Stop,
-        )
-        .unwrap(),
-    );
+    let mut owner = sending(&site);
     site.clock.set_failing(ironafs_time::ClockKind::Boot, true);
     assert!(matches!(
         owner.live_route(),
@@ -546,19 +540,8 @@ fn snapshot_requires_settings_and_a_permit_before_sampling() {
 #[test]
 fn snapshot_owner_identity_is_fixed_even_when_link_numbers_match() {
     let sites = [TestSite::new(), TestSite::new()];
-    let mut first = limited(&sites[0]);
-    let mut second = sites[1].owner().with_send_limit(
-        SendLimit::new(
-            LOCATION,
-            FILE,
-            MARK,
-            END,
-            sites[1].clock.sample().unwrap(),
-            &Stop,
-        )
-        .unwrap(),
-    );
-    setup(&mut second, 14);
+    let mut first = limited(&sites[0], 13);
+    let mut second = limited(&sites[1], 14);
     assert_eq!(
         first.set_route_identity(14, 12, BindingId(6)),
         Err(NotSentCause::Admission)
@@ -580,7 +563,7 @@ fn snapshot_owner_identity_is_fixed_even_when_link_numbers_match() {
 #[test]
 fn snapshot_fence_includes_the_gap_detected_by_its_own_sample() {
     let site = TestSite::new();
-    let mut owner = limited(&site)
+    let mut owner = limited(&site, 13)
         .with_idle_service(Arc::new(Flag::default()))
         .unwrap();
     qualify(&mut owner);
@@ -659,7 +642,7 @@ fn snapshot_keeps_the_location_link_before_file_admission_and_after_closing() {
 fn snapshot_refuses_a_different_policy_cell() {
     let cell = ironafs_config::CellName::new(b"replacement.example").unwrap();
     let site = TestSite::new();
-    let mut owner = limited(&site);
+    let mut owner = limited(&site, 13);
     let mut context = owner.permit().unwrap();
     context.cell = &cell;
     owner.close(crate::Close::Policy(Some(Policy::new(

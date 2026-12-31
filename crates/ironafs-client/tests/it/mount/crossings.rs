@@ -386,9 +386,16 @@ fn text_status(rig: &Rig, text: &[u8], masks: [u32; 2]) -> Vec<u8> {
 }
 
 fn queue_selection(rig: &Rig) {
+    rig.queue(&[]);
+    queue_holder(rig, TARGET);
+}
+
+fn queue_holder(rig: &Rig, target: &[u8]) {
     let (holder, directory) = rig.directory(21);
-    let text = text_status(rig, TARGET, [8; 2]);
-    rig.queue(&[&holder, &directory, &text, &data_body(TARGET, &text)]);
+    let text = text_status(rig, target, [8; 2]);
+    for body in [&holder, &directory, &text, &data_body(target, &text)] {
+        rig.fs(body);
+    }
 }
 
 fn queue_edge(rig: &Rig, second: &[u8]) {

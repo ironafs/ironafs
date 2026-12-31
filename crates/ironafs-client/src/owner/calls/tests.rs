@@ -479,15 +479,19 @@ fn rejected_wait_construction_starts_callback_recovery_at_its_stamp() {
     assert!(owner.stopped().is_none());
 }
 
-#[test]
-fn ticket_binding_checks_each_compact_wire_field() {
+fn location_ticket() -> Ticket {
     let site = Site::new();
     let mut owner = site.owner();
     let connection = open(&mut owner, Server::Location);
     owner
         .begin(site.read(connection, Server::Location, Duration::from_secs(2)))
         .unwrap();
-    let ticket = owner.make_ticket(owner.active.as_ref().unwrap()).unwrap();
+    owner.make_ticket(owner.active.as_ref().unwrap()).unwrap()
+}
+
+#[test]
+fn ticket_binding_checks_each_compact_wire_field() {
+    let ticket = location_ticket();
     for change in [
         |link: &mut TicketLink| link.handle.0 += 1,
         |link: &mut TicketLink| link.local.1.0 += 1,
@@ -504,13 +508,7 @@ fn ticket_binding_checks_each_compact_wire_field() {
 
 #[test]
 fn ticket_resolution_refuses_ipv6_without_discarding_an_existing_peer() {
-    let site = Site::new();
-    let mut owner = site.owner();
-    let connection = open(&mut owner, Server::Location);
-    owner
-        .begin(site.read(connection, Server::Location, Duration::from_secs(2)))
-        .unwrap();
-    let mut ticket = owner.make_ticket(owner.active.as_ref().unwrap()).unwrap();
+    let mut ticket = location_ticket();
     let peer = ticket.peer();
     ticket.record_resolution(Some(peer)).unwrap();
     let ipv6 = ironafs_rx::Peer((core::net::Ipv6Addr::LOCALHOST, 7000).into());

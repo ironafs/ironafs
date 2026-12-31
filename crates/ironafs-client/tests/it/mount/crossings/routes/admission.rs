@@ -34,24 +34,6 @@ fn only_qualified_complete_entries_leave_a_slot() {
     }
 }
 
-pub(super) fn abort_location(rig: &Rig) {
-    let (peer, service, connection) = endpoint(0);
-    let call = rig.vl_call.get() + 1;
-    rig.script.read_at(
-        peer,
-        LOCAL,
-        false,
-        packet(
-            [42, connection, call, 0, 1],
-            4,
-            0,
-            service,
-            &(-1i32).to_be_bytes(),
-        ),
-    );
-    rig.vl_call.set(call);
-}
-
 #[test]
 fn ended_storage_funds_the_fresh_receipt_even_when_the_new_entry_aborts() {
     for single in [true, false] {
@@ -66,7 +48,7 @@ fn ended_storage_funds_the_fresh_receipt_even_when_the_new_entry_aborts() {
         assert_eq!(ROOM - account.reserved(), FRESH - 240);
         rig.time.advance(Duration::from_secs(30));
         rig.script.would_block();
-        abort_location(&rig);
+        rig.abort_location();
         let before = rig.calls().len();
         refused(attributes(&rig, &mut mount), VfsError::Protocol);
         assert_eq!(&rig.calls()[before..], [527]);

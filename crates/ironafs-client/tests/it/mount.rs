@@ -3,11 +3,10 @@
 
 //! The serial mount contract through actual owner calls and device settlements.
 
-use std::{cell::Cell, net::SocketAddrV4, sync::Arc, time::Duration};
+use std::{cell::Cell, sync::Arc, time::Duration};
 
 use ironafs_client::{
-    Cutoff, HandleKind, HeldReply, MountConfig, MountRequest, MountRunner, Owner, SendLimit,
-    SettledReply,
+    Cutoff, HandleKind, HeldReply, MountConfig, MountRequest, MountRunner, Owner, SettledReply,
 };
 use ironafs_config::CellName;
 use ironafs_test_support::{Flag, SeededRng};
@@ -93,15 +92,12 @@ impl Rig {
     }
 
     fn limited_owner<'a>(&'a self, cutoff: &'a dyn Cutoff) -> Owner<'a, Script> {
-        let limit = SendLimit::new(
-            SocketAddrV4::new(VL, 7003),
-            SocketAddrV4::new(FILE, 7000),
+        let limit = crate::vl_fs::crossing::send_limit(
+            &self.time,
+            cutoff,
             LIMITED_MARK,
             BootInstant::from_nanos(10_000_000_000),
-            self.time.sample().unwrap(),
-            cutoff,
-        )
-        .unwrap();
+        );
         self.owner().with_send_limit(limit)
     }
 
@@ -177,8 +173,16 @@ impl Rig {
     }
 
     fn abort(&self, code: i32) {
-        let call = self.fs_call.get() + 1;
-        let (peer, service, connection) = endpoint(2);
+        self.queue_abort(2, &self.fs_call, code);
+    }
+
+    fn abort_location(&self) {
+        self.queue_abort(0, &self.vl_call, -1);
+    }
+
+    fn queue_abort(&self, server_step: usize, calls: &Cell<u32>, code: i32) {
+        let call = calls.get() + 1;
+        let (peer, service, connection) = endpoint(server_step);
         self.script.read_at(
             peer,
             LOCAL,
@@ -191,7 +195,7 @@ impl Rig {
                 &code.to_be_bytes(),
             ),
         );
-        self.fs_call.set(call);
+        calls.set(call);
     }
 
     fn calls(&self) -> Vec<u32> {

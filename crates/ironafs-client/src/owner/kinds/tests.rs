@@ -140,6 +140,16 @@ fn setup(site: &Site) -> (Owner<'_, Socket>, ConnId) {
 }
 
 #[track_caller]
+fn handed_kind(site: &Site) -> (Owner<'_, Socket>, ConnId, Arc<Flag>) {
+    let (mut owner, connection) = setup(site);
+    let cancel = Arc::new(Flag::default());
+    queue_kind(&mut owner, site, connection, cancel.clone());
+    owner.turn();
+    assert!(owner.active.as_ref().unwrap().handed);
+    (owner, connection, cancel)
+}
+
+#[track_caller]
 fn queue_kind(owner: &mut Owner<'_, Socket>, site: &Site, connection: ConnId, cancel: WatchRef) {
     let mut call = site.read(connection, Server::File, SECOND);
     call.cancel = cancel;
@@ -321,11 +331,7 @@ fn f78_late_completion_checks_framing_without_taking_hints() {
 fn f88_local_ends_do_not_record_a_kind_failure() {
     for cause in ["cancel", "clock", "doubt", "close", "policy", "admission"] {
         let site = Site::new();
-        let (mut owner, connection) = setup(&site);
-        let cancel = Arc::new(Flag::default());
-        queue_kind(&mut owner, &site, connection, cancel.clone());
-        owner.turn();
-        assert!(owner.active.as_ref().unwrap().handed);
+        let (mut owner, connection, cancel) = handed_kind(&site);
         match cause {
             "cancel" => cancel.fire(),
             "clock" => site.clock.set_failing(ClockKind::Boot, true),
@@ -363,11 +369,7 @@ fn f88_local_ends_do_not_record_a_kind_failure() {
 fn retiring_a_deferred_kind_link_allows_a_fresh_file_send() {
     for cancelled in [true, false] {
         let site = Site::new();
-        let (mut owner, connection) = setup(&site);
-        let cancel = Arc::new(Flag::default());
-        queue_kind(&mut owner, &site, connection, cancel.clone());
-        owner.turn();
-        assert!(owner.active.as_ref().unwrap().handed);
+        let (mut owner, connection, cancel) = handed_kind(&site);
         site.advance(SECOND);
         let now = Some(site.clock.sample().unwrap());
         owner.step(Input::Tick, now);

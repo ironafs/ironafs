@@ -58,7 +58,7 @@ fn known_ids_and_site_uuid_refuse_before_address_resolution() {
             assert_eq!(&rig.calls()[before..], [527]);
         } else {
             rig.script.would_block();
-            replay::queue_holder(&rig, TARGET);
+            queue_holder(&rig, TARGET);
             rig.queue_location(&entry, None);
             refused(lookup(&rig, &mut mount, ROOT), VfsError::Stale);
             assert_eq!(&rig.calls()[before..], [132, 65537, 132, 65537, 527]);
@@ -81,7 +81,7 @@ fn no_entry_evidence_does_not_finish_the_open() {
             if malformed {
                 rig.queue_location(&[0; 4], None);
             } else {
-                admission::abort_location(&rig);
+                rig.abort_location();
             }
             let before = rig.calls().len();
             refused(
@@ -118,7 +118,7 @@ fn second_name_hit_finishes_only_the_open_with_old_values() {
         rig.fs(&rig.directory(31).0);
         let old = rig.open_prepared_directory(&mut mount, node);
         rig.script.would_block();
-        replay::queue_holder(&rig, TARGET);
+        queue_holder(&rig, TARGET);
         rig.fs(&rig.directory(31).0);
         rig.fs(&rig.directory(31).0);
         rig.fs(&rig.directory(31).1);
@@ -134,7 +134,7 @@ fn second_name_hit_finishes_only_the_open_with_old_values() {
 
         rig.time.advance(Duration::from_secs(28));
         rig.location(&rig.frames.replies[0], Some(&rig.frames.replies[1]));
-        replay::queue_holder(&rig, TARGET);
+        queue_holder(&rig, TARGET);
         let mut changed = second_entry(&rig, VOLUME + 2);
         patch(&mut changed, field, VOLUME + 7);
         rig.queue_location(&changed, Some(&rig.frames.replies[1]));
@@ -147,7 +147,7 @@ fn second_name_hit_finishes_only_the_open_with_old_values() {
 
         let before = rig.calls().len();
         rig.script.would_block();
-        replay::queue_holder(&rig, TARGET);
+        queue_holder(&rig, TARGET);
         refused(rig.page(&mut mount, &old, node, cookie), VfsError::Stale);
         assert_eq!(&rig.calls()[before..], [132, 65537, 132, 65537]);
         assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));

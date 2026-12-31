@@ -134,6 +134,10 @@ impl<'owner, D: Datagram> MountRunner<'_, 'owner, D> {
         self.owner
     }
 
+    pub(crate) fn test_deadline(&self) -> Deadline {
+        self.request.as_ref().unwrap().deadline.unwrap()
+    }
+
     pub(crate) fn test_last_ids(&self) -> (u64, u64, u64) {
         self.tables.test_last_ids()
     }

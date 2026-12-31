@@ -403,8 +403,8 @@ fn policy_refusal_of_a_borrowed_answer_closes_before_the_stale_write() {
         let refused = Arc::new(AtomicUsize::new(0));
         let withdraw = Arc::new(AtomicBool::new(false));
         let armed = withdraw.clone();
-        let mut frames = warm_requests(trial);
-        let warm_count = frames.len();
+        let warmup = warm_requests(trial);
+        let mut frames = warmup.clone();
         frames.push(frame(3, 2, 1, &[0; 16]));
         let waits = VecDeque::from(vec![
             (Duration::ZERO, device_hint(DEVICE_HINT));
@@ -452,16 +452,10 @@ fn policy_refusal_of_a_borrowed_answer_closes_before_the_stale_write() {
             },
         );
         let writes = lock(&device.writes);
-        assert_eq!(writes.len(), warm_count + 2);
-        for id in 20..20 + u64::try_from(warm_count).unwrap() {
-            let reply = writes.iter().find(|bytes| word64(bytes, 8) == id).unwrap();
-            assert_eq!(&reply[4..8], &[0; 4]);
-        }
+        assert_eq!(writes.len(), warmup.len() + 2);
+        assert_warmup_replies(&writes, &warmup);
         assert_reply(&writes, 2, -116, &[]);
-        assert_eq!(
-            *lock(&calls),
-            [527, 533].repeat(if trial == Trial::One { 2 } else { 4 })
-        );
+        assert_borrowed_read(trial, &calls);
     }
 }
 
