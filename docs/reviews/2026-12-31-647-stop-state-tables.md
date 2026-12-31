@@ -354,7 +354,7 @@ Control octets (FM §5.4a, point 4): `0x01` ready (worker to parent),
 
 ### Parent precedence
 
-1. **Before mount or during Startup watch and Healthy service**: **a due cut** (clock fault, expired deadline, control failure, mount/identity failure, or worker exit) **wins over a stop signal, `0x01` ready or `0x04` answer**; no grace is granted on a due cut (FM §5.4a, point 6).
+1. **Before mount, during Mounting and read-back, or during Startup watch and Healthy service**: **a due cut** (clock fault, expired deadline, control failure, mount/identity failure, or worker exit) **wins over a stop signal, `0x01` ready or `0x04` answer**; no grace is granted on a due cut (FM §5.4a, point 6).
 2. **Otherwise handle stop first**: if no cut is due, handle a stop signal ahead of `0x01` ready (cancel before mount) or `0x04` answer (in Startup watch, cut without grace because the first answer has not been accepted; in Healthy service with a check outstanding, send `0x05` stop, cancel the check deadline, enter grace and consume the one permitted in-flight answer) (FM §5.4a, points 4 and 6).
 3. **Inside a control drain** (nonblocking drain of up to two octets, stopping at the first forbidden octet): any forbidden octet, duplicate, cap hit or EOF is a control failure (a due cut) and beats any valid first octet read in the same step (FM §5.4a, points 4 and 6).
 4. **During Stop sent (grace)**: ignore further stop signals; any grace-ending cut (clock fault, grace expiry, worker exit, control or identity failure, or a 2nd/unsolicited `0x04` answer) wins over discarding a permitted 1st answer (FM §5.4a, points 4 and 6).
@@ -388,10 +388,35 @@ fatal failure would make a dead loop look healthy):
 
 ## Reviews
 
-@@REVIEWS@@
+Class S specification text. `gemini:gemini-4-neon-high` wrote the tables, the
+two specification sentences and the acceptance case.
+`claude-code:claude-opus-5-6`, the maintainer's session, chose the order
+(failure first), fixed the finding below and wrote this section. GPT and Claude
+wrote much of the specification that the tables describe, and Gemini wrote
+parts of it.
+
+- **First and security seat, independent:** `glm:glm-5.3` at `max`
+  (uncalibrated on IronAFS at this effort and for documents). It wrote none of
+  this change or of the sections it implements. Range
+  `da7a3eb2a8ed87cb841c95d73fb3b74de981d521..e153da7f712f7a5ab614f605df70ce0b97d65bdb`.
+  It checked all 130 worker cells and all 154 parent cells against the cited
+  text. Verdict: PASS 0/0/1, SECURITY PASS. Quota headroom: not reported.
+- **Second seat:** none. The class does not require one here: the change
+  touches no cache coherency, token or wire rule.
+
+| Finding | Origin and kind | Disposition |
+|---|---|---|
+| m1: parent precedence item 1 left out the state "Mounting and read-back", though the table's own row applies the same order there | `origin:` first text; `kind:` consistency between parts | Fixed: the item names the state. Only that line changed |
+
+GLM listed two points that the text does not settle, neither a defect: whether
+"the only other thread" in FM §5.3, point 4 could be read to include the
+personal model, and which of worker precedence items 4 and 5 is found first on
+one wait return. Both of the latter end in an ordinary stop with no answer
+sent. It took the missing lab process cutoff in the worker list as deliberate,
+since that cutoff exists only in the lab mode.
 
 ## Checks
 
 @@CHECKS@@
 
-Written by gemini:gemini-4-neon-high for the maintainer.
+Written by gemini:gemini-4-neon-high and claude-code:claude-opus-5-6 for the maintainer.
