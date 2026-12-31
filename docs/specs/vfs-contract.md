@@ -679,8 +679,10 @@ notification. Release still cleans up. See
    binding that is no longer live (revoked, its generation retired, its
    node stale) is ordinary: it ends the record and is never a layer fault,
    since a FUSE kernel sends a release for every open, revoked or not.
-   Whether release starts a commit for a retired handle with dirty data
-   after an incarnation change is open. See
+   After an incarnation change, release sends no store under the old
+   authority (C13.1, C14.4, C28.1 and C28.3).
+   How dirty data reaches its recovery record and which error later
+   operations get are open in
    [incarnation Q12](volume-incarnation.md#13-open-questions).
    A `HandleCap` with no record for this binding (another binding's,
    another mint's, or one already released) is counted as a layer fault.

@@ -776,8 +776,9 @@ Not applicable: nothing is encoded or sent.
       Section 5.8, point 3, covers a crash before the write.
 
       Release still cleans up. Binding replies follow VFS 5.9. A store
-      counts as submitted once its call is handed to Rx. Submitted stores
-      can settle. See Q12 for dirty data and write errors.
+      counts as submitted once its call is handed to Rx `[OWN]`. After
+      hand-off the client cannot take the call back. Submitted stores can
+      settle. See Q12 for dirty data and write errors.
 
       An operation through an old handle, including one that found the
       change, gives `Stale` `[OWN: the error is Stale]` unless C14.4 or
@@ -1098,7 +1099,7 @@ the user's own key (N5, point 2).
 |---|---|---|
 | C6, point 3 (the gate) | this specification; 5.7; no cache code merges before the sections it rests on are reviewed (ADR 0004, C6, point 3) | review of this specification (section 14) |
 | C14, point 3 (incarnation change) | 5.6, point 3, step 3 | `retire_before_notification` |
-| N27, point 6; C40, point 3 | 5.1.2; 5.4, point 2 | `generation_halves` |
+| N27, point 6; C40, point 3 | 5.1.2; 5.4, point 2; [VFS §5.3, point 3](vfs-contract.md#53-capabilities) | `generation_halves` |
 | C25, point 1 | 5.1.2 (per context, cell and volume, with the server as a compared value, and provenance) | AC1, AC12 (10.5) |
 | C25, point 2 | 5.4; 5.6, point 1 | AC2, AC3 |
 | C25, point 3 | 5.6, points 2, 3 and 12 (the server reset, with its departure in Q10) | AC3 to AC6, AC8, AC9, AC16 |
@@ -1536,10 +1537,11 @@ was found and is raised as section 13, Q3.
   to its contextual VL evidence (vl-fs-read.md, 5.6, point 3). Use T2
   for newer qualified evidence of a site change and 5.6, point 7 for
   an alternate lookup. Wire qualification remains open in VL/FS Q8.
-- **Q12. Dirty data at an incarnation change.** Does release of an old
-  handle with dirty data start a commit, and which error reaches the
-  writer? C14.4 sends uncommitted data to a recovery record when write
-  access is revoked and gives the next handle operation the write error.
+- **Q12. Dirty data at an incarnation change.** Release sends no store
+  under the old authority (C13.1, C14.4, C28.1 and C28.3). How dirty data
+  reaches its recovery record and which error later operations get are
+  open. When write access is revoked, C14.4 gives the next handle operation
+  the write error.
   C29.7 requires the write error after a failed or uncertain store.
   L6.5 covers release under retained authority. The journal specification
   (M3) settles this. Test release with dirty data and a store whose reply
