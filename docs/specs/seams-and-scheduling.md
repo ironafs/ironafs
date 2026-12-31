@@ -1271,11 +1271,14 @@ encoding is the simulator's specification's.
      the call by the rules they have without a resend. A resend is one
      owner attempt with no same-hold repeat. It binds no ticket, never
      sets or changes `first_sent`, callback eligibility or its stamp,
-     and extends no ticket, route or T. Its post sample is judged as
-     after every send. Only a good one rearms the timer.
-     A missing or doubtful post sample, or one at or past the deadline,
-     fixes the handed send's verdict at `NoReply(Deadline)`. A clock
-     failure after an on-time hand-off gives `NoReply(ClockFailed)`.
+     and extends no ticket, route or T. Its post sample is an ordinary
+     owner sample: a failed one, or one that reaches the mark, acts as at
+     any owner sample; otherwise it only rearms the timer, and the next
+     turn's expiry decides T, the deadline and a route's end.
+     After a **first** hand-off, a missing or doubtful post sample, or
+     one at or past the deadline, fixes the call's verdict at
+     `NoReply(Deadline)`. A clock failure after an on-time first hand-off
+     gives `NoReply(ClockFailed)`.
      Pass a rise in doubt seen at a good post sample to the Acceptor
      before any later action.
    - For a sponsored incoming reply on the first-read path, take a fresh sample. On failure give

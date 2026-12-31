@@ -1322,7 +1322,7 @@ wire fact, since it governs only what IronAFS sends.
       (SC17, SC18; initial stays `0x05`, SR2), sealed again (5.8,
       point 4). Never starts a second call (point 13; ADR 0004 C28,
       point 4 and N45, point 4; ADR 0006 D1.5).
-    - **Timer.** On an on-time possible hand-off (5.12, point 4), arm
+    - **Timer.** On the first on-time possible hand-off (5.12, point 4), arm
       on the awake clock at `rx.rto_initial` (1 s) from `post.awake`,
       doubling up to `rx.rto_max` (10 s): 1, 2, 4, 8 and 10 s (1, 3, 7
       and 15 s inside 20 s without sleep; no RTT sample). Publish
@@ -1330,8 +1330,7 @@ wire fact, since it governs only what IronAFS sends.
       receive batch; clear it on readiness or disarm, rearm once from a
       good post sample. A late tick sends one copy. An overflow of the
       due time turns the timer off for the rest of the call and changes
-      no verdict. A queued receipt may be read before a resend that is
-      due; it then stops it. The checks before a resend are in
+      no verdict. The checks before a resend are in
       [seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface),
       its bounds in section 6, point 11.
     - **Stop rule.** Clear timer and ready work and free retained
@@ -2396,20 +2395,21 @@ call, so an event the queue does not hold never loses an outcome.
    before the machine takes another input. A refused first request ends
    a still-live call as `Cancelled`. A refused resend or ACK drops that
    packet. A possible hand-off (accepted or uncertain, on time or late)
-   of request DATA 1 sets `sent_any`; only an on-time one advances `S`
-   to 2, admits matching input, arms T, and (if first and eligible)
+   of request DATA 1 sets `sent_any`; only the first on-time one
+   advances `S` to 2, admits matching input, arms T, and (if eligible)
    retains request bytes (independent of `sent_any`) and arms the awake
    resend timer until receipt meets our stop rule (5.7, point 11) or the
    call ends. A definite `WouldBlock` or refusal does none of these. If
-   either bracket sample is missing, in doubt or at or past deadline,
-   the machine counts it late and ends the call as `DeadlineExceeded`. A
-   pre sample later than the post sample on the awake clock or on the
-   call's deadline clock is a clock failure. A resend that returns
-   `WouldBlock` or an OS error is lost (non-`WouldBlock` error counts
-   one hint), while interruption keeps the socket layer's existing
-   repeat rule. A missing bracket, resend or blocked-send stamp also
-   ends other live calls as a clock fault. The owner uses Cancel to end
-   a call it has already settled. Before returning a handed failure
+   either bracket sample of a first hand-off is missing, in doubt or at
+   or past deadline, the machine counts it late and ends the call as
+   `DeadlineExceeded`. A pre sample later than the post sample on the
+   awake clock or on the call's deadline clock is a clock failure. A
+   resend that returns `WouldBlock` or an OS error is lost
+   (non-`WouldBlock` error counts one hint), its post sample follows
+   seams 5.4, point 4, and interruption keeps the socket layer's
+   existing repeat rule. A failed bracket, resend or blocked-send sample
+   is a clock fault for all live calls. The owner uses Cancel to end a
+   call it has already settled. Before returning a handed failure
    covered by Q1, row 2, the owner closes the connection (with first
    mount 5.10, point 2's deferred retirement for optional kind calls).
 
