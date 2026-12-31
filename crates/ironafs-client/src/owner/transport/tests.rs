@@ -1905,6 +1905,16 @@ fn network_exhaustion_ends_blocked_and_handed_calls() {
                 owner.active.as_ref().unwrap().outcome.is_some(),
                 "idle={idle}"
             );
+            if idle {
+                time.samples([None]);
+            }
+            owner.turn();
+            if idle {
+                assert!(
+                    time.sample().is_err(),
+                    "a latched stop leaves the sample untouched"
+                );
+            }
             assert_eq!(owner.take().unwrap().unwrap_err(), CallError::Rpc(expected));
             assert!(owner.take().is_none());
             assert!(owner.active.is_none());
@@ -1912,14 +1922,6 @@ fn network_exhaustion_ends_blocked_and_handed_calls() {
                 assert!(!owner.links.contains_key(&connection));
             }
             assert_eq!(socket.writes(), writes);
-            if idle {
-                time.samples([None]);
-                assert_eq!(owner.sample_running_clock(), Err(NotSentCause::Closed));
-                assert!(
-                    time.sample().is_err(),
-                    "a latched stop leaves the sample untouched"
-                );
-            }
         }
     }
 }
