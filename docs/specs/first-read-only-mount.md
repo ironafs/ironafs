@@ -1844,10 +1844,13 @@ real-server permission.
      endpoint. This covers the first send, every retry, every request
      retransmission, the same-hold repeat, a repeat after an
      interrupted system call, every outgoing ACK and an answer to a
-     server. The outgoing ACK and request retransmission count and byte
-     bounds are in [rx.md](rx.md), section 6, points 10 and 11. For an
-     incoming answer, the owner checks before preparing it and again
-     before attempting the send. With idle service this second owner
+     server. Request DATA 1 retransmissions follow the guard order in
+     [seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface)
+     and get one socket attempt with no same-hold repeat `[OWN]`. The
+     outgoing ACK and request retransmission count and byte bounds are
+     in [rx.md](rx.md), section 6, points 10 and 11. For an incoming
+     answer, the owner checks before preparing it and again before
+     attempting the send. With idle service this second owner
      check and the socket layer's clock check are one sample, taken by
      the owner's hook inside the checked send, directly before the
      attempt.
@@ -1996,21 +1999,21 @@ give two DATA packets per one-page directory reply and 37 per full one
 (vl-fs-read.md, section 6, A12). With four location replies and four other
 replies per edge, count about 19 DATA datagrams for the first crossing with
 a one-page holder, and 360 at depth 32, or 1,480 with full holders. A full
-1 MiB exact read adds one status and four data calls. Count 750
-request and reply DATA datagrams at that packing (two for status
-and 187 for each full fetch, including its request). Count ACKs,
-smaller packets, fragments, repeats and callbacks separately.
-Under [rx.md](rx.md), 5.7, point 11 and section 6, point 11, a single
-20 s call sends request DATA 1 at most 5 times (initial plus up to 4
-retransmissions, at most 7,220 octets, or 10 socket attempts and
-14,440 octets with OS-error repeats). Because calls in one mount
-request are serial and each retransmission waits at least 1 awake
-second inside the shared 20 s deadline, one mount request adds at most
-19 request retransmissions in total across all its calls (at most 26
-request DATA sends for a 7-call 1 MiB read, 188 for a 169-call
-depth-32 read, and 234 for a 215-call depth-32 page with kinds, or
-twice as many attempts with OS-error repeats). Across a 90 s lab
-sending mark, at most 89 request retransmissions fit.
+1 MiB exact read adds one status and four data calls. Count 750 request
+and reply DATA datagrams before repeats at that packing (two for status
+and 187 for each full fetch, including its request). Count ACKs, smaller
+packets, fragments, repeats and callbacks separately. Under
+[rx.md](rx.md), 5.7, point 11 and section 6, point 11 `[OWN]`, an
+eligible 20 s read call has at most 5 logical request DATA 1 sends: 1
+first send (under its own rules) plus up to 4 single-attempt resends
+(7,220 logical octets; 4 resend attempts = 5,776 octets; at most 6
+socket attempts without first-send `WouldBlock`). Because calls in one
+mount request are serial and each resend waits at least 1 awake second
+inside the shared 20 s deadline, one mount request adds at most 19
+resend attempts across all its calls (26 logical request DATA sends for
+a 7-call 1 MiB read, 188 for a 169-call depth-32 read, and 234 for a
+215-call depth-32 page with kinds). Across a 90 s lab sending mark, at
+most 89 resend attempts fit.
 A walk of 32 crossing lookups can take 2,768 calls
 (the sum of `4 + 5h` for `h` from 1 to 32). Depth gives no extra time.
 Replay is the cost of keeping no reusable answer or grant. The shallow
@@ -2122,7 +2125,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F54 | the parent is started as it should be; with a shared mount in its namespace, or in the outer namespace; and so that it starts the child with a privilege left | the child makes its first call under the uid and gid meant for it; nothing is mounted; the child ends before its first call, and the mount is gone | K `isolation_is_checked` | mount all the same; start the child as the parent's user; leave the child's check out |
 | F55 | the fixture ends a case, also one whose child was killed | its sessions and accounts end only after the mount was seen to be gone | K `mount_ends_before_accounts` | end the session first |
 | F56 | lab handoff with regressed or doubtful time, expired mark, wrong order or bounds; each of the two bounds broken alone; `disable_dumps` fails; then valid shortened times | refuse before serving; the valid case caps startup, request, drain and call deadlines and waits (5.11) | L handoff and wait cap | rebuild the times in the child; drop either bound; go on after `disable_dumps` failed; leave a deadline or wait uncapped |
-| F57 | wrong kind, address or port; owner passes but socket refuses; first DATA, request retransmission, same-hold error or interrupted repeat, pace ACK, reason-8 completion ACK and incoming answer; late or doubtful post-send samples | each refused attempt hands over nothing; verdict, cutoff and commit follow 5.11 | L socket checks | omit either guard, repeat without rechecking, treat refusal as an OS error, or omit a post-sample |
+| F57 | wrong kind, address or port; owner passes but socket refuses; first DATA, single-attempt request retransmission (seams 5.4, point 4), same-hold error or interrupted repeat, pace ACK, reason-8 completion ACK and incoming answer; late or doubtful post-send samples | each refused attempt hands over nothing; verdict, cutoff and commit follow 5.11 | L socket checks | omit either guard, repeat without rechecking, treat refusal as an OS error, or omit a post-sample |
 | F58 | full receive queue, late input and refused calls around the idle drain | account for input before discard; no backlog supplies a new request's answer or ticket; without idle service discard incoming calls; with idle service allow replies only under Rx 5.10, point 11 | L idle input | let a new call sponsor or use the backlog |
 | F59 | mark during startup, idle receive, silent call, full drain or a fixture hold before the device write, including INIT, DESTROY, RELEASE and driver refusals; a check on the serving thread that asks for the cutoff; a suspend that ends before the end, and one that crosses it; repeat after killing the child | after the child takes its cutoff path it starts no service, and no core dump is written, pending requests fail on the tested detach and the parent reports a failed run; F98 covers a write that stays held; detach is proved before the end, except after the suspend that crosses it, where the run fails and detach is still finished | K lab cutoff | skip `disable_dumps`; report a cut-off run as good; let the serving thread answer first; use the awake timer or disarm the watcher; wait for I/O; hold a device copy in the parent |
 | F60 | kill the parent while the child is idle, busy or blocked, including with a helper program alive | the 5.11 parent-death bound holds and the mount goes with the namespace | K parent death | keep a pipe writer in the child or a helper; swap the pipe and the device; ignore EOF |

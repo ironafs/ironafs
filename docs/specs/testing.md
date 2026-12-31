@@ -1121,7 +1121,7 @@ by nature.
    | BC5 | bytes fetched after a break that changed one chunk | `[OWN]` |
    | BC6 | keepalive datagrams per server per idle simulated hour | `[OWN]` |
    | BC7 | extra RPCs to stat each entry after a listing with bulk status | `[OWN]` |
-   | BC8 | retransmissions per call with no loss: 0 | `[OWN]` |
+   | BC8 | retransmissions per call with no loss and timely receipt evidence (within `rx.rto_initial`): 0 | `[OWN]` |
 
    BC4 to BC8 count the work that the cache and the transport exist to
    save, so a regression that keeps results correct but repeats work is

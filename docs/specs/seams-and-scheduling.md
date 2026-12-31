@@ -1256,18 +1256,35 @@ encoding is the simulator's specification's.
      planning ticket before hand-off and the fileserver fence on
      success ([callbacks.md](callbacks.md#511-framing-and-registration),
      5.1.1, point 2). For first DATA hand-off apply the send bracket
-     and margin below. For an outgoing DATA 1 retransmission, check
-     deferred retirement, cancel, fresh sample, doubt and deadline
-     with zero margin; skip the first-send margin, socket-gap
-     freshness and planning or earlier-ticket rebinding, and keep
-     `first_sent` and the handed ticket unchanged. `WouldBlock` drops
-     the retransmission under [rx.md](rx.md), 5.12, point 4; a guard
-     refusal ends the handed call as `NoReply`.
+     and margin below. For an outgoing DATA 1 retransmission on the
+     direct owner `[OWN]`, evaluate the full resend guard below on one
+     fresh sample directly before the one socket attempt (no same-hold
+     repeat on error or interruption), against the original tickets;
+     skip only the first-send margin, socket-gap freshness and ticket
+     rebinding, and never change `first_sent`, the handed ticket,
+     callback eligibility or its stamp, `T`, the idle binding or a
+     borrowed route's end.
      A missing or doubtful post sample, or one at or past the deadline,
      fixes the handed send's verdict at `NoReply(Deadline)`. A clock
      failure after an on-time hand-off gives `NoReply(ClockFailed)`.
      Pass a rise in doubt seen at a good post sample to the Acceptor
      before any later action.
+
+   **Direct-owner resend guard order** `[OWN]` (checked once on a fresh
+   sample directly before the one socket attempt, first match wins):
+
+   | Cause | What the machine says | What the owner says |
+   |---|---|---|
+   | Lab cutoff (mark reached, boot doubt/regression or sample failure on lab limit) | `DeadlineExceeded` (`sent_any` true; `ClockFault` on sample failure) | Process cutoff (latches `NoReply(Deadline)`, exits without reply; first mount 5.11, point 5) |
+   | Call already settled or ended (earlier close, cancel, ABORT, expiry) | Already ended; resend purged, no outcome change | Preserve earlier verdict; send nothing |
+   | Shutdown, lasting veto, Closing (FS), service loss (FS) or deferred retirement | `Fenced` (if closed) or `Cancelled` (guard refusal), `sent_any` true | `NoReply(Closed)` (terminal stop on idle-service clock/exhaustion fault) |
+   | Local cancel fired | `Cancelled`, `sent_any` true | `NoReply(Cancelled)` |
+   | Sample failure, regression, or deadline or awake doubt raised | `DeadlineExceeded { clock_failed: true }`, `sent_any` true (`ClockFault` to both roles on sample failure) | `NoReply(ClockFailed)` (terminal stop on idle-service mount) |
+   | Call deadline reached (margin 0) or T expired | `DeadlineExceeded` (deadline wins tie), else `Timeout`; `sent_any` true | `NoReply(Deadline)` or `NoReply(PeerLost)` |
+   | Connection, permit, N7 policy, endpoint/network generation, or borrowed route slot/links/permits/generations ended | `Cancelled` (guard refusal), `sent_any` true | `NoReply(Closed)` (`NoReply(NetworkChanged)` on network change) |
+   | Borrowed route earliest end reached alone | `Cancelled` (guard refusal), `sent_any` true | `Stale` (first mount 5.6, point 9; earlier deadline or stop wins) |
+   | Lab destination mismatch (owner or socket guard) | `Cancelled` (guard refusal), `sent_any` true | `NoReply(Admission)` (first mount 5.11, point 5) |
+   | Post-attempt sample failed, regressed, raised boot/awake doubt, crossed mark/deadline, or checked-add overflow arming next RTO | `DeadlineExceeded` (`clock_failed` on fault, doubt, regression or overflow), `sent_any` true | `NoReply(ClockFailed)` or `NoReply(Deadline)` (lab mark starts cutoff) |
    - For a sponsored incoming reply on the first-read path, take a fresh sample. On failure give
      both machines ClockFault and suppress the attempt. On success,
      pass any fired cancel and a stamped Tick to the outgoing machine
@@ -1303,7 +1320,9 @@ encoding is the simulator's specification's.
    **Rpc owner.** The `rx` loop owns every call's
    state and alone changes it, one transition at a time [OWN: one owner
    is what makes every send and every settlement totally ordered against
-   the caller's abandon, as C28, points 3 and 4, need]:
+   the caller's abandon, as C28, points 3 and 4, need]. The wider RPC
+   owner does not retransmit request DATA 1 until its own resend rule
+   is written `[OWN]`:
 
    | State | Entered when | Settled by the owner as |
    |---|---|---|
@@ -1531,7 +1550,8 @@ encoding is the simulator's specification's.
    opted-in transport remembered as clock-only stays out); a socket
    wait is a candidate only with an opted-in transport, a live handed
    call, pacing clear, and every present due (saved and current,
-   including any awake request DATA 1 retransmission due) at
+   including any pending awake request DATA 1 RTO from `Machine::due()`,
+   which also governs the receive guard and is cleared on readiness) at
    least 10 ms away from the tick sample; otherwise (including the
    default, model and non-Linux transports) go directly to the existing
    clock wait unchanged (at most 1 ms, same arrival stamp, constructor
