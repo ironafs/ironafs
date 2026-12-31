@@ -16,8 +16,8 @@ the reader's context and the volume's incarnation.
 | ADR 0004 C13.2, C16.2–3 | Firm | Check the live open and current rights. “A reply that fails its fence is never served.” |
 | ADR 0004 C18.1, C19.1, C22.5–7, C24 | Firm | Private proof stays with its reader and generation. “Resuming an enumeration needs a current rights grant on the live directory”. A cookie names its own snapshot. Weak evidence only lowers trust. |
 | ADR 0004 C25.2–5, C26.1–3, C27.4, C32.2 | Working | Reuse only matching, current evidence. Bound age and storage. |
-| [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1 and 5 | Working, Firm | “Ordinary use needs its own approval.” “Use separate builds for the two trials.” |
-| ADR 0021, points 2 and 3 | Firm | “A hit never renews it. An earlier-sent answer never displaces a later-sent one.” “An identity refusal under first mount §5.6 point 2 or 5 bars admission.” |
+| [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1 and 5 | Working, Firm | Separate trials and approval, subject to ADR 0022. |
+| ADR 0021, points 2 and 3 | Firm | “A hit never renews it. An earlier-sent answer never displaces a later-sent one.” An identity refusal bars admission. See ADR 0022 for retirement in the combined build. |
 | ADR 0021, point 4 | Working | “Charge exactly 240 bytes per kept pair, at most two, to the process byte account.” |
 | [ADR 0022](../adr/0022-kept-directory-names.md) | Firm and Working as marked | Proposed combined build. Use §§5.2 and 5.6 for proof, slots and name answers. |
 | ADR 0016 points 1 and 3, ADR 0019 | Firm and Working as marked | The open's incarnation check and fresh-page rules stand subject to the trial's listed exceptions. |
@@ -70,7 +70,8 @@ No wire or disk layout is introduced.
 
 ### 5.2 Caps
 
-1. `[OWN]` Bound the trial's effect on memory and fresh work.
+1. `[OWN]` Bound memory and reserve fresh room. The separate listing
+   trial uses this allowance.
 
    | Allowance, including reservations | Bytes |
    |---|---:|
@@ -84,16 +85,17 @@ No wire or disk layout is introduced.
    Use the [process byte account](process-byte-account.md), §§2–4,
    for capacity, overlapping allocations and startup safety storage.
    Charge the driver's encoding scratch and reply copy under §3 of
-   that specification. In the combined build use exactly 16 bytes per
-   index record: 4 each for name offset, vnode and uniquifier, 2 for
-   name length and 2 for padding. For checked extent B and N records,
-   charge B bytes of raw image and 16 × N for the index. Maximum
-   capacities are 51,200 and 25,600 bytes, or 76,800 per image including
-   zero kept kind bytes. A 768-name image with both dots uses 12,320
-   index bytes at exact capacity. Fixed state uses the existing metadata
-   allowance. Reserve fresh room first. Retention pressure takes the
-   fresh path. Required nodes and handles still without room
-   after eligible eviction give `Busy` (C11.10).
+   that specification. In the combined build, fund two fixed image slots
+   at 76,800 bytes each (51,200 bytes of raw data, 25,600 bytes of index,
+   zero kind bytes). Each index has room for 1,600 records of 16 bytes:
+   4 each for name offset, vnode and uniquifier, 2 for name length and
+   2 for padding. Use the existing whole-fetch comparison buffer
+   for the staged bytes and fund one 25,600-byte staging index. The
+   combined allowance is 254,976 bytes (249 KiB), with the same fixed
+   metadata allowance. Apply byte account §3.4 to the usable capacity.
+   Reserve fresh room first. Retention pressure takes the fresh path.
+   Required nodes and handles still without room after eligible eviction
+   give `Busy` (C11.10).
 2. `[ADR 0019 point 3: Working]` Apply the first-send bound to each
    supporting observation, including location pairs, grants and image data.
    Each proof expires at its earliest such deadline or earlier promise,
@@ -204,9 +206,13 @@ age, admission order, expiry and comparison are pure state in
    defeated or expired unpinned and unreserved image, then the oldest
    eligible one that is unpinned and unreserved. Order by accepted
    installation. Hits leave the order alone. Compare under §5.6.2
-   before reclaim. Use the comparison buffer until a slot and its
-   capacity are available. When the slot is protected or room is
-   refused, serve fresh. A working listing keeps its pin
+   before reserving the destination. Stage in the comparison buffer
+   and staging index without overwriting that slot. After accepted
+   settlement under first mount §5.2 point 7, swap the buffers and
+   receipts with the destination without allocation. Use the displaced
+   buffers for subsequent comparison and staging. Discard staging
+   before a fresh retry reuses those buffers. When the slot is protected
+   or room is refused, serve fresh. A working listing keeps its pin
    through expiry and EOF until the endings in point 2 or ADR 0019
    point 2. A LOOKUP holds its own slot reservation through settlement.
 
@@ -253,8 +259,9 @@ age, admission order, expiry and comparison are pure state in
    the agreeing data reply, and qualified promises. Start fresh if
    retention is unavailable or a lower version found file-level ambiguity.
    Only an accepted first page sets the snapshot's kind and pin.
-   Install a fill only while its proof still passes. A failed Start
-   leaves any still-live snapshot.
+   Use first mount §5.2 point 7 for the combined build's fill check.
+   In the separate listing trial install a fill only while its proof
+   still passes. A failed Start leaves any still-live snapshot.
 2. `[ADR 0019 points 1–2: Firm]` A kept continuation with unusable proof
    fetches a fresh entry and address, then follows
    [first mount §5.8 point 2](first-read-only-mount.md#58-operations)
@@ -285,9 +292,8 @@ age, admission order, expiry and comparison are pure state in
    can also qualify for Lookup, and a lookup fill for pages, by
    independently checking both statuses for that operation. Missing or
    undecided authority for another operation grants nothing for it.
-   Use §5.6.2 before staging. Install only on accepted claim and
-   settlement of the original answer, including a checked absence.
-   The answer keeps its fresh evidence if a fill cannot be installed.
+   Use §5.6.1 point 4 for staging and first mount §5.2 point 7
+   for the common fill check.
 3. Recheck the parent after waits and with the child's proof at the last
    check in [first mount §5.2](first-read-only-mount.md#52-one-request-from-the-device-to-the-device).
    A fresh-work retry uses first mount §5.5. A bare cache miss or missing

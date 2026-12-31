@@ -7,11 +7,12 @@ Status: proposed (2026-12-31). Raised in issue #41. Class S.
 
 ## Context
 
-**COUNTED.** The 768-name long listing's 10,080-call mix falls to 5,440
+**ESTIMATED.** The 768-name long listing's 10,080-call mix falls to 5,440
 with kept routes. It fetches the parent and the listed directory 775 times
 each. Keeping both can remove 1,548 whole fetches and their 1,548 planning
-statuses on a cold run. The project aims for similar time and call counts
-to the standard client. The brief gives about 31 calls for its long listing.
+statuses on a cold run. In one closed-lab run on 2026-12-29, the
+standard client made 31 calls in 48 ms for the long listing. The cache
+state was unverified.
 [Call model and evidence](../specs/first-read-only-mount.md#calls-for-kept-names)
 
 ## Decision
@@ -56,11 +57,19 @@ On approval, apply these exceptions only in the combined build.
 
 | Line and level | Combined trial |
 |---|---|
-| [ADR 0021](0021-kept-volume-routes-lab-trial.md) point 5 (Firm) and [ADR 0019](0019-kept-listings-lab-trial.md) points 1 and 3 (Firm, Working) | Permit combined use and two directories. An unusable kept pin needs a fresh whole fetch before serving the page. A live route may choose its server. |
-| ADR 0021 point 3 (Firm), handle difference | Use ADR 0019's mount-wide retirement on checked incarnation difference. A pair barred by that comparison cannot route or be admitted in this build. |
-| [Callbacks §5.1.1](../specs/callbacks.md#511-framing-and-registration), direct-owner exception | Extend its coverage to the combined build after the same proof and loss checks on that revision. |
-| [ADR 0016](0016-uncached-mount-listings-and-times.md) points 1 and 3 (Firm, Working), and [ADR 0015](0015-callback-admission.md#prerequisites) Prerequisites (Working) | Extend the trials' bounded retention and request evidence to combined proofs and kept name answers. |
-| [ADR 0004](0004-architecture.md) C20.1–2, C27.1–3, C31, C32.4, C33.6–7, O27.1/3 and O50.1 (Working), and O23 (Firm) | Extend the earlier trial exceptions to this build. Add the name-answer residual below. |
+| [ADR 0021](0021-kept-volume-routes-lab-trial.md) points 1 and 5 (Working, Firm), [ADR 0019](0019-kept-listings-lab-trial.md) point 3 (Working) | Permit combined use and two directories. A kept pair can serve throughout. |
+| ADR 0021 point 3 (Firm), handle and pair retirement | On a checked incarnation difference, including T7 or T8, finish all trial handles and end the route pair under first mount §5.6 point 10. |
+| [ADR 0004](0004-architecture.md) C20.1–2 (Working), C22.7 (Firm) | Permit anonymous retention and name answers. End kept snapshots on checked evidence under ADR 0019 point 2, with cookies bound to their own snapshot. |
+| ADR 0004 C23.2 and C33.6–7 (Working) | Use the fixed lab network, direct owner's network observation and fixed peer. Use the route trial's refresh rule. |
+| ADR 0004 C27.1–3, C31 and C32.4 (Working) | Use bounded whole images and slot reclamation, run-wide suspicion and bounded proof without keepalives. |
+| ADR 0004 O23, “What remains” (Firm), O27.1/3 and O50.1 (Working) | Add the retained-name residual. Extend the isolated synthetic-data and storage exceptions only to this build. |
+| [ADR 0015](0015-callback-admission.md#prerequisites) Prerequisites (Working) and [callbacks §5.1.1](../specs/callbacks.md#511-framing-and-registration) direct-owner exception (local) | Apply the existing retention, evidence and fresh-answer exceptions to the state and gates here. |
+| [ADR 0016](0016-uncached-mount-listings-and-times.md#decision) points 1 and 3 (Firm, Working) | Apply the kept-snapshot exceptions and let a borrowed pair count as the request's own location evidence. Extend the closed retained-state list and its allowed uses. |
+| [First mount](../specs/first-read-only-mount.md#56-where-the-volume-is) §§2–3, 5.2 point 5, 5.6 points 2–3 and 7, and 5.11 point 6 (Working and local as marked) | Allow retained route selection, its hand-off and claim evidence, and bounded directory answers. |
+| First mount §5.6 points 4–5 (Firm, C13.1 and ADR 0016 point 1), including point 5's “Other handles and the node are not touched” (Firm as marked there) | A borrowed pair supplies the open values and comparison. Use the listing trial's mount-wide retirement. The node stays and C24.3 still protects other contexts and the pool. |
+| [VL/FS](../specs/vl-fs-read.md#56-states-and-ordering) §5.1.4 point 4 (local) and §5.6 point 3 (Working under C20.1) | Allow the qualified pair under first mount §5.6, including for the root's volume id. |
+
+ADR 0019 point 1 still governs pages and pins.
 
 ### Gates
 
@@ -71,9 +80,10 @@ On approval, apply these exceptions only in the combined build.
    settlement and stop. Name the actual loss source and network observer.
 2. **Promise.** Until the promise part of callbacks Q1 and wire-time
    WT3 is reviewed for anonymous directory status and whole directory
-   replies, no combined run may retain a directory grant, open proof,
-   image or pin, or serve any kept page or name answer. Pure model work
-   with qualified inputs and the separate route-only trial can proceed.
+   replies, no wire WT3 decoder or public way to mint a qualified
+   promise may merge. A combined run may retain no directory grant,
+   open proof, image or pin and serve no kept page or name answer.
+   Pure model work and the separate route-only trial can proceed.
    On two server releases, capture the three promise words from matched
    planning, open and whole-fetch replies for two directories and a child.
    Use calls at known intervals with a controlled server wall-clock step
@@ -141,4 +151,5 @@ their own decision. The existing optional batches supply page hints.
 | Cache §§2, 5, first mount §§2, 5, 10.5, byte account §5 | Mode, selection, whole comparison, claims, retirement, room and evidence. |
 | Callbacks §5.1.1 and Q1, wire-time WT3, incarnation §§5.1.2 and 5.6, VL/FS §§5.6–5.7, VFS contract §5 | Review the applicable promise and record key, route exception, operation grants and unchanged layer contract. |
 
-Independent review pending.
+Round 1 reviewed `b78bc2fb`. Neon returned FAIL with six major and two
+minor findings. This draft addresses those findings. Re-review pending.

@@ -50,11 +50,12 @@ this mount only.
 | [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6 | among them point 2: "A connection that is no longer permitted ends, and nothing more is sent on it" | Firm | 5.4, 5.10 |
 | ADR 0015, "Prerequisites" | Lab mount evidence for rows 1, 1a and 2 on the exact revision and the owner's approval for each run | Working | 5.11 |
 | ADR 0016, point 3, lab crossing | Bounded chains with their own identity and lifetime, and the open handle's location evidence for each chain volume, under ADR 0015 | Working | 5.1, 5.2, 5.6 to 5.8 |
-| [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1 and 5 | “Use the existing venue, endpoints, cutoff and approval of each run.” “Use separate builds for the two trials.” | Working, Firm | 2, 5.6, 5.11 |
+| [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1 and 5 | Separate trials under the existing venue, endpoints, cutoff and approval, subject to ADR 0022. | Working, Firm | 2, 5.6, 5.11 |
 | ADR 0021, point 2 | “Its age limit is 30 boot seconds from the first send of 527.” “Once a request borrows a pair, all later calls and proofs end by the earliest borrowed route end.” | Firm | 5.2, 5.6 |
-| ADR 0021, point 3 | “A handle whose open values differ gets `Stale` and ends with its cookies. A valid borrowed pair stays.” “File failures give no location evidence or refresh.” | Firm | 5.6 |
+| ADR 0021, point 3 | Handle and pair retirement, subject to ADR 0022. “File failures give no location evidence or refresh.” | Firm | 5.6 |
 | ADR 0021, point 4 | “Charge exactly 240 bytes per kept pair, at most two, to the process byte account.” “Reserve fresh work first.” | Working | 5.6, 6 |
 | [ADR 0019](../adr/0019-kept-listings-lab-trial.md), points 1 and 2 | “Each page, including EOF, needs current listing authority” and a checked incarnation change has one retirement rule. | Firm | 5.2, 5.6 |
+| [ADR 0022](../adr/0022-kept-directory-names.md) | Proposed combined build, full claim for kept names and fills, and one-volume retirement. | Firm and Working as marked | 2–3, 5.2, 5.5–5.6, 5.8–5.9, 5.11, 10.5 |
 
 **Not kept, and so a limit on use (5.11).** C15, point 2, and the last sentence
 of L4, point 2, both Firm, want a file's mapped pages dropped when authority
@@ -268,8 +269,8 @@ here within the account and allocate cleanup and safety storage at start.
 
    **A local kept page** `[ADR 0019, point 1: Firm]` uses this
    check in place of the server-backed handle check of 5.6.
-   It has no RPC tickets of this request. Drain and sample under points 7.1
-   and 7.2 and apply the idle owner's count rule at that sample. Require
+   The listing proof needs no current-request RPC ticket. Drain and sample
+   under 7.1 and 7.2 and apply the idle owner's count rule. Require
    `WouldBlock` within the drain budget of 5.10, point 5. Apply 5.4, point 5
    for stops, including terminal faults under 5.10, point 3. Use this
    table in place of points 7.3 to 7.5 and claim under 5.5, point 2.
@@ -283,18 +284,26 @@ here within the account and allocate cleanup and safety storage at start.
    | Both proof expiries | The image and the open each have an expiry under [cache §5.2](cache.md#52-caps). Both must be later than the claim sample. | `Stale`. |
    | Authority and page | Match the live handle, binding, reader, generation, incarnation, open right and listing grants, and the Start reservation or cookie and pin. Require the trial location record still held and both proofs still eligible. | Missing open right: `Access`. Finished handle, missing record or changed reservation, cookie, grant or proof: `Stale`. |
 
-   **Combined build.** Apply the kept-page table's count, owner,
-   admission, clock and expiry checks to every retained proof used by
-   the request. For a local page, check the open and image (and
-   §5.9 for kinds asked in this request). For kept LOOKUP check the live
-   parent reference, exact component and image reservation, current
-   Lookup grant and name result. Absence has no child proof. A hit also
-   needs points 7.3–7.5 for the child's fresh deciding replies, including
-   checked object refusals. One drain and sample check the conjunction.
-   A missing or defeated proof cannot publish a name, node, handle or
-   page. For a checked retirement, preserve the deciding proof for
-   the refusal even when the state it defeated is gone. Generic
-   failures keep the existing last-check rule.
+   **Combined build.** Apply all six rows of the kept-page table to
+   each retained proof used or installed, including the live serial
+   of each borrowed route under [cache §5.2 point 2](cache.md#52-caps).
+   In the authority row also match the full key under cache §5.6.1
+   point 4. For a LOOKUP match the live parent reference, exact component,
+   image reservation, current Lookup grant and name result in place of
+   the page and handle checks. For an open proof match the open reservation
+   and apply the live reference, lookup and listing checks for OPENDIR.
+   Require the held trial location record in each case. A hit also checks
+   the child's fresh deciding replies under points 7.3–7.5. A checked
+   absence uses the parent alone. One drain and claim sample serve all checks.
+   For checked retirement preserve the proof that decided the refusal.
+
+   Install a staged page or LOOKUP fill only after this full check
+   passes and settlement confirms an accepted write of the original
+   checked success or checked absence. A generic failure, replaced
+   error or lower-version ambiguity (C25.4) installs nothing. If only
+   the staged proof fails, fresh evidence that independently supports
+   the original answer can still claim it. Generic failures otherwise
+   keep their ordinary check.
 
    **The two-volume check** also matches the request, caller or handle,
    context, binding and generation. For an open compare the same live
@@ -994,13 +1003,13 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
 7. **Location tickets** `[OWN]`. The entry call and the address call each need
    one, taken at hand-off: owner, connection, call, permit, deadline and its
    doubt. They carry no suspect count or period, since a file server's break
-   says nothing about them. In the lab trial of ADR 0019, a pair for
-   the image or the open also carries count and period. Take both at
+   says nothing about them. In the listing and combined trials, a pair
+   that can support an image or open also carries count and period. Take both at
    its 527's guarded first hand-off. On `WouldBlock` take them afresh
    on the next attempt, with the same guards as for a first send.
    Keep the handed values through retransmission. Compare them at
    533, before each later send and use, and at installation and
-   claim. A changed pair can supply no retained proof. The address call
+   claim. A changed pair supplies no retained directory proof. The address call
    names the entry call it was planned from. Its reply must repeat the
    server identity it asked for. The last check also requires that
    - the entry's volume is that of the `FileId` used in every file server call;
@@ -1050,36 +1059,26 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
      its link and pair. Loss or malformed reply retires the file link under
      5.10 point 2 and ends both pairs. The next request asks again.
 
-10. **Combined build** (proposed ADR 0022). Apply the route checks of point
-    9 and the listing trial's point 5 before point 9 admission. Compare
-    every fresh entry's full 197 words as point 5 requires. Accept a hit
-    for retained work only with the same trial location record and
-    serial checked at qualification. A hit is no new entry observation.
-    Keep the raw record while its route slot can serve, as well as while
-    any eligible open or image holds it. An absent record requires its
-    own checked fresh entry before retained directory work. Bind the
-    checked count and period at the actual 527 hand-off, including for
-    routes later borrowed for retention. Reuse neither a later count
-    nor a later 527 stamp. On checked difference apply point 5's
-    mount-wide retirement, end the mismatching scope's pair and bar its
-    admission or use in the finding request. Apply the same retirement
-    to T7 and T8. Compare even when the accepted entry cannot supply
-    a route. Bind a newly admitted pair to retained work in the same
-    request before installing that proof. A bare route hit, expiry or
-    failure is no evidence of incarnation change. A loss or malformed
-    reply ends the link and its dependent proof when retired under 5.10, point 2. A matched abort
-    alone ends neither. Apply [cache §5.2](cache.md#52-caps) to all
-    dependent proof.
+10. **Combined build** (proposed ADR 0022). Apply point 9 with the
+    listing trial's point 5 comparisons before admission. A kept route
+    refers to the trial location record checked at qualification. Keep
+    that record while its route slot can serve, any image is still held,
+    or any eligible open record is held. Without it, retained directory
+    work requires its own checked fresh entry. On point 5's checked
+    differences, including T7 and T8, end the route pair and bar its
+    admission in the finding request. Use point 9 for other route ends
+    and file failures.
 
-    A fresh OPENDIR uses its own status. A fill, server-backed page or
-    LOOKUP can take its route from point 9. A positive kept-name answer
-    qualifies the child status under point 9 without replacing or
-    extending any slot it already depends on. A local page uses its
-    existing dependencies and needs no new route selection. Before
-    choosing a name or page and after any wait, use the earliest end
-    of the retained proofs and the routes used by the request. Cap each
-    dependent call at that end; keep the request deadline and stop
-    precedence from point 9. Check at install and claim as in 5.2.
+    Apply [cache §5.2](cache.md#52-caps) at selection, hand-off, after a
+    wait, use, installation and claim. Use point 9's deadline and stop
+    precedence with the earliest route or retained-proof end for
+    dependent calls. Bind a newly admitted pair before installing proof
+    that depends on it.
+
+    OPENDIR still asks for its own status. A positive kept LOOKUP
+    qualifies its child call under point 9. Below the 3 s threshold,
+    qualify afresh while keeping the old dependency and its bound.
+    A local page uses its held dependencies.
 
 ### 5.7 Nodes and handles
 
@@ -1513,11 +1512,9 @@ The fit and cookie rules apply to both kinds.
    resume at one of their cookies.
 
    **For a server-backed page, ask on its own file connection,** in its
-   request and context. For a local kept page in the combined build,
-   ask on the live file link in the held proofs. Check them before a
-   batch and on taking its kinds. Follow 5.10 point 2 for optional
-   settlement and deferred retirement. Other local kept pages follow
-   5.5, point 2.
+   request and context. For a local kept page in the combined build, use
+   the live file link and the open and image proofs in place of planning
+   and data tickets. Other local kept pages follow 5.5, point 2.
    Take the full file ids from the checked entries, with the directory's
    volume id and each entry's vnode and uniquifier. Send consecutive
    batches of at most `fs.bulk.fids_max` to `fs.inline_bulk_status`, once
@@ -1547,8 +1544,8 @@ The fit and cookie rules apply to both kinds.
    owner's order under 5.10, point 2. A slow complete reply can leave
    too little time to send another batch. Skipping or stopping kind work
    leaves unfinished kinds unknown. Check the page at claim under the
-   request's original deadline and any borrowed route end. The usual
-   clock, cancel and process checks still apply.
+   request's original deadline, borrowed route end and retained proof
+   end. The usual clock, cancel and process checks still apply.
 
    **Use only the kinds.** An absent, refused or discarded reply leaves
    its batch unknown. The allowed refusal of one item's size or time
@@ -1560,11 +1557,6 @@ The fit and cookie rules apply to both kinds.
    keeps no reply or kind beyond this request. Its failure record is
    kept as in 5.10, point 1. Later lookups, attributes and crossings
    use their own replies.
-
-   **Bounds on kinds in the combined build.** A kind batch supplies
-   only request-local hints. Use the same checks on optional replies,
-   with the kept page's open and image proofs in place of its own
-   planning and data tickets. A batch never adds proof to the image.
 
    **What the reply can hide.** The reply echoes no file ids, so a
    complete, clean permutation is invisible. A failed item that
@@ -1897,7 +1889,7 @@ real-server permission.
    crossing chains, the bounded kind-call failure records of 5.10, point 1,
    and with idle service the bounded state of 5.10, point 3. Beyond these keep
    no answer of a server, no grant and no trust, subject to the lab
-   trials of ADRs 0019 and 0021. Use a host UUID for this
+   trials of ADRs 0019, 0021 and 0022. Use a host UUID for this
    run and throw it away after it. No login, write or shipped build uses this
    path.
 7. **What to show** `[OWN]`. Show again on the running revision any evidence
@@ -2218,6 +2210,7 @@ Section 1 names the section that keeps each; these are the tests.
 | ADR 0021, point 2 | VR1–VR6, VR9 |
 | ADR 0021, point 3 | VR7–VR8 |
 | ADR 0021, point 4 | VR9 |
+| ADR 0022, combined scope, claim, slots and kinds | [KN1–KN6](#kept-directory-names) |
 | Bounded kind-call record, 5.10, point 1 | F74, F77, F78, F82, F83, F87, F88 |
 
 ## 10. Tests
@@ -2278,17 +2271,18 @@ traces, including any extra stat calls or refreshes.
 
 #### Kept directory names
 
-Run the applicable CA and VR cases with combined dependencies as well as
-in their original modes. Assert each plant separately, with the older
-checks in place.
+Run the applicable CA and VR cases with combined dependencies and in
+their original modes. Assert each plant separately with the older checks
+in place. Assert in pure state where an owner or decoder check could
+mask a plant.
 
 | Case | Must be seen | Planted fault |
 |---|---|---|
-| KN1 Scope and admission | Cold LOOKUP fills the parent, fresh page or LOOKUP fills the listed directory, and both stay. Switch operation with one grant absent or undecided. Vary reader, binding, credential generation, cell, protocol, each half of the configuration generation, protection profile, incarnation, vnode and uniquifier separately. | Allow crossings or default enablement, require a listing before lookup admission, infer one grant from the other or skip each key comparison. |
-| KN2 Claim and time | Use a borrowed route for open, fill, continuation and LOOKUP. End each dependency in turn at a guard, after a wait, at install, and at claim, including absence and EOF. Swap the route serial with the same target and test count/period at the original 527, after WouldBlock, and at the last drain. Check expiry at equality and deadline/stop ties. | Keep only the latest bound, restamp a hit, omit each proof or check, renew on replacement or use the later deadline. |
-| KN3 Names and fallback | Exact hit gets fresh child status and its checked refusals. Whole-image absence makes no RPC. Invalid, partial or unauthorised image proves nothing. Break parent while holding a child's ticket or at final drain for absence. Exercise one fresh retry inside answer, no retry from check, and no publication or fill after rejected settlement. | Consult the index before grant, infer absence from a prefix, use kept child status or skip either proof, retry at claim or install on error replacement. |
-| KN4 Pins and bytes | Two images with distinct keys. Exercise replacement for the same key, a free slot, oldest defeated/expired, oldest live unpinned, two pins, an unaccepted restart, EOF, release and pressure during comparison. Inspect bytes of every stage and return of receipts. | Duplicate a key, evict a pin, release at EOF, change order on a hit, reclaim before T7 or install after early reclaim, stage a third image or spend fresh room on retention. |
-| KN5 Incarnation and rights | Compare all raw entry words even after count advances and with unusable site. Check mount-wide retirement, including on an unaccepted write. A changed directory status defeats its matching cached grant with the prescribed T8/rights/version order. | Rebuild raw evidence from a hit, skip a word or filter by count, retire only the finder, admit the refused pair, keep a defeated Lookup grant or reverse error order. |
+| KN1 Scope and admission | Cold LOOKUP fills the parent. A page or LOOKUP fills the listed directory. Both stay. In pure state vary reader, binding, credential generation, cell, protocol, each configuration half, protection profile, incarnation, vnode and uniquifier separately. Supply one operation's grant without the other's. | Allow crossings or default enablement, require a listing before LOOKUP fill, infer one grant from the other or skip each key comparison. |
+| KN2 Claim and time | End each dependency alone at selection, hand-off, after a wait, at installation and at claim, including absence and EOF. Cover all six claim rows and a same-target serial substitution. Block the original 527 before its first send. After a count advance the old bare route serves OPENDIR and LOOKUP fresh but neither retains proof. With less than 3 s left on a held parent route, a positive hit asks fresh 527 and 533 for its child without replacing the parent slot. Check equality and deadline/stop ties. | Skip each check, restamp 527, drop the bare route on break, retain proof from the crossed pair, use the near-end pair for the child or replace the parent slot, renew on replacement or use the later deadline. |
+| KN3 Names and fallback | A hit asks fresh child status. Whole-image absence makes no RPC. Observe zero index access before authority and exercise incomplete images in pure state. Expire or defeat just the parent with the child's ticket still live, then fence just the child. Check the child's object refusal. Try a staged LOOKUP fill with a generic child failure or lower parent version. Show one fresh retry inside answer, none from check, and expiry-only Stale without a new route when the borrow has ended. | Touch the index before grant, infer absence from a prefix, reuse child status, omit either proof, map a child refusal to absence, install on generic failure, lower version, replacement or rejected write, or retry at claim or after route expiry. |
+| KN4 Pins and bytes | Cover same-key replacement, free slot, oldest defeated/expired, oldest eligible unpinned, two pins, a refused restart, EOF, release and comparison pressure. Stage a third directory against two full unpinned slots. Inspect both old images at claim and after an unaccepted write. On acceptance observe the swap and charges, with no allocation. | Duplicate a key, evict a pin, release at EOF, reorder on hit, reclaim before T7, overwrite the destination before accepted settlement, allocate on swap or spend fresh room on retention. |
+| KN5 Incarnation and rights | Keep the raw record with a route alone, an eligible open alone, and an expired, pinned image after route expiry. Vary raw words after a count advance and with unusable site. On checked differences, T7 and T8, retire all trial handles and the live route pair even on unaccepted write. Check grant defeat and the T8/rights/version order. | Drop the record while a holder remains, rebuild raw evidence from a hit, skip a word or filter by count, retire only the finder, retain or admit the pair, keep a defeated grant or reverse error order. |
 | KN6 Kinds and gate | Run F73–F91 as applicable on kept pages. Give the fitting prefix of known entries on a clean repeat and no batch at EOF. Lose a kind reply and check unknowns, deferred retirement and the next request. Run Ubuntu 26.04 plain `ls` with and without hints. Refuse retention for every unqualified promise form and the zero/negative cases. | Always erase kept-page kinds, retain kind or attributes from a batch, ignore the earlier proof end, retire early or accept each unqualified lifetime. |
 
 ##### Calls for kept names
@@ -2303,23 +2297,23 @@ fills. Repeat pays neither. One fresh status remains for each positive
 LOOKUP and each status-only request. File OPEN and each READ still cost
 two file calls. Add one kind call per group of up to 32 fitting names.
 
-M is measured, C is counted from the stated request mix, E is an
-estimate based on that mix, and — means no matching evidence. Entries
-are cold / repeat. B10 is a model run before kind calls. The inventory's
-seven-page lab mix is distinct from B10.
+M is measured, E is estimated, including counts calculated from the
+stated mix, and — means no matching evidence. Entries are cold / repeat
+where cache state is known or assumed. B10 is a model run before kinds.
+The inventory's seven-page lab mix is distinct from B10.
 
 | Venue and workload | Today | Routes | Combined, request-local kinds | Standard client |
 |---|---:|---:|---:|---:|
-| Lab mix, `ls -l` 768 (distro unrecorded here) | 10,080 C / 10,080 E | 5,440 C / 5,438 C | 2,344 E / 2,338 E | ~31 E from brief / — |
+| Lab mix, `ls -l` 768 (distro unrecorded here) | 10,080 E / 10,080 E | 5,440 E / 5,438 E | 2,344 E / 2,338 E | 31 M in 48 ms (closed lab, 2026-12-29, cold unverified) |
 | Debian 13, `ls` 768 | — / — | — / — | — / — | — / — |
 | Debian 13, `ls -l` 768 | — / — | — / — | — / — | — / — |
-| Ubuntu 24.04 B10 mix, `ls` 768 with kinds added | 55–56 C / 55–56 E | 41–42 C / 39–40 C | 35–36 E / 29–30 E | — / — |
-| Ubuntu 24.04 B10 mix, `ls -l` 768 with kinds added | 10,049–10,050 C / 10,049–10,050 E | 5,423–5,424 C / 5,421–5,422 C | 2,341–2,342 E / 2,335–2,336 E | — / — |
+| Ubuntu 24.04 B10 mix, `ls` 768 with kinds added | 55–56 E / 55–56 E | 41–42 E / 39–40 E | 35–36 E / 29–30 E | — / — |
+| Ubuntu 24.04 B10 mix, `ls -l` 768 with kinds added | 10,049–10,050 E / 10,049–10,050 E | 5,423–5,424 E / 5,421–5,422 E | 2,341–2,342 E / 2,335–2,336 E | — / — |
 | Ubuntu 26.04, `ls` 768, estimated known-kind mix | 79–80 E / 79–80 E | 53–54 E / 51–52 E | 41–42 E / 35–36 E | — / — |
 | Ubuntu 26.04, `ls -l` 768, known kinds | — / — | — / — | — / — | — / — |
-| Ubuntu 26.04 B10, `ls` 768, kinds omitted | 6,199 M / 6,199 E | 3,101 C / 3,099 C | 1,553 E / 1,547 E | — / — |
-| Ubuntu 26.04 B10, `ls -l` 768, kinds omitted | 27,687 M / 27,687 E | 15,381 C / 15,379 C | 6,157 E / 6,151 E | — / — |
-| Debian 13, Ubuntu 24.04 and 26.04, 64 small files (model per venue) | 1,408 C / 1,408 E | 770 C / 768 C | 518 E / 512 E | — / — |
+| Ubuntu 26.04 B10, `ls` 768, kinds omitted | 6,199 M / 6,199 E | 3,101 E / 3,099 E | 1,553 E / 1,547 E | — / — |
+| Ubuntu 26.04 B10, `ls -l` 768, kinds omitted | 27,687 M / 27,687 E | 15,381 E / 15,379 E | 6,157 E / 6,151 E | — / — |
+| Debian 13, Ubuntu 24.04 and 26.04, 64 small files (model per venue) | 1,408 E / 1,408 E | 770 E / 768 E | 518 E / 512 E | — / — |
 
 B10 on Ubuntu 24.04 measured 31 and 10,025 calls before kinds.
 An equivalent request mix with those hints omitted gives 11 / 5 and
@@ -2333,7 +2327,8 @@ At an unchanged request mix, qualified kept kinds would leave cold
 unchanged and remove 24–25 calls on repeat for the three-page listing,
 or 24 for the seven-page listing (2,314 E on the long repeat).
 With no kind queries and no kept hints, Ubuntu 26.04 can pay the
-unknown-kind row. Add any batches sent that yielded no useful hint.
+unknown-kind row. Kind work can be skipped with less than 1.5 s of
+proof left. Add any batches sent that yielded no useful hint.
 The small-file model uses two LOOKUPs, one OPEN and two READs per file,
 with no preceding READDIR or extra stat.
 
@@ -2548,6 +2543,7 @@ Accept the launcher specification required by ADR 0020 decision 4 before writing
   saves too few calls.
 - ADR 0021 point 4: the charged layout or measured peak fails the
   account's limits.
+- The [ADR 0022 decision triggers](../adr/0022-kept-directory-names.md#decision) apply to the combined build.
 - Before any use outside the trial, decide how the client learns of a move
   sooner.
 
@@ -2572,6 +2568,7 @@ Accept the launcher specification required by ADR 0020 decision 4 before writing
 | D14 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md), points 2 and 7, closed list and changes | 5.4a |
 | P1 | OBSERVED | Emulated notice trials, kernel builds and results in 12.1 | 5.4a |
 | D15 | DECISION | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1–5, Gates and Trial measurement | 1–3, 5.1–5.2, 5.6, 5.8–5.9, 5.11, 6, 8–11 |
+| D16 | PROPOSED | [ADR 0022](../adr/0022-kept-directory-names.md), Decision, Gates and Trial measurement | 1–3, 5, 9–11 |
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
 | B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |
