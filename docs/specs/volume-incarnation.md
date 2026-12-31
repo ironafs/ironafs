@@ -1246,7 +1246,9 @@ able to restore a volume from a dump it holds:
   on under the new epoch. Variant with a status first: A's first call
   after the reset is a status call (a lookup or an attribute read before
   the read) that shows v − 1. Result: T8 on the status reply (5.6, point
-  8); A's epoch changes; after reopening, the read fetches F under the
+  8); A's epoch changes; a lookup or caller attribute read goes on with
+  fresh authority (5.6, point 3, step 3; section 7, point 1); A's old
+  handle gives `Stale`, and a read after reopening fetches F under the
   new epoch. Variant with v + 1: the new bytes are served as an ordinary
   change, with A's epoch unchanged (5.6, point 12's residual).
 - **AC17. Journal record across a restart.** A has a journal record for
