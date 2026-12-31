@@ -524,7 +524,7 @@ value (5.7, point 1).
    node's kind. The general open uses the volume routing of the lookup
    (C11, point 9) and relies on its checks of the directories above the node.
    The first mount qualifies locations afresh, subject to the
-   [lab route trial](first-read-only-mount.md#56-where-the-volume-is).
+   [lab route rules](first-read-only-mount.md#56-where-the-volume-is).
    In its two-volume lab case
    under ADR 0015, the looked-up identity includes the crossing chain. Replay
    that chain at open, including each holding directory's current lookup grant

@@ -6,11 +6,15 @@
 Status: accepted (2026-12-25), by the owner, after the review rounds recorded
 below; amended 2026-12-26 (#568) and 2026-12-27 (#590);
 amended 2026-12-27 (#606), 2026-12-29 (#625), 2026-12-29 (#66) and
-2026-12-29 (#41). All six amendments are under "Prerequisites".
+2026-12-29 (#41); amended 2026-12-31 (#41). All amendments are under
+"Prerequisites".
 Partly superseded by [ADR 0019](0019-kept-listings-lab-trial.md),
 2026-12-29 (#41), for the lab trial alone, as its "What it supersedes" states.
 Partly superseded by [ADR 0021](0021-kept-volume-routes-lab-trial.md),
 2026-12-30 (#41), for the kept-route trial alone, as its "What it supersedes"
+states.
+Partly superseded by [ADR 0022](0022-kept-directory-names.md),
+2026-12-31 (#41), for the combined trial alone, as its “What it supersedes”
 states.
 The original decision was in pull request #492. Class S. It partly
 supersedes firm lines of [ADR 0004](0004-architecture.md),
@@ -139,7 +143,8 @@ is kept. Points 1 to 6 are **Firm**, as security invariants.
 
 **Working.** Revisit if: the evidence program comes to keep anything or to reach
 a host outside the lab, or the lab mount comes to keep a server's answer, a
-grant or trust between requests beyond the lab trials of ADRs 0019 and 0021,
+grant or trust between requests beyond the lab trials of ADRs 0019, 0021 and
+0022,
 to keep state for idle service that the rules
 below do not name, to answer while idle any call outside the two permitted
 forms or to assemble one, to use a second socket or local endpoint or to go on
@@ -194,6 +199,7 @@ reload of the configuration, the wider callback service, rxkad and the host's
 FIPS switch. The lab trial of ADR 0019 must show the suppliers that
 its retained proof needs under that ADR's gates.
 The separate route trial must meet the [gates of ADR 0021](0021-kept-volume-routes-lab-trial.md#gates).
+The combined trial must meet the [gates of ADR 0022](0022-kept-directory-names.md#gates).
 The lab mount serves synthetic data to one anonymous context, from one
 read/write volume or from two distinct read/write volumes named at its start,
 in the same cell on the same fileserver. In the two-volume case, a mount point
@@ -206,6 +212,8 @@ subject to the retained state in the lab trial of
 [ADR 0019](0019-kept-listings-lab-trial.md).
 [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes) gives
 the separate route trial's exceptions for crossing freshness and retention.
+[ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+gives the combined trial’s retention exception.
 It runs only in the lab, cut off from all other
 hosts, with a host UUID thrown away after the run. It sends only to the one
 location server and the one fileserver named at its start, by address and port.
@@ -264,6 +272,7 @@ no gate: row 5 and TC2 still decide trust without a cap.
 ADR 0019 gives the residual and revisit trigger for local kept pages.
 For the exception to the fresh-answer rule in the route trial, see
 [ADR 0021's Consequences](0021-kept-volume-routes-lab-trial.md#consequences).
+For the combined trial, see [ADR 0022's Consequences](0022-kept-directory-names.md#consequences).
 The idle-service permission above still governs.
 
 No other build uses these five paragraphs.
@@ -395,6 +404,10 @@ record the affected lines.
 
 The separate route trial of [ADR 0021](0021-kept-volume-routes-lab-trial.md#supersession-sweep)
 records its exceptions to Prerequisites and the evidence they need.
+
+**Prerequisites.** [ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+sets the combined trial’s retention and evidence limits. See the
+[review record](../reviews/2026-12-31-41-kept-names.md).
 
 The readings up to "The redesign" are of the longer text that this one replaces
 (at `ea2f3d99`); their points, steps and gates are numbered as in that text.
