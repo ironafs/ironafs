@@ -53,6 +53,7 @@ GLM 5.3 also noted as an uncertain observation in round 1 that bare `Observation
 ## Checks
 
 - **EXECUTED** on the maintainer's machine at `da92b61d98ddc6624a68b2d916963cc24e84655b`: 4,602 tests pass, doc-tests pass, Clippy passes, `cargo fmt --all --check` passes, and every local `cargo xtask` check passes.
+- **EXECUTED** join with `main` at `73533d50bdbcc6dc8c4b891485c653ba2d81d3c3` (#672): `bbff886ca7f480f3680d1ba19eec4dbcbc916f6b`, tree `85f8dd3cfa1a4522297553611f6020b476d7a3c3`. No file is changed on both sides and this branch's own change is identical before and after, so the reviews carry over. `cargo xtask check` passes there with 4,602 tests.
 - **EXECUTED** isolated planted-fault checks across `e4091aa1` (three plants: device-error serial order, hand-off during last check, doubtful kind batch) and `da92b61d` (two plants: send-free last check, `clippy::default` allowance): all five went 0 → 100 → 0 in nextest at their named assertions, and `check-seams --self-test` passed its controls and caught all 53 clock source-rule plants.
 - **EXECUTED** compiler probe on pinned `rustc 1.100.0` / `clippy 0.1.100`: `clippy::restriction` does not suppress `clippy::disallowed_methods` (measured false); `clippy::default`, `clippy::style`, and `clippy::all` do suppress it (measured true). Nothing on `main` used `clippy::default`.
 - **PENDING CI:** `cargo xtask check-abi` and CI's native platform lanes.
@@ -71,7 +72,7 @@ Manual comparisons:
 
 ## Consistency pass
 
-Commit: da92b61d98ddc6624a68b2d916963cc24e84655b
+Commit: bbff886ca7f480f3680d1ba19eec4dbcbc916f6b
 
 - [reuses] crates/ironafs-client/src/owner/kinds/tests.rs:883 - doubtful_kind_batch_completes_without_counting_as_accepted	fn	30329..31899 | Reuses scripted_page (crates/ironafs-client/src/owner/kinds/tests.rs:630), bulk_reply (crates/ironafs-client/src/owner/kinds/tests.rs:615), fixture::patch, fixture::queue_body, and link_failure (crates/ironafs-client/src/owner/kinds/tests.rs:16) to check that a doubtful kind batch preserves an earlier silence alone and lets a following good batch clear it. Top candidate Wire::boot (crates/ironafs-sim/tests/it/idle/wire.rs:200, score 51, cut 9) only samples the simulator's boot clock, while neighbour queue_first_batch_with_silence (crates/ironafs-client/src/owner/kinds/tests.rs:812, score 46) queues an unpatched 32-item reply with a trailing would-block.
 - [reuses] crates/ironafs-sim/tests/it/idle/cases/packets.rs:378 - loss_q28_records_losses_then_reads_current_version	fn	11403..11941 | Reuses case (crates/ironafs-sim/tests/it/idle/cases.rs:17), staged (crates/ironafs-sim/tests/it/idle/cases.rs:41), break_packet (crates/ironafs-sim/tests/it/idle/cases/packets.rs:20), handed (crates/ironafs-sim/tests/it/idle/cases.rs:28), stage (crates/ironafs-sim/tests/it/idle/cases.rs:35), and expect_write (crates/ironafs-sim/tests/it/idle/cases.rs:64) to verify two lost versions are recorded before reading version 2 on the next request. Top candidate loss_q28_report_or_mark_lost_and_fetch_afresh (crates/ironafs-sim/tests/it/idle/cases/packets.rs:245, score 49) instead sweeps one lost version exhaustively across report modes, phases, and host suspends.
