@@ -417,6 +417,12 @@ since that cutoff exists only in the lab mode.
 
 ## Checks
 
-@@CHECKS@@
+- EXECUTED full local check (`cargo xtask check`) at `46f46475d6951edd9822e1a446836506b191a6e3`, the join with `main` `20c03e637f67f77006733ea97a8b7a24be4cf8ee`: exit 0, 4,600 tests passed, 3 skipped (macOS arm64).
+- Basis for carrying the review forward: the join brought #667 (the kept-route
+  trial's text) and #668 (cache code). The added and removed lines of this
+  change stayed the same. `docs/specs/seams-and-scheduling.md`, ADR 0020 and
+  FM §5.3 to §5.5 did not change. What #667 changed in FM §5.2 and §5.10
+  concerns only the lab's kept routes, not the order of stops, waits, control
+  or deadlines that the tables use.
 
 Written by gemini:gemini-4-neon-high and claude-code:claude-opus-5-6 for the maintainer.
