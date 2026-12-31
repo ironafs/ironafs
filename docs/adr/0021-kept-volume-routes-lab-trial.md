@@ -122,9 +122,9 @@ cuts staleness and saves fewer calls. Ask fresh in the comparison run.
 | Passages | Trial treatment |
 |---|---|
 | ADR 0004 C20, C33, O23, O27 and O50 | Retention, network observation, move handling, residual and venue. |
-| ADR 0015 Prerequisites and ADR 0016 point 3 | Lab state and evidence. |
-| First mount §§2–3, 5.2, 5.6, 5.10–5.11 and 10.5 | Scope, route and file checks, retirement and evidence. |
-| VL/FS §5.6, callbacks §5.1.1, volume incarnation §§5.4 and 5.6 | Route provenance, count and checked retirement. |
+| ADR 0015 Prerequisites, ADR 0016 points 1 and 3 | Lab state, evidence and what a handle compares against. |
+| First mount §§2–3, 5.1–5.2, 5.6, 5.8–5.11, 6 and 10.5 | Scope, route and file checks, time for kinds, staging, retirement and evidence. |
+| VL/FS §§5.1.4 and 5.6, callbacks §5.1.1, volume incarnation §§5.4 and 5.6 | Volume id of the root, route provenance, count and checked retirement. |
 | VFS contract §5.4, point 6 | An open uses the mount’s route rules and still checks lookup, crossing and rights. |
 | Cache, byte account, memory inventory and indexes | Layout, reservation, peak and scope. |
 

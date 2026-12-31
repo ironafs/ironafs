@@ -1310,10 +1310,11 @@ The fit and cookie rules apply to both kinds.
    A matched abort ends these calls for this page and leaves the record alone.
 
    **Leave time for the page.** Use one boot-clock deadline for all
-   optional work. After the fit take a fresh sample. Take the request's
-   effective deadline (5.2, point 2) or any earlier borrowed route end.
+   optional work. After the fit take a fresh sample. The limit is the
+   request's effective deadline (5.2, point 2) or the earliest end of a
+   borrowed route, whichever comes first.
    End kind work at the earlier of 1 s from the sample and 1 s before
-   that deadline. Use checked arithmetic. Skip all kind calls if the
+   that limit. Use checked arithmetic. Skip all kind calls if the
    arithmetic fails, the initial interval is below
    the minimum in 5.1, point 9, or the owner's hand-off margin cannot
    be met. Pass that deadline to every
