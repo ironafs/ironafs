@@ -674,33 +674,6 @@ fn image_allocation_refusal_refunds_the_partial_fill() {
 }
 
 #[test]
-fn a_held_capacity_charge_outlives_its_elements() {
-    use core::cell::Cell;
-
-    struct Observer<'a> {
-        account: &'a Account,
-        at_drop: &'a Cell<usize>,
-    }
-
-    impl Drop for Observer<'_> {
-        fn drop(&mut self) {
-            self.at_drop.set(self.account.reserved());
-        }
-    }
-
-    let account = Account::new(128);
-    let at_drop = Cell::new(0);
-    let mut funded = Funded::new(&account, 1).unwrap();
-    funded.storage.push(Observer {
-        account: &account,
-        at_drop: &at_drop,
-    });
-    drop(funded);
-    assert_eq!(at_drop.get(), size_of::<Observer<'_>>());
-    assert_eq!(account.reserved(), 0);
-}
-
-#[test]
 fn retention_refuses_the_ninth_eligible_open() {
     let account = Account::new(TRIAL_BYTES);
     let mut store = store(&account);

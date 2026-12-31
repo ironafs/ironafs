@@ -3,14 +3,14 @@
 
 //! Bounded images and snapshot pins for the anonymous listing trial.
 
-use alloc::vec::Vec;
 use core::mem::size_of;
 use core::time::Duration;
-use ironafs_budget::{Account, Allocation, Reservation, ReserveError};
+use ironafs_budget::{Account, Reservation};
 use ironafs_proto::{DataVersion, Decision, FileId, ObjectKind, Operation, Uniquifier, Vnode};
 use ironafs_time::BootInstant;
 use ironafs_vfs::{BindingId, ContextId, HandleId, VfsError};
 
+use crate::funded::Funded;
 use crate::location::{LOCATION_WORDS, LocationUse, TrialLocation};
 use crate::proof::{CacheKey, Fence, LiveFence, RetainedProof};
 
@@ -201,27 +201,6 @@ impl ImageView<'_> {
     #[must_use]
     pub const fn index(&self) -> &[IndexRecord] {
         self.index
-    }
-}
-
-// Field order keeps the charge until after the vector is freed.
-#[derive(Debug)]
-struct Funded<'a, T> {
-    storage: Vec<T>,
-    _charge: Allocation<'a>,
-}
-
-impl<'a, T> Funded<'a, T> {
-    fn new(account: &'a Account, slots: usize) -> Result<Self, ReserveError> {
-        let (storage, charge) = account.fixed_vec(slots)?;
-        let funded = Self {
-            storage,
-            _charge: charge,
-        };
-        if funded.storage.capacity() != slots {
-            return Err(ReserveError::Busy);
-        }
-        Ok(funded)
     }
 }
 
