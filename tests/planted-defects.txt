@@ -1668,7 +1668,6 @@ anchor: #[derive(Debug)]
 change: #[derive(Debug)] pub(crate) struct Funded<'a, T> { _charge: Allocation<'a>, pub(crate) storage: Vec<T> } #[cfg(any())] #[derive(Debug)]
 package: ironafs-cache
 test: funded::tests::a_held_capacity_charge_outlives_its_elements
-<<<<<<< HEAD
 
 guard: kept route evidence checks network without idle
 file: crates/ironafs-client/src/owner/idle.rs
@@ -1735,15 +1734,15 @@ test: owner::listing::tests::routes::snapshot_uses_both_live_links_and_sending_m
 
 guard: kept route evidence checks one snapshot sample
 file: crates/ironafs-client/src/owner/listing/route_evidence.rs
-anchor: let sample = self.sample().ok();
-change: let sample = { let _ = self.sample(); self.sample().ok() };
+anchor: self.route_facts(|owner| owner.sample().ok())
+change: self.route_facts(|owner| { let _ = owner.sample(); owner.sample().ok() })
 package: ironafs-client
 test: owner::listing::tests::routes::snapshot_samples_once_and_applies_the_existing_clock_cutoff
 
 guard: kept route evidence checks snapshot uses checked sample
 file: crates/ironafs-client/src/owner/listing/route_evidence.rs
-anchor: let sample = self.sample().ok();
-change: let sample = self.clock.sample().ok();
+anchor: |owner| owner.sample().ok()
+change: |owner| owner.clock.sample().ok()
 package: ironafs-client
 test: owner::listing::tests::routes::snapshot_samples_once_and_applies_the_existing_clock_cutoff
 
@@ -2068,5 +2067,208 @@ anchor: drained?;
 change: if self.idle.is_none() { drained.map_err(|_| PublishError::Refused(ironafs_rx::NotSentCause::Deadline))?; } else { drained?; }
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::f97c_crossing_refusal_preserves_the_request_deadline
-=======
->>>>>>> 7354fe299f708e39d8c95fa9bf519bca34274458
+
+# Shared read and claim decisions, crossing precedence and live route facts.
+
+guard: cancellation precedes a crossed ticket before a checked call
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.publication_fence(tickets, cancel, false)?;
+change: for ticket in tickets { self.fence_ticket(ticket)?; } self.publication_fence(tickets, cancel, false)?;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::checked_call_reports_cancel_before_a_crossed_file_ticket
+
+guard: a closed prefix link precedes cancellation and crossing
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.publication_fence(tickets, cancel, false)?
+change: if cancel.is_set() { return Err(PublishError::Refused(NotSentCause::Cancelled)); } self.publication_fence(tickets, cancel, false)?
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::checked_call_reports_close_before_cancel_and_a_crossed_file_ticket
+
+guard: live route facts preserve the supplied guard stamp
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: let sample = sample(self);
+change: let sample = sample(self).and_then(|_| self.sample().ok());
+package: ironafs-client
+test: owner::listing::tests::routes::live_facts_during_a_call_use_the_supplied_stamp_and_current_fence
+
+guard: an unknown kind invalidates an edge being replayed
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: StatusRecord::UnknownKind { .. } if replay =>
+change: StatusRecord::UnknownKind { .. } if !replay =>
+package: ironafs-client
+test: mount::crossings::depth::replay_after_a_completed_prefix_rejects_removed_replaced_and_retargeted_edges
+
+guard: an unknown final kind retains the decoder refusal
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: StatusRecord::UnknownKind { refusal, .. } => Err(refusal.into()),
+change: StatusRecord::UnknownKind { .. } => Err(ListingError::VolumeMismatch),
+package: ironafs-client
+test: mount::verdicts::refusals_are_checked
+
+guard: a directory cannot authorize a regular file read
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: (Directory, File) => Err(ListingError::FileExpected),
+change: (Directory, File) => Ok(()),
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: file read claim checks kind before planning a range
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: require_kind(status, ObjectKind::File)?;
+change: if status.status.kind() != ObjectKind::Link { require_kind(status, ObjectKind::File)?; }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: whole file reads still check their caller limit
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: .is_some_and(|(length, _)| length > limit)
+change: .is_some_and(|(length, _)| length > limit.saturating_add(1))
+package: ironafs-client
+test: listing::path::path_refusals_send_only_the_calls_needed_to_decide
+
+guard: a link without execute bits cannot supply a symbolic target
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: if status.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
+change: if status.status.kind() != ObjectKind::Link {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: readlink keeps the wrong kind refusal for publication
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: if error == ListingError::LinkOrMount {
+change: if error == ListingError::FileExpected {
+package: ironafs-client
+test: mount::links::link_that_changed_since_the_previous_request_is_refused
+
+guard: link status rejects a zero length before planning
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: check_mount_link_length(length).map_err(ListingError::Plan)
+change: check_mount_link_length(length.max(1)).map_err(ListingError::Plan)
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: empty access on a link still checks the target bounds
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: Self::Access if status.status.kind() == ObjectKind::Link => link_status(status),
+change: Self::Access if status.status.kind() == ObjectKind::Link => Ok(()),
+package: ironafs-client
+test: mount::links::access_and_readlink_share_the_length_bound_for_a_link
+
+guard: link claim rejects excess length before a fetch
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: link_status(status)?;
+change: if status.status.extent().is_some_and(|(n, _)| n <= 4095) { link_status(status)?; }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: the replayed holder must still be a directory
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if replay && status.status.kind() != ObjectKind::Directory {
+change: if replay && status.status.kind() == ObjectKind::Link {
+package: ironafs-client
+test: mount::crossings::lookup_absence_and_replay_of_a_replaced_mount_point_stop_at_different_calls
+
+guard: a new directory read checks the observed kind before planning
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let status = known_status(record, replay)?;
+change: let status = known_status(record, replay)?; if !replay { let _ = FetchPlan::from_status(status, 0).map_err(ListingError::Plan)?; }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: crossed directory status checks the planning grant
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: self.observe_grant(operation, false)?;
+change: if operation != Operation::Lookup { self.observe_grant(operation, false)?; }
+package: ironafs-client
+test: mount::crossings::holder_denial_and_version_refusals_stop_before_target
+
+guard: absence on a new crossing lookup is a name refusal
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: (None, None) => Err(ListingError::NameAbsent),
+change: (None, None) => Err(ListingError::VolumeMismatch),
+package: ironafs-client
+test: mount::crossings::lookup_absence_and_replay_of_a_replaced_mount_point_stop_at_different_calls
+
+guard: the recorded component must still be present
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: (None, Some(_)) => Err(ListingError::VolumeMismatch),
+change: (None, Some(_)) => Err(ListingError::NameAbsent),
+package: ironafs-client
+test: mount::crossings::depth::replay_after_a_completed_prefix_rejects_removed_replaced_and_retargeted_edges
+
+guard: replay compares the selected full file id before asking for status
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if child != point => Err(ListingError::VolumeMismatch),
+change: if child.volume != point.volume => Err(ListingError::VolumeMismatch),
+package: ironafs-client
+test: mount::crossings::depth::replay_after_a_completed_prefix_rejects_removed_replaced_and_retargeted_edges
+
+guard: only non-executable links can lead to mount text
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: status.kind() == ObjectKind::Link && status.link_kind(None).is_none()
+change: status.kind() == ObjectKind::Link
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::attribute_status_claim_refuses_no_execute_link_and_bad_mtime
+
+guard: a replayed point cannot turn into an ordinary file
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: if !needs_mount_text(status.status) {
+change: if !replay && !needs_mount_text(status.status) {
+package: ironafs-client
+test: mount::crossings::lookup_absence_and_replay_of_a_replaced_mount_point_stop_at_different_calls
+
+guard: unsupported text at a new edge refuses without contacting the target
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: let target = target.ok_or(if recorded.is_some() {
+change: let target = target.ok_or(if recorded.is_none() {
+package: ironafs-client
+test: mount::crossings::unsupported_target_does_not_contact_second_volume
+
+guard: replay rejects a target outside the configured names
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: target.ok_or(if recorded.is_some() {
+change: target.ok_or(if recorded.is_some() && depth > 0 {
+package: ironafs-client
+test: mount::crossings::lookup_absence_and_replay_of_a_replaced_mount_point_stop_at_different_calls
+
+guard: replay requires the same configured target slot
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: if recorded.is_some_and(|edge| edge.target != target) {
+change: if recorded.is_some_and(|edge| edge.target != target) && depth == 0 {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::replay_rejects_a_changed_slot_before_comparing_root_ids
+
+guard: the crossing depth cap includes the first edge past the limit
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: depth >= MAX_DEPTH || self.repeated(point, depth)
+change: depth > MAX_DEPTH || self.repeated(point, depth)
+package: ironafs-client
+test: mount::crossings::depth::depth_32_uses_169_tickets_for_an_unaligned_mebibyte
+
+guard: a crossing cannot revisit a completed point
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: self.repeated(point, depth)
+change: self.repeated(point, 0)
+package: ironafs-client
+test: mount::crossings::self_crossing_has_its_own_node_and_cannot_repeat_the_same_edge
+
+guard: a file request refuses directory status before file assembly
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: if let Err(error) = require_kind(status, ObjectKind::File) {
+change: if let Err(error) = require_kind(status, ObjectKind::File) && status.status.kind() != ObjectKind::Directory {
+package: ironafs-client
+test: listing::path::path_refusals_send_only_the_calls_needed_to_decide
+
+guard: opening a directory refuses link status before planning
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: Self::OpenDirectory => {
+change: Self::OpenDirectory if status.status.kind() == ObjectKind::Link => Ok(()), Self::OpenDirectory => {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: a new directory claim refuses a link before fetching
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: (Link, _) | (_, Link) => Err(ListingError::LinkOrMount),
+change: (Link, Directory) => Ok(()), (Link, _) | (_, Link) => Err(ListingError::LinkOrMount),
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch

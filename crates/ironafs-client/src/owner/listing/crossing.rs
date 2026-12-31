@@ -17,8 +17,8 @@ use ironafs_vfs::Name;
 
 use super::{
     ListingError, ListingFence, ListingRequest, Location, LocationEvidence, MAX_VOLUME_ID,
-    ReadMode, VolumeRead, check_mount_link_length, decode_entry, directory_kind, entry_evidence,
-    invalid_link_target, volume_root,
+    ReadMode, VolumeRead, decode_entry, entry_evidence, invalid_link_target, known_status,
+    link_status, require_kind, volume_root,
 };
 use crate::{
     Datagram, Owner, PublishError, Server, Ticket,
@@ -394,7 +394,7 @@ impl CrossingOperation {
                 check_attributes(status.status)
             }
             Self::OpenDirectory => {
-                directory_kind(status)?;
+                require_kind(status, ObjectKind::Directory)?;
                 FetchPlan::from_status(status, 0)
                     .map(|_| ())
                     .map_err(ListingError::Plan)
@@ -410,13 +410,7 @@ impl CrossingOperation {
                     Err(ListingError::Denied(Procedure::FetchStatus))
                 }
             },
-            Self::Access if status.status.kind() == ObjectKind::Link => {
-                if status.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
-                    return Err(ListingError::LinkOrMount);
-                }
-                let (length, _) = status.status.extent().ok_or_else(invalid_link_target)?;
-                check_mount_link_length(length).map_err(ListingError::Plan)
-            }
+            Self::Access if status.status.kind() == ObjectKind::Link => link_status(status),
             Self::Access => FetchPlan::from_status(status, 0)
                 .map(|_| ())
                 .map_err(ListingError::Plan),
@@ -458,8 +452,39 @@ impl CrossingOperation {
     }
 }
 
+/// Replay needs the same directory. On a new path the observed kind
+/// decides which error to return before checking the directory size.
+pub(super) fn directory_plan(
+    record: StatusRecord,
+    replay: bool,
+) -> Result<(StatusReply, FetchPlan), ListingError> {
+    let status = known_status(record, replay)?;
+    if replay && status.status.kind() != ObjectKind::Directory {
+        return Err(ListingError::VolumeMismatch);
+    }
+    require_kind(status, ObjectKind::Directory)?;
+    let plan = FetchPlan::from_status(status, 0).map_err(ListingError::Plan)?;
+    Ok((status, plan))
+}
+
+fn selected_child(
+    selected: Option<FileId>,
+    recorded: Option<FileId>,
+) -> Result<FileId, ListingError> {
+    match (selected, recorded) {
+        (None, None) => Err(ListingError::NameAbsent),
+        (Some(child), Some(point)) if child != point => Err(ListingError::VolumeMismatch),
+        (Some(child), _) => Ok(child),
+        (None, Some(_)) => Err(ListingError::VolumeMismatch),
+    }
+}
+
+fn needs_mount_text(status: Status) -> bool {
+    status.kind() == ObjectKind::Link && status.link_kind(None).is_none()
+}
+
 pub(crate) fn check_attributes(status: Status) -> Result<(), ListingError> {
-    if status.kind() == ObjectKind::Link && status.link_kind(None).is_none() {
+    if needs_mount_text(status) {
         return Err(ListingError::LinkOrMount);
     }
     status.client_mtime().map(|_| ()).map_err(|_| {
@@ -690,7 +715,7 @@ impl VolumeRead<'_> {
     ) -> Result<(FileId, Status, Option<Edge>), ListingError> {
         super::check_path(&[name])?;
         let child = self.crossing_lookup(owner, parent, name, None)?;
-        if child.status.kind() != ObjectKind::Link || child.status.link_kind(None).is_some() {
+        if !needs_mount_text(child.status) {
             check_attributes(child.status)?;
             return Ok((child.fid, child.status, None));
         }
@@ -714,22 +739,9 @@ impl VolumeRead<'_> {
         let (directory, _, _) = self.directory(owner, holder, Operation::Lookup, false)?;
         let selected = directory.lookup(name)?.map(|entry| entry.id);
         self.ledger()?.selected(selected);
-        let Some(child) = selected else {
-            return Err(if recorded.is_some() {
-                ListingError::VolumeMismatch
-            } else {
-                ListingError::NameAbsent
-            });
-        };
-        if recorded.is_some_and(|point| point != child) {
-            return Err(ListingError::VolumeMismatch);
-        }
+        let child = selected_child(selected, recorded)?;
         let (status, _, _) = self.status_record(owner, child)?;
-        match status {
-            StatusRecord::Known(status) => Ok(status),
-            StatusRecord::UnknownKind { refusal, .. } if recorded.is_none() => Err(refusal.into()),
-            StatusRecord::UnknownKind { .. } => Err(ListingError::VolumeMismatch),
-        }
+        known_status(status, recorded.is_some())
     }
 
     fn follow_edge(
@@ -740,9 +752,7 @@ impl VolumeRead<'_> {
         (binding, fixed): (Location, Ipv4Addr),
         depth: usize,
     ) -> Result<(Status, Edge), ListingError> {
-        if child.status.kind() != ObjectKind::Link
-            || child.status.link_kind(None) == Some(LinkKind::SymbolicLink)
-        {
+        if !needs_mount_text(child.status) {
             return Err(ListingError::VolumeMismatch);
         }
         let plan = FetchPlan::for_mount_text(child).map_err(ListingError::Plan)?;
@@ -763,17 +773,7 @@ impl VolumeRead<'_> {
         if nul {
             return self.defer_refusal(owner, invalid_link_target().into());
         }
-        let target = target.ok_or(if recorded.is_some() {
-            ListingError::VolumeMismatch
-        } else {
-            ListingError::LinkOrMount
-        })?;
-        if recorded.is_some_and(|edge| edge.target != target) {
-            return Err(ListingError::VolumeMismatch);
-        }
-        if depth >= MAX_DEPTH || self.ledger()?.repeated(child.fid, depth) {
-            return Err(ListingError::LinkOrMount);
-        }
+        let target = ledger.check_target(target, recorded, child.fid, depth)?;
         let location = if let Some(location) = self.ledger()?.qualified(target) {
             location
         } else {

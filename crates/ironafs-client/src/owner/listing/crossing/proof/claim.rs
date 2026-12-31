@@ -5,18 +5,18 @@
 
 use ironafs_proto::{
     ObjectKind,
-    fs::{FileAssembly, LinkKind, Status, StatusReply},
+    fs::{FileAssembly, Status, StatusRecord},
 };
 
-use super::super::super::{check_mount_link_length, directory_kind, invalid_link_target};
+use super::super::super::{invalid_link_target, known_status, link_status, require_kind};
 use super::super::{
     CrossingClaim, CrossingOperation, PublishError, Server, address_route, check_attributes,
-    root_directory,
+    directory_plan, needs_mount_text, root_directory, selected_child,
 };
 use super::{
     Contents, Edge, EdgeProof, Evidence, FetchPlan, FileId, FileObservation, Ledger, ListingError,
-    Location, MAX_DEPTH, MountText, Names, Observation, Operation, Peer, StatusRecord, Ticket,
-    VolumeSlot, agreement, require_grant,
+    Location, MountText, Names, Observation, Operation, Peer, Ticket, VolumeSlot, agreement,
+    require_grant,
 };
 
 enum Failure {
@@ -259,14 +259,6 @@ impl<'a> Claim<'a> {
         }
     }
 
-    fn known(file: &FileObservation, replay: bool) -> Checked<StatusReply> {
-        match file.record {
-            StatusRecord::Known(status) => Ok(status),
-            _ if replay => Err(ListingError::VolumeMismatch.into()),
-            StatusRecord::UnknownKind { refusal, .. } => Err(ListingError::from(refusal).into()),
-        }
-    }
-
     fn directory(
         &mut self,
         fid: FileId,
@@ -274,19 +266,14 @@ impl<'a> Claim<'a> {
         replay: bool,
     ) -> Checked<(Status, usize)> {
         let (holder, planning) = self.status(fid)?;
-        let status = Self::known(holder, replay)?;
-        if replay && status.status.kind() != ObjectKind::Directory {
-            return Err(ListingError::VolumeMismatch.into());
-        }
-        directory_kind(status)?;
-        let plan = FetchPlan::from_status(status, 0).map_err(ListingError::Plan)?;
+        let (_, plan) = directory_plan(holder.record, replay)?;
         Self::grant(holder, operation, false)?;
         let contents = self.fetch(fid, planning, plan)?;
         Self::agreed(contents)?;
         Self::grant(contents, operation, true)?;
         match contents.contents {
             Some(Ok(Contents::Directory(count))) => {
-                Ok((Self::known(contents, false)?.status, count))
+                Ok((known_status(contents.record, false)?.status, count))
             }
             Some(Err(error @ ListingError::Directory(_))) => Err(error.into()),
             _ => Err(Failure::Stale),
@@ -330,20 +317,10 @@ impl<'a> Claim<'a> {
         if index.checked_add(1) != Some(self.next) {
             return Err(Failure::Stale);
         }
-        let Some(point) = selected else {
-            return Err(if replay {
-                ListingError::VolumeMismatch
-            } else {
-                ListingError::NameAbsent
-            }
-            .into());
-        };
-        if recorded.is_some_and(|record| record.point != point) {
-            return Err(ListingError::VolumeMismatch.into());
-        }
+        let point = selected_child(selected, recorded.map(|edge| edge.point))?;
         let (point_status, planning) = self.status(point)?;
-        let status = Self::known(point_status, replay)?;
-        if status.status.kind() != ObjectKind::Link || status.status.link_kind(None).is_some() {
+        let status = known_status(point_status.record, replay)?;
+        if !needs_mount_text(status.status) {
             return if replay {
                 Err(ListingError::VolumeMismatch.into())
             } else if edge.text.is_none() && edge.root_attempt.is_none() && edge.completed.is_none()
@@ -368,17 +345,9 @@ impl<'a> Claim<'a> {
         if matches!(decision, MountText::Nul) {
             return Err(ListingError::from(invalid_link_target()).into());
         }
-        let target = decision.target(self.ledger.names).ok_or(if replay {
-            ListingError::VolumeMismatch
-        } else {
-            ListingError::LinkOrMount
-        })?;
-        if recorded.is_some_and(|record| record.target != target) {
-            return Err(ListingError::VolumeMismatch.into());
-        }
-        if depth >= MAX_DEPTH || self.ledger.repeated(point, depth) {
-            return Err(ListingError::LinkOrMount.into());
-        }
+        let target =
+            self.ledger
+                .check_target(decision.target(self.ledger.names), recorded, point, depth)?;
         let location = match *target.get(&self.locations) {
             Some(location) => location,
             None => self.qualify(target, recorded.map(|record| record.root))?,
@@ -407,7 +376,7 @@ impl<'a> Claim<'a> {
             return Ok(operation.directory_decision(status, count)?);
         }
         let (file, planning) = self.status(fid)?;
-        let status = Self::known(file, false)?;
+        let status = known_status(file.record, false)?;
         match operation {
             CrossingOperation::Status
             | CrossingOperation::Access
@@ -421,11 +390,7 @@ impl<'a> Claim<'a> {
                 Ok(())
             }
             CrossingOperation::Read { offset, length } => {
-                match status.status.kind() {
-                    ObjectKind::Directory => return Err(ListingError::FileExpected.into()),
-                    ObjectKind::Link => return Err(ListingError::LinkOrMount.into()),
-                    ObjectKind::File => (),
-                }
+                require_kind(status, ObjectKind::File)?;
                 let plans = FileAssembly::range_plans(status, offset, length)
                     .map_err(ListingError::Plan)?;
                 for plan in plans {
@@ -438,11 +403,7 @@ impl<'a> Claim<'a> {
                 Ok(())
             }
             CrossingOperation::Link => {
-                if status.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
-                    return Err(ListingError::LinkOrMount.into());
-                }
-                let (length, _) = status.status.extent().ok_or(Failure::Stale)?;
-                check_mount_link_length(length).map_err(ListingError::Plan)?;
+                link_status(status)?;
                 let plan = FetchPlan::for_symbolic_link(status).map_err(ListingError::from)?;
                 let fetched = self.fetch(fid, planning, plan)?;
                 match fetched.contents {

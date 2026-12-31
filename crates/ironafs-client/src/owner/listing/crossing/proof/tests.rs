@@ -196,6 +196,18 @@ fn queue_operation(
 }
 
 #[test]
+fn replay_rejects_a_changed_slot_before_comparing_root_ids() {
+    prepared(|_, check| {
+        let edge = &check.replay[1];
+        let other = Some(check.replay[0].target);
+        assert_eq!(
+            check.ledger.check_target(other, Some(edge), edge.point, 1),
+            Err(ListingError::VolumeMismatch)
+        );
+    });
+}
+
+#[test]
 fn range_claim_binds_each_exact_span_to_its_plan_call_count_ticket_and_volume() {
     let operation = CrossingOperation::Read {
         offset: 17,
@@ -615,6 +627,50 @@ fn claim_status(
         },
         || Ok(()),
     )
+}
+
+#[test]
+fn claim_requires_the_exact_kind_or_length_refusal_before_any_fetch() {
+    let read = CrossingOperation::Read {
+        offset: 0,
+        length: 1,
+    };
+    let page = CrossingOperation::ReadDirectory(None);
+    let open = CrossingOperation::OpenDirectory;
+    let oversized = 2_147_221_505;
+    let link = CrossingOperation::Link;
+    let bad_length = ListingError::Plan(ironafs_proto::Error {
+        procedure: Procedure::FetchData64,
+        kind: ironafs_proto::ErrorKind::ReplyInvalid,
+        field: "link target",
+    });
+    for (operation, kind, length, mode, refusal) in [
+        (read, 2, 2048, 0o755, ListingError::FileExpected),
+        (read, 3, 1, 0o755, ListingError::LinkOrMount),
+        (page, 1, oversized, 0o644, ListingError::DirectoryExpected),
+        (page, 3, 1, 0o755, ListingError::LinkOrMount),
+        (open, 3, 1, 0o755, ListingError::LinkOrMount),
+        (link, 3, 0, 0o644, ListingError::LinkOrMount),
+        (link, 3, 0, 0o755, bad_length),
+        (link, 3, 4096, 0o755, bad_length),
+    ] {
+        prepared(|owner, mut check| {
+            // A new file id isolates the operation from replay agreement.
+            let fid = range_file();
+            let mut bytes = status_body(&Frames::new(0), kind, length, [8; 2]);
+            patch(&mut bytes, 36, mode);
+            final_status(&mut check, fid, operation).record =
+                ironafs_proto::fs::FetchStatus::new(fid)
+                    .unwrap()
+                    .decode_record(&bytes)
+                    .unwrap();
+            assert_eq!(
+                claim_status(owner, check, fid, operation, Err(refusal)),
+                Ok(()),
+                "kind {kind}, length {length}, mode {mode:o}, expected {refusal:?}"
+            );
+        });
+    }
 }
 
 #[test]
@@ -1490,6 +1546,33 @@ fn earlier_tickets_are_checked_before_call_and_fetch_decoding() {
 }
 
 #[test]
+fn checked_call_reports_cancel_before_a_crossed_file_ticket() {
+    crossed_call_refusal(false, NotSentCause::Cancelled);
+}
+
+#[test]
+fn checked_call_reports_close_before_cancel_and_a_crossed_file_ticket() {
+    crossed_call_refusal(true, NotSentCause::Closed);
+}
+
+#[track_caller]
+fn crossed_call_refusal(close: bool, expected: NotSentCause) {
+    prepared(|owner, check| {
+        let frames = Frames::new(0);
+        let time = Time::new();
+        let cancel = Arc::new(Flag::default());
+        let request = inputs(&time, &frames, cancel.clone());
+        let connection = check.tickets[2].connection();
+        owner.advance_count();
+        cancel.fire();
+        if close {
+            owner.close(Close::Connection(connection));
+        }
+        refused_before_send(owner, &check, &request, expected);
+    });
+}
+
+#[test]
 fn checked_call_reports_expiry_before_an_earlier_stale_ticket() {
     prepared(|owner, check| {
         let frames = Frames::new(0);
@@ -1504,23 +1587,31 @@ fn checked_call_reports_expiry_before_an_earlier_stale_ticket() {
         )
         .unwrap();
         owner.period += 1;
-        let writes = owner.io.writes();
-        let result = owner.listing_call(
-            &request,
-            (check.tickets[2].connection(), Procedure::FetchStatus),
-            &[0; 16],
-            (16, 128),
-            (None, |_| true),
-            super::super::super::ListingFence::Checked(&check.tickets),
-        );
-        assert_eq!(
-            result.err(),
-            Some(ListingError::Publish(PublishError::Refused(
-                NotSentCause::Deadline
-            )))
-        );
-        assert_eq!(owner.io.writes(), writes);
+        refused_before_send(owner, &check, &request, NotSentCause::Deadline);
     });
+}
+
+#[track_caller]
+fn refused_before_send(
+    owner: &mut Owner<'_, Script>,
+    check: &CrossingCheck,
+    request: &crate::ListingRequest<'_>,
+    expected: NotSentCause,
+) {
+    let writes = owner.io.writes();
+    let result = owner.listing_call(
+        request,
+        (check.tickets[2].connection(), Procedure::FetchStatus),
+        &[0; 16],
+        (16, 128),
+        (None, |_| true),
+        super::super::super::ListingFence::Checked(&check.tickets),
+    );
+    assert_eq!(
+        result.err(),
+        Some(ListingError::Publish(PublishError::Refused(expected)))
+    );
+    assert_eq!(owner.io.writes(), writes);
 }
 
 #[test]

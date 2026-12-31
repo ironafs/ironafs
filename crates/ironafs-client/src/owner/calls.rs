@@ -852,10 +852,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
         tickets: &[Ticket],
         cancel: &dyn Watch,
     ) -> Result<(), PublishError> {
+        // Closure and cancellation take precedence over a crossed ticket.
+        self.publication_fence(tickets, cancel, false)?;
         for ticket in tickets {
             self.fence_ticket(ticket)?;
         }
-        self.publication_fence(tickets, cancel, false)?;
         Ok(())
     }
 

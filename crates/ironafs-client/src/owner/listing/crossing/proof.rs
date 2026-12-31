@@ -454,7 +454,29 @@ impl Ledger {
             .count()
     }
 
-    pub(super) fn repeated(&self, point: FileId, before: usize) -> bool {
+    /// Check the recorded destination before testing the path limits.
+    pub(super) fn check_target(
+        &self,
+        target: Option<VolumeSlot>,
+        recorded: Option<&Edge>,
+        point: FileId,
+        depth: usize,
+    ) -> Result<VolumeSlot, ListingError> {
+        let target = target.ok_or(if recorded.is_some() {
+            ListingError::VolumeMismatch
+        } else {
+            ListingError::LinkOrMount
+        })?;
+        if recorded.is_some_and(|edge| edge.target != target) {
+            return Err(ListingError::VolumeMismatch);
+        }
+        if depth >= MAX_DEPTH || self.repeated(point, depth) {
+            return Err(ListingError::LinkOrMount);
+        }
+        Ok(target)
+    }
+
+    fn repeated(&self, point: FileId, before: usize) -> bool {
         self.edges.iter().take(before).any(|edge| {
             edge.completed
                 .is_some_and(|(earlier, _, _)| earlier == point)

@@ -645,6 +645,8 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
     /// Shuts down the owner once and closes the transport before selecting
     /// any owed request error. The caller keeps the runner through the final
     /// device write, then drops it to release all binding holds.
+    /// Only an idle-service caller should supply a terminal cause. Such a
+    /// cause suppresses the owed error even if the owner recorded no stop.
     pub fn stop(&mut self, cause: OwnerStop, close_transport: impl FnOnce(&mut D)) -> MountStopped {
         if let Some(stopped) = self.stopped {
             return stopped;

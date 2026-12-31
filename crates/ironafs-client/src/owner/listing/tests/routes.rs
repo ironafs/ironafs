@@ -388,6 +388,27 @@ fn snapshot_keeps_deferred_links_through_claim_but_refuses_sends() {
 }
 
 #[test]
+fn live_facts_during_a_call_use_the_supplied_stamp_and_current_fence() {
+    let site = TestSite::new();
+    let mut owner = limited(&site);
+    let (_, file) = qualify(&mut owner);
+    owner
+        .begin(site.read(file, Server::File, Duration::from_secs(1)))
+        .unwrap();
+    let now = site.clock.sample().unwrap();
+    owner.advance_count();
+    site.advance(Duration::from_millis(5));
+    let facts = owner.route_facts(|_| Some(now)).unwrap();
+    assert_eq!(facts.sample, Some(now));
+    assert_eq!(facts.fence.count, 1);
+    assert_eq!(facts.file.unwrap().link.identity.connection, file.0);
+    assert_eq!(
+        owner.live_route().unwrap_err(),
+        RouteSnapshotError::Unsettled
+    );
+}
+
+#[test]
 fn snapshot_refuses_unsettled_call_even_after_a_verdict() {
     use ironafs_rx::{NoReplyCause, machine::Outcome};
     use prepared::{fixture, script};

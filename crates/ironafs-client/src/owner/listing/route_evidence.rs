@@ -9,7 +9,7 @@ use ironafs_cache::{
 };
 use ironafs_config::{CellName, Protocol};
 use ironafs_rx::{ConnId, NotSentCause, Peer, SecurityObject};
-use ironafs_time::BootDeadline;
+use ironafs_time::{BootDeadline, Stamp};
 use ironafs_vfs::{BindingId, ContextId, CredentialGeneration};
 
 use super::{Datagram, NullClass, Owner, Server};
@@ -80,6 +80,16 @@ impl<D: Datagram> Owner<'_, D> {
         if self.active.is_some() {
             return Err(RouteSnapshotError::Unsettled);
         }
+        self.route_facts(|owner| owner.sample().ok())
+    }
+
+    /// The caller checks stop first. Obtain the stamp only after checking
+    /// settings, then read both links and the fence at that same observation.
+    /// A caller already holding the send guard can supply its existing stamp.
+    pub(super) fn route_facts(
+        &mut self,
+        sample: impl FnOnce(&mut Self) -> Option<Stamp>,
+    ) -> Result<LiveRoute, RouteSnapshotError> {
         let identity = self.route_identity.ok_or(RouteSnapshotError::Unavailable)?;
         let policy = self
             .permit()
@@ -90,7 +100,7 @@ impl<D: Datagram> Owner<'_, D> {
             .as_ref()
             .ok_or(RouteSnapshotError::Unavailable)?;
         let expires = BootDeadline::at(limit.mark);
-        let sample = self.sample().ok();
+        let sample = sample(self);
         let protocol = match policy.protocol {
             Protocol::Afs3 => 3,
         };
