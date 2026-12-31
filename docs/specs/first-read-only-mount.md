@@ -2226,7 +2226,7 @@ induced failed item.
 | D11 | DECISION | [config-syntax.md](config-syntax.md), 5.7 | 5.8 |
 | D12 | DECISION | [ADR 0019](../adr/0019-kept-listings-lab-trial.md), points 1 and 2 | 5.2, 5.6 |
 | D13 | DECISION | [ADR 0020](../adr/0020-personal-read-only-mount.md) | Personal scope notes in 1, 5.1, 5.11, 5.13, 8 and 13 |
-| D14 | DECISION | [ADR 0021, proposed](../adr/0021-kept-volume-routes-lab-trial.md), points 1–5, Gates and Trial measurement | 2, 5.2, 5.6, 5.11, 6, 9–11 |
+| D14 | DECISION | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1–5, Gates and Trial measurement | 1–3, 5.1–5.2, 5.6, 5.8–5.11, 6, 8–12 |
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
 | B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |

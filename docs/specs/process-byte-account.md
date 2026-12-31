@@ -215,7 +215,7 @@ allocations fitting together.
 |---|---|---|
 | [ADR 0004](../adr/0004-architecture.md), points in section 1 | Working or Firm as marked | Dependencies, scope, quota and safety invariants |
 | [ADR 0015](../adr/0015-callback-admission.md), point 6 | Firm | Break and reset ordering |
-| [ADR 0021, proposed](../adr/0021-kept-volume-routes-lab-trial.md#decision), point 4 | DECISION | Route slots, fresh priority and pressure fallback, 5 |
+| [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md#decision), point 4 | DECISION | Route slots, fresh priority and pressure fallback, 1, 5, 6 |
 | [E2](README.md), Rust 1.100.0 library documentation for `Vec` | DOCUMENTATION | Fallible exact reservation and the reported usable capacity, 3.4 |
 | [Coding standards](../coding-standards.md), rules 2, 3 and 5 | DECISION | Checked arithmetic, byte limits and safe Rust |
 | Code and specifications in 4.2, plus the [charge inventory](../memory-charge-inventory.md) | SOURCE / OWN | Existing caps and proposed workspaces and charge ownership |

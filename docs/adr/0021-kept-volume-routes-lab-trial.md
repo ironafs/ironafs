@@ -3,7 +3,8 @@
 
 # 0021: Kept volume routes in the anonymous lab trial
 
-Status: proposed. Class S.
+Status: accepted (2026-12-30), in effect with the owner's approval of this
+record's merge. Raised in issue #41. Class S.
 
 ## Context
 
@@ -132,6 +133,6 @@ cuts staleness and saves fewer calls. Ask fresh in the comparison run.
 | VFS contract §5.4, point 6 | An open uses the mount’s route rules and still checks lookup, crossing and rights. |
 | Cache, byte account, memory inventory and indexes | Layout, reservation, peak and scope. |
 
-At acceptance mark ADRs 0004, 0015 and 0016 partly superseded and add
-pointers. The maintainer approves runs. Contributors implement the trial
-and its tests. Automated checks supply evidence.
+ADRs 0004, 0015 and 0016 point to the trial exceptions. The maintainer
+approves runs. Contributors implement the trial and its tests. Automated
+checks supply evidence.

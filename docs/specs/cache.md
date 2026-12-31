@@ -324,7 +324,7 @@ Also revisit if a fitted reply exceeds its bounds or if:
 | A | DECISION | [ADR 0004](../adr/0004-architecture.md), points in §1; [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3; [ADR 0019](../adr/0019-kept-listings-lab-trial.md) | 1–9 |
 | B | DECISION | [Callbacks](callbacks.md#the-single-threaded-mount), §§5.1.1, 5.1.4 and Q1; [first mount](first-read-only-mount.md), §§5.2, 5.5–5.11 and 12.1; [incarnation](volume-incarnation.md), §§4, 5.4 and 5.6 | 4–10 |
 | C | DECISION | [VL/FS reads](vl-fs-read.md#57-operation-grants), §5.7 | 5.4, 5.6, 7 |
-| D | DECISION | [ADR 0021, proposed](../adr/0021-kept-volume-routes-lab-trial.md#decision), points 1–5 | 2, 5.5a, 9, 11 |
+| D | DECISION | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md#decision), points 1–5 | 1, 2, 5.5a, 9, 11, 12 |
 
 What was not used. No source of another implementation was used. This
 specification introduces no wire facts.
