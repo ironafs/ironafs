@@ -1877,7 +1877,10 @@ fn invalid_post_sample_never_qualifies_first_send() {
 #[test]
 fn sponsored_network_exhaustion_ends_blocked_and_handed_calls() {
     let (time, draw, cell) = (script::Time::new(), script::Draw::new(), script::cell());
-    for result in [Io::WouldBlock, Io::Accepted(())] {
+    for (result, expected) in [
+        (Io::WouldBlock, RpcError::NotSent(NotSentCause::Closed)),
+        (Io::Accepted(()), RpcError::NoReply(NoReplyCause::Closed)),
+    ] {
         let socket = script::Script::default();
         let mut owner = script::owner(&time, &draw, &cell, socket.clone());
         let connection = script::open(&mut owner, Server::File);
@@ -1890,17 +1893,21 @@ fn sponsored_network_exhaustion_ends_blocked_and_handed_calls() {
             owner.active.as_ref().unwrap().handed,
             result == Io::Accepted(())
         );
+        let writes = socket.writes();
+        assert_eq!(writes.len(), 1);
         owner.network = u64::MAX;
         owner.network_changed();
         assert!(owner.veto);
+        assert!(owner.active.as_ref().unwrap().outcome.is_some());
         time.samples([None]);
         owner.turn();
         assert!(
             time.sample().is_err(),
             "a stopped owner must leave the sample untouched"
         );
-        assert!(owner.take().unwrap().is_err());
-        assert!(owner.active.is_none());
+        assert_eq!(owner.take().unwrap().unwrap_err(), CallError::Rpc(expected));
+        assert!(owner.take().is_none());
+        assert_eq!(socket.writes(), writes);
     }
 }
 

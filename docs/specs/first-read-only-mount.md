@@ -725,7 +725,7 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    pub enum StopCause {
        DeviceEnd, ReceiveError, Destroy, RefusedInit, UnacceptedWrite,
        OwnerRefusal, DriverFailure, Signal, WaitFailure,
-       ClockFailed, CountExhausted, PeriodExhausted, Rebind,
+       ClockFailed, CountExhausted, PeriodExhausted, NetworkExhausted, Rebind,
    }
    pub struct Stopped {
        pub cause: StopCause,
@@ -1637,6 +1637,7 @@ The fit and cookie rules apply to both kinds.
    timers. Closing and release need no valid sample.
    For the idle-service owner only, this replaces the fault outcomes
    of 5.2, points 2 and 7.2 and 5.4, point 4.
+   Network generation exhaustion is terminal in both service modes.
    Require exit without a reply for sample failure in F1 and F2 or count
    exhaustion in F36.
 

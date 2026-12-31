@@ -2018,3 +2018,27 @@ anchor: && self.wire == other.wire
 change: && (TicketLink { permit: other.wire.permit, ..self.wire }) == other.wire
 package: ironafs-client
 test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
+
+# Also exercise the final snapshot stop check by moving it before the file
+# link lookup. Moving that check requires two edits in the same plant.
+
+guard: route snapshot reports the higher cause after latching
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: RouteSnapshotError::Stopped(self.stopped().unwrap_or(cause))
+change: RouteSnapshotError::Stopped(cause)
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_reports_stop_during_link_comparison
+
+guard: service loss hides the location route
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: || self.service_lost
+change: || false
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_closing_unpermitted_and_missing_links
+
+guard: network exhaustion immediately ends pending work
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: self.latch(OwnerStop::NetworkExhausted);
+change: self.latch(OwnerStop::NetworkExhausted); if self.network_exhausted { return; }
+package: ironafs-client
+test: owner::transport::tests::sponsored_network_exhaustion_ends_blocked_and_handed_calls

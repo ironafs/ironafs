@@ -389,39 +389,75 @@ fn snapshot_keeps_deferred_links_through_claim_but_refuses_sends() {
 
 #[test]
 fn snapshot_refuses_unsettled_call_even_after_a_verdict() {
-    let site = TestSite::new();
-    let mut owner = limited(&site);
-    let (location, _) = qualify(&mut owner);
-    owner
-        .begin(site.read(location, Server::Location, Duration::from_secs(2)))
+    use ironafs_rx::{NoReplyCause, machine::Outcome};
+    use prepared::{fixture, script};
+
+    let (time, draw, cell, socket) = (
+        script::Time::new(),
+        script::Draw::new(),
+        script::cell(),
+        fixture::driver(),
+    );
+    let mut owner = script::owner(&time, &draw, &cell, socket.clone())
+        .with_send_limit(prepared::fixture_route_limit(&time));
+    setup(&mut owner, 13);
+    let location = owner
+        .listing_connection(Procedure::GetEntryByName, fixture::VL, None)
         .unwrap();
+    let timeout = Duration::from_secs(1);
+    let mut request = script::call(location, time.deadline_in(timeout), None);
+    request.server = Server::Location;
+    owner.begin(request).unwrap();
     assert!(matches!(
         owner.live_route(),
         Err(RouteSnapshotError::Unsettled)
     ));
+
     owner.turn();
-    owner.step(Input::Close(location), Some(site.clock.sample().unwrap()));
+    assert_eq!(socket.writes().len(), 1);
+    assert!(owner.active.as_ref().unwrap().handed);
+    time.advance(timeout);
+    owner.turn();
+    assert!(matches!(
+        owner.active.as_ref().unwrap().outcome,
+        Some(Outcome::Failed(..))
+    ));
+    assert!(owner.machine.is_open(location));
     assert!(matches!(
         owner.live_route(),
         Err(RouteSnapshotError::Unsettled)
     ));
-    assert!(owner.take().unwrap().is_err());
+
+    assert_eq!(
+        owner.take().unwrap().unwrap_err(),
+        crate::CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline))
+    );
+    assert!(!owner.machine.is_open(location));
     assert!(live(&mut owner).location.is_none());
 }
 
 #[test]
 fn snapshot_reports_stop_during_link_comparison() {
     let site = TestSite::new();
-    let watch = Arc::new(StopOnRepeat::default());
-    let mut owner = limited(&site).with_idle_service(watch.clone()).unwrap();
-    qualify(&mut owner);
-    // The precheck, sample and location check precede the file check.
-    watch.arm_after(3);
-    assert!(matches!(
-        owner.live_route(),
-        Err(RouteSnapshotError::Stopped(OwnerStop::Signal))
-    ));
-    assert_eq!(owner.count, 1);
+    // The fourth clear probe lets the file check run before the stop is
+    // observed. With three clear probes the file check sees the stop.
+    for (clear_probes, count, expected, final_count) in [
+        (3, 0, OwnerStop::Signal, 1),
+        (4, 0, OwnerStop::Signal, 1),
+        (4, u64::MAX, OwnerStop::CountExhausted, u64::MAX),
+    ] {
+        let watch = Arc::new(StopOnRepeat::default());
+        let mut owner = limited(&site).with_idle_service(watch.clone()).unwrap();
+        qualify(&mut owner);
+        owner.count = count;
+        watch.arm_after(clear_probes);
+        assert_eq!(
+            owner.live_route().unwrap_err(),
+            RouteSnapshotError::Stopped(expected),
+            "{clear_probes} clear probes, starting count {count}"
+        );
+        assert_eq!(owner.count, final_count);
+    }
 }
 
 #[test]

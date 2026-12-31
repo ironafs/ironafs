@@ -39,6 +39,8 @@ impl<D: Datagram> Owner<'_, D> {
     ///
     /// Each store owner id must be used only once in the process. The store
     /// must end with this owner. Its cell id must identify the current cell.
+    /// The binding and the policy's reader context and credential generation
+    /// must match those of the mount using the store.
     ///
     /// # Errors
     ///
