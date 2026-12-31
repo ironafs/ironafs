@@ -837,6 +837,7 @@ struct LateRead<'a> {
     arrival: &'a Mutex<Option<BootInstant>>,
     attempts: &'a AtomicUsize,
     delay_reply: bool,
+    empty_receives: usize,
 }
 
 impl<'a> IdleLink<'a> {
@@ -872,29 +873,46 @@ impl Datagram for IdleLink<'_> {
         {
             return result;
         }
+        let delayed = self.late_read.as_mut().filter(|read| read.delay_reply);
+        let late = delayed.is_some();
+        if let Some(read) = delayed {
+            let now = self.clock.sample().unwrap().boot;
+            let arrival = lock(read.arrival).unwrap();
+            let deliver_at = arrival.checked_add(Duration::from_millis(20_050)).unwrap();
+            let left = deliver_at.checked_duration_since(now).unwrap();
+            if left > Duration::from_millis(500) {
+                self.clock.advance(Duration::from_millis(400)).unwrap();
+                read.empty_receives += 1;
+                return Io::WouldBlock;
+            }
+            assert!(now < arrival.checked_add(Duration::from_secs(20)).unwrap());
+            assert!(read.empty_receives > 1);
+            assert_eq!(
+                lock(&read.device.frames).len(),
+                1,
+                "the next request has not been received"
+            );
+            self.clock.advance(left).unwrap();
+            read.delay_reply = false;
+        }
         let result = self
             .models
             .as_mut()
             .expect("receive after close")
             .receive(bytes);
+        if late {
+            assert!(
+                matches!(result, Io::Accepted(received) if received.peer == ENDPOINTS[1])
+                    && bytes.get(20) == Some(&1),
+                "the late receive returned the file reply"
+            );
+        }
         if let Some(input) = &mut self.claim_input
             && input.fetched
             && matches!(result, Io::Accepted(received) if received.peer == ENDPOINTS[1])
             && bytes.get(20) == Some(&1)
         {
             input.after_reply = false;
-        }
-        if let Some(read) = &mut self.late_read
-            && read.delay_reply
-            && matches!(result, Io::Accepted(_))
-        {
-            read.delay_reply = false;
-            assert_eq!(
-                lock(&read.device.frames).len(),
-                1,
-                "the next request has not been received"
-            );
-            self.clock.advance(Duration::from_millis(18_950)).unwrap();
         }
         result
     }
@@ -1471,6 +1489,7 @@ fn delayed_read(trial: trial::Trial) {
             arrival: &arrival,
             attempts: &attempts,
             delay_reply: false,
+            empty_receives: 0,
         }),
         ..IdleLink::new(&clock, &closed)
     };

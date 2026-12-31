@@ -3744,19 +3744,26 @@ test: mount::crossings::routes::earliest_of_two_borrows_wins_in_both_orders
 # by changing '["absent", "denied", "eof", "empty"]' to '["eof"]'. The baseline passes.
 # Apply the same claim-time replacement below. The test fails with 'claim at 30000000000'.
 
-guard: F95 a one-name delayed receive uses the original twenty-second limit
-file: crates/ironafs-client/src/mount.rs
-anchor: .mount_ingress(id, self.cancel.clone(), REQUEST_TIME)
-change: .mount_ingress(id, self.cancel.clone(), if self.owner.has_trial() && self.second_volume == Some(&[]) { REQUEST_TIME + Duration::from_secs(1) } else { REQUEST_TIME })
-package: ironafs-rx-lab
-test: mount::adapter::tests::f95_read_retry_keeps_the_arrival_deadline_and_the_next_request_waits
+guard: F95 the fresh DATA retry keeps its original deadline
+file: crates/ironafs-rx/src/machine.rs
+anchor: self.ready(now.awake, matches!(input, Input::Writable), sink);
+change: for call in self.live.values_mut().filter_map(|conn| conn.call.as_mut()) { if call.request.as_ref().and_then(|request| request.retry).is_some_and(|at| at <= now.awake) { call.deadline = ironafs_time::Deadline::boot_after(&now, &now, core::time::Duration::from_secs(20)).unwrap(); } } self.ready(now.awake, matches!(input, Input::Writable), sink);
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::f95_fresh_retry_keeps_the_arrival_deadline
 
-guard: F95 a two-name delayed receive uses the original twenty-second limit
-file: crates/ironafs-client/src/mount.rs
-anchor: .mount_ingress(id, self.cancel.clone(), REQUEST_TIME)
-change: .mount_ingress(id, self.cancel.clone(), if self.owner.has_trial() && self.second_volume.is_some_and(|name| !name.is_empty()) { REQUEST_TIME + Duration::from_secs(1) } else { REQUEST_TIME })
-package: ironafs-rx-lab
-test: mount::adapter::tests::f95_read_retry_keeps_the_arrival_deadline_and_the_next_request_waits
+guard: F95 the one-name DATA retry keeps its original deadline
+file: crates/ironafs-rx/src/machine.rs
+anchor: self.ready(now.awake, matches!(input, Input::Writable), sink);
+change: for call in self.live.values_mut().filter_map(|conn| conn.call.as_mut()) { if call.request.as_ref().and_then(|request| request.retry).is_some_and(|at| at <= now.awake) { call.deadline = ironafs_time::Deadline::boot_after(&now, &now, core::time::Duration::from_secs(20)).unwrap(); } } self.ready(now.awake, matches!(input, Input::Writable), sink);
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::f95_one_name_retry_keeps_the_arrival_deadline
+
+guard: F95 the two-name DATA retry keeps its original deadline
+file: crates/ironafs-rx/src/machine.rs
+anchor: self.ready(now.awake, matches!(input, Input::Writable), sink);
+change: for call in self.live.values_mut().filter_map(|conn| conn.call.as_mut()) { if call.request.as_ref().and_then(|request| request.retry).is_some_and(|at| at <= now.awake) { call.deadline = ironafs_time::Deadline::boot_after(&now, &now, core::time::Duration::from_secs(20)).unwrap(); } } self.ready(now.awake, matches!(input, Input::Writable), sink);
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::f95_two_names_retry_keeps_the_arrival_deadline
 
 guard: VR8 a borrowed pair exposes a known server UUID difference to the old open
 file: crates/ironafs-cache/src/routes.rs
@@ -3799,3 +3806,17 @@ anchor: if matches!(&owed, Some(Owed::Error { answered: true, .. })) {
 change: if stopped.cause != StopCause::OwnerRefusal && matches!(&owed, Some(Owed::Error { answered: true, .. })) {
 package: ironafs-rx-lab
 test: mount::adapter::tests::trial::policy_refusal_of_a_borrowed_answer_closes_before_the_stale_write
+
+guard: F97c withdrawal at a held check reaches the owner
+file: crates/ironafs-client/src/mount.rs
+anchor: self.owner.close(crate::Close::Policy(None));
+change: let _ = &self.owner;
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::policy_refusal_of_a_borrowed_answer_closes_before_the_stale_write
+
+guard: VR5 and VR9 idle reaping releases a prior-period pair before fresh funding
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.store.retire_prior_period(live, None);
+change: let _ = live;
+package: ironafs-cache
+test: routes::tests::idle_period_loss_releases_the_pair_before_fresh_funding

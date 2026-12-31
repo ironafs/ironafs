@@ -364,6 +364,7 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
             self.close();
             return;
         }
+        self.store.retire_prior_period(live, None);
         for place in &mut self.store.places {
             if place.ended || place.effective_end(live).is_none() {
                 place.kept = None;
@@ -456,6 +457,14 @@ impl<const N: usize> RouteStore<'_, '_, N> {
         }
         for place in &mut self.places {
             place.kept = None;
+        }
+    }
+
+    fn retire_prior_period(&mut self, live: &LiveRoute, active: Option<&mut ActiveRequest<'_>>) {
+        if let Some((file, period)) = self.file_period
+            && period != live.fence.period
+        {
+            self.retire_link(file, active);
         }
     }
 
@@ -999,11 +1008,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         {
             self.active.defeat();
         }
-        if let Some((prior, period)) = self.routes.file_period
-            && period != live.fence.period
-        {
-            self.routes.retire_link(prior, Some(self.active));
-        }
+        self.routes.retire_prior_period(live, Some(self.active));
         if let Some(file) = live.file
             && Some(file.link.identity.connection) != self.routes.retired_file
         {

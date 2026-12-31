@@ -371,7 +371,7 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
             .as_ref()
             .is_some_and(|flag| flag.swap(false, std::sync::atomic::Ordering::Relaxed))
         {
-            self.mount.apply_policy(None);
+            self.mount.withdraw_policy();
         }
         let held = match held {
             Held::Answer => HeldReply::Answer,

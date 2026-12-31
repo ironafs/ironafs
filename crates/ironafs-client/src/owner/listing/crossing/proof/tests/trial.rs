@@ -1313,6 +1313,90 @@ fn opened(
 }
 
 #[test]
+fn f95_fresh_retry_keeps_the_arrival_deadline() {
+    retry_deadline("idle", false);
+}
+
+#[test]
+fn f95_one_name_retry_keeps_the_arrival_deadline() {
+    retry_deadline("trial", false);
+}
+
+#[test]
+fn f95_two_names_retry_keeps_the_arrival_deadline() {
+    retry_deadline("trial", true);
+}
+
+fn retry_deadline(mode: &str, two: bool) {
+    opened(mode, two, |mount, time, frames| {
+        if mode == "trial" {
+            let owner = mount.test_owner();
+            drop(status(owner, time, frames, 3, false));
+            owner.finish_routes();
+        }
+        let ingress = mount.arrive(RequestId(1)).unwrap();
+        let original = mount.test_deadline();
+        let end = original.boot_at().unwrap().instant();
+        assert_eq!(
+            end.checked_duration_since(ingress.arrival.boot),
+            Some(Duration::from_secs(20))
+        );
+
+        let owner = mount.test_owner();
+        let file = owner.file_connection.unwrap().0;
+        let plan = if mode == "trial" {
+            let (check, _) = status(owner, time, frames, 4, false);
+            assert_eq!(
+                check.tickets.len(),
+                1,
+                "the planning status borrowed the binding"
+            );
+            check.tickets.into_iter().next().unwrap()
+        } else {
+            owner.io.would_block();
+            frames.queue(&owner.io, 2, 2);
+            owner
+                .fetch(crate::Call {
+                    bytes: &frames.requests[2],
+                    reply_cap: 4096,
+                    ..script::call(file, original, None)
+                })
+                .unwrap()
+                .ticket
+                .unwrap()
+        };
+
+        owner
+            .begin(crate::Call {
+                bytes: &frames.requests[3],
+                reply_cap: 4096,
+                ..script::call(file, original, Some(&plan))
+            })
+            .unwrap();
+        let before = owner.io.writes().len();
+        owner.io.send_result(crate::Io::WouldBlock);
+        owner.turn();
+        assert!(!owner.active.as_ref().unwrap().handed);
+
+        time.advance(Duration::from_millis(500));
+        owner.turn();
+        assert_eq!(owner.io.writes().len(), before + 1);
+        time.advance(Duration::from_millis(500));
+        owner.turn();
+        assert_eq!(owner.io.writes().len(), before + 2);
+        let retry = owner.active.as_ref().unwrap();
+        assert!(retry.handed && retry.outcome.is_none());
+        assert_eq!(retry.deadline, original, "owner retry deadline");
+        assert_eq!(
+            retry.ticket.as_ref().unwrap().deadline,
+            original,
+            "retry ticket deadline"
+        );
+        assert_eq!(owner.machine.due().0, Some(end), "effective retry deadline");
+    });
+}
+
+#[test]
 fn start_routes_releases_binding_holds_before_child_exit() {
     for two in [false, true] {
         assert_eq!(

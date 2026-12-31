@@ -564,9 +564,9 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         result
     }
 
-    /// Applies effective policy while the mount holds the owner.
-    pub fn apply_policy(&mut self, policy: Option<crate::Policy<'owner>>) {
-        self.owner.close(crate::Close::Policy(policy));
+    /// Withdraws effective policy while the mount holds the owner.
+    pub fn withdraw_policy(&mut self) {
+        self.owner.close(crate::Close::Policy(None));
     }
 
     /// Checks a held reply in idle mode, turning once for a core-local refusal.
