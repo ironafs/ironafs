@@ -1349,12 +1349,21 @@ From the working decisions this rests on:
   Then clean chunks persist under point 4. Not met (5.7).
 - **C27:** M2a measurements show the filesystem-as-index layout or the
   eviction policy misses its targets on a supported filesystem.
+- **C29:** assumption A9 is settled the other way (AFS-3, or a later
+  profile (N1), offers a conditional store or an operation id), or M3 use
+  shows explicit recovery is needed often enough to burden users.
 - **C33:** the oldest supported Linux release ships systemd 256 or later,
   the M2 tests show an out-of-scope query on any supported configuration,
   or the status of RHEL's local resolver changes (this specification
   uses only point 7's refresh after "moved" or "offline").
+- **C39:** M2 load tests show the fixed set starves a class of work, or
+  lock-order checks find an RPC wait under a lock that cannot be
+  restructured.
 - **C20:** measurements of anonymous reads of public cells show the
   refetch cost matters to users, and a design is shown that keeps C19.
+- **L6:** a measured workload shows these points lose an error an
+  application waited for, or a later protocol level gives RELEASE a way
+  to report one.
 - **O13:** stale-data reports are not settled by what the command shows.
 - **O42** (cited by N38, point 8): a platform offers reliable detection
   of a restored or cloned machine.
@@ -1383,7 +1392,7 @@ This specification's own choices are reopened if:
 | I3 | DOCUMENTATION | OpenAFS Administration Guide, "Dumping and Restoring Volumes" (HDRWQ240), section "About Restoring Volumes", register of editions row E11. A lead only | 5.1.1, 5.7 |
 | I4 | DOCUMENTATION | J. Altman, "AFS Dump Stream Format", last updated 4 August 2024, AFS Assigned Numbers Registry, register of editions row E55: "Summary", "Volume ID", "Volume Name", "Volume IDs", "Volume Timestamps", "Volume Next Uniquifier", "Full vs Incremental Volume dumps", "Vnode Data Version". A lead only | 5.1.1, 5.7 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[ADR-008]` and `[DES-057]`, re-read on 2026-11-21 (section 12.2) | 12.2 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C6, C11, C14, C16, C18, C20, C21, C24, C25, C26, C27, C28, C29, C33, C37, C39, C40 ([part 1](../adr/0004-architecture-1-core.md)); L6 ([part 2](../adr/0004-architecture-2-os-layers.md)); O13, O42, O45, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N27, N38, N39 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11, 13 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C6, C11, C13, C14, C16, C18, C20, C21, C24, C25, C26, C27, C28, C29, C33, C37, C39, C40 ([part 1](../adr/0004-architecture-1-core.md)); L6 ([part 2](../adr/0004-architecture-2-os-layers.md)); O13, O42, O45, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N27, N38, N39 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11, 13 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 8, 9 |
 | D5 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3 | 1, 4, 5.2, 5.4, 9, 10.5, 13 |
 | D3 | DECISION | [vl-fs-read.md](vl-fs-read.md): 5.1.3, 5.1.4, 5.2, 5.4, 5.9 and section 7; the callback specification (#66): 5.2 and 5.6, points 1 to 7 and 11 | 2, 4, 5, 8 |
