@@ -1219,7 +1219,7 @@ file: crates/ironafs-cache/src/routes.rs
 anchor: if address.peer != self.routes.peer {
 change: if false && address.peer != self.routes.peer {
 package: ironafs-cache
-test: routes::tests::checked_pair_admission_refusals
+test: routes::tests::live_link_to_a_nonconfigured_peer_cannot_admit
 
 guard: an entry needs its first-send sample
 file: crates/ironafs-cache/src/routes.rs
@@ -1487,7 +1487,7 @@ change: let checked = self.evaluate(live, deadline); for place in &mut self.rout
 package: ironafs-cache
 test: routes::tests::expiry_keeps_storage_until_selection
 
-guard: fresh and safety room take priority over staging
+guard: staging needs 240 bytes of available room
 file: crates/ironafs-cache/src/routes.rs
 anchor: self.routes.account.reserve(SLOT_BYTES).ok()
 change: self.routes.account.reserve(SLOT_BYTES - 1).ok()
@@ -1511,7 +1511,7 @@ test: routes::tests::byte_room_keeps_fresh_priority_and_releases_staging
 guard: slot allocation refusal leaves the request fresh only
 file: crates/ironafs-cache/src/routes.rs
 anchor: Funded::with_allocator(1, |slots| allocate(self.routes.account, slots))
-change: Funded::new(self.routes.account, 1)
+change: Funded::with_allocator(1, |slots| allocate(self.routes.account, slots)).map_err(|_| self.active.defeat())
 package: ironafs-cache
 test: routes::tests::slot_constructor_failures_leave_only_fresh_charge
 
@@ -1627,10 +1627,17 @@ change: pub fn finish_request(&mut self) -> Option<Reservation<'a>> { if core::h
 package: ironafs-cache
 test: routes::tests::lifecycle::finish_returns_fresh_after_clearing_staging_and_borrows
 
-guard: close fences active work before releasing kept storage
+guard: Closing releases the active staging charge immediately
 file: crates/ironafs-cache/src/routes.rs
 anchor: self.store.close(self.active.as_mut());
 change: self.store.close(None);
+package: ironafs-cache
+test: routes::tests::lifecycle::close_or_retire_fences_between_views
+
+guard: Closing interrupts later route checks
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.closing = true;
+change: let _ = self.closing;
 package: ironafs-cache
 test: routes::tests::lifecycle::close_or_retire_fences_between_views
 
