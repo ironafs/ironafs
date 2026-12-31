@@ -3,7 +3,7 @@
 
 # Personal mount launcher
 
-Status: draft (2026-12-31). Raised in issue #649.
+Status: reviewed (2026-12-31). Raised in issue #649.
 
 Kind: behaviour. Class: S, because the launcher holds mount authority
 through cleanup. See the [review classes](README.md#review-class-per-kind).
