@@ -37,6 +37,14 @@ ADR 0004, C6, point 3, the second gate (**Firm**):
 > - before the cache: what evidence identifies a volume's incarnation
 >   (C25), the directory format and the callback procedures;
 
+ADR 0004, C14, point 3 (**Working**), on revocation:
+
+> **Revoked** means every later operation fails. A handle is revoked when
+> the token is deleted, expires without a replacement, or is replaced by
+> a different AFS identity; when the volume's incarnation changes; when
+> the cell's protocol identifier or configuration generation changes
+> (N27), in which case it fails with `Stale`; or when its binding dies.
+
 ADR 0004, C25, points 1 to 6 (**Working**; its "Revisit if" is in
 section 11):
 
@@ -123,6 +131,25 @@ kept between requests, an open handle may still keep the location evidence of
 its open (5.4, point 1), for each distinct volume on the recorded chain in
 the lab crossing exception. A node keeps no location evidence.
 
+ADR 0004, N27, point 6 (**Firm**), on keys and handles:
+
+> **Configuration generation.** Each cell has a configuration generation,
+> kept in the state directory and changed on every change of its protocol
+> identifier, so `afs3`, then another identifier, then `afs3` again is
+> three generations.
+> - (protocol identifier, generation) is part of the key of tokens and
+>   credentials (C40), pin records (N9, N11), cache namespaces and pool
+>   entries (C27, C40), per-volume capabilities (N42), connections (C30,
+>   point 3) and journal record headers (N32).
+> - On a change, handles opened under the earlier generation fail with
+>   `Stale`.
+
+ADR 0004, C40, point 3 (**Firm**), on the context key:
+
+> The cell with its protocol identifier and configuration generation
+> (N27), the AFS identity and the effective identity list complete the
+> context's key.
+
 ADR 0004, N38, point 8 (**Firm**), its second part, on the incarnation
 component of the stable object key:
 
@@ -200,7 +227,7 @@ the record layout in 5.1.2 and 5.2.
      specification, #67, and the layer specifications) and for journal
      records (the journal specification, C28, C29; M3). This
      specification gates old handles, snapshots and Windows identities
-     and quarantines pending journal records in the epoch step, then
+     and marks pending journal records quarantined in the epoch step, then
      emits the change and names its scope (5.6, point 3);
    - the daemon-wide counter behind the local volume epoch, its
      persistence, and what a new state directory or a declared restore
@@ -241,8 +268,8 @@ the record layout in 5.1.2 and 5.2.
    volume is cached. On ambiguity the context takes a new local volume
    epoch, so no chunk cached under the old one is reachable in that
    context, gates old handles, snapshots and Windows identities and
-   quarantines its pending journal records in the same step, then emits
-   the incarnation change for them (C25, points 3 and 5; N38, point 8). A
+   marks its pending journal records quarantined in the same step, then
+   emits the incarnation change (C25, points 3 and 5; N38, point 8). A
    volume with no record (never seen, evicted, or after a restart) gets a
    new epoch, so nothing cached under an earlier one is reachable. A
    reply that cannot be decoded is not an observation: it serves nothing
@@ -743,17 +770,26 @@ Not applicable: nothing is encoded or sent.
       change alone does not fail it (point 1, "A reply that is never
       cached"). In this same step, gate handles, snapshots and Windows
       identities of the old epoch and quarantine its pending journal
-      records. Refuse their later use or commit even with a matching
-      version. Preserve release and already submitted work. An operation
-      through an old handle gives `Stale`, including one that found the
-      change. A caller operation may continue with fresh authority for
-      the new epoch. The reply that caused T7 or T8 passed its check in this
-      same step (points 6 and 8), so no value moved while it was in
-      flight. If it carried data, its bytes are installed under the new
-      epoch as part of this step, with the fence tuple they were sent
-      under, in which only the volume's break counter and the local volume
-      epoch take the values steps 1 and 2 gave them, and are not fetched
-      again. In the trial use [first mount §5.6](first-read-only-mount.md#56-where-the-volume-is): the finder gives `Stale`;
+      records. Refuse later use of old authority even with a matching
+      version `[ADR 0004 C25.5, C14.3: Working]`. Quarantine here is a mark
+      in memory. Write it to disk after releasing the lock (C39, point 4).
+      Section 5.8, point 3, covers a crash before the write.
+
+      Release still cleans up. Binding replies follow VFS 5.9. A store
+      counts as submitted once its call is handed to Rx. Submitted stores
+      can settle. See Q12 for dirty data and write errors.
+
+      An operation through an old handle, including one that found the
+      change, gives `Stale` `[OWN: the error is Stale]` unless C14.4 or
+      C29.7 requires the write error (Q12). A caller operation may
+      continue with fresh authority for the new epoch. The reply that
+      caused T7 or T8 passed its check in this same step (points 6 and 8),
+      so no value moved while it was in flight. If it carried data, its
+      bytes are installed under the new epoch as part of this step and are
+      not fetched again. In their fence tuple only the volume's break counter
+      and the local volume epoch take the values steps 1 and 2 gave them.
+      In the trial the finder gives `Stale` under
+      [first mount §5.6](first-read-only-mount.md#56-where-the-volume-is).
    4. the incarnation change event names the context, its generation,
       the cell and the volume id. Notify the affected owners and bindings
       after the gates and quarantine are in force
@@ -1009,7 +1045,7 @@ are fetched again before they are served (5.6, points 6 and 12).
 1. **No outcome is an error to a caller operation** `[OWN]`. Ambiguity
    itself fails no caller operation: after an incarnation change it goes
    on under the new epoch with fresh authority; an operation through an
-   old handle gives `Stale` and needs reopening (5.6, point 3). The
+   old handle fails and needs reopening (5.6, point 3). The
    fetches it causes can fail, as any fetch can (point 3). The one
    refusal is 5.2, points 5 and 6's busy error for a holder on an
    unrecorded volume. The trial uses point 3 of 5.6 for the finder.
@@ -1029,8 +1065,8 @@ are fetched again before they are served (5.6, points 6 and 12).
    rule 1): every comparison is on decoded, typed values, and the table
    allocates nothing after its cap checks.
 
-A retired holder gives `Stale` even before notification. Release still
-cleans up its held record. See 5.6, point 3.
+A retired holder fails even before notification. Release still cleans up
+its held record. See 5.6, point 3.
 
 ## 8. Security
 
@@ -1061,6 +1097,8 @@ the user's own key (N5, point 2).
 | Invariant (section 1) | Kept by | Test that fails if it is broken |
 |---|---|---|
 | C6, point 3 (the gate) | this specification; 5.7; no cache code merges before the sections it rests on are reviewed (ADR 0004, C6, point 3) | review of this specification (section 14) |
+| C14, point 3 (incarnation change) | 5.6, point 3, step 3 | `retire_before_notification` |
+| N27, point 6; C40, point 3 | 5.1.2; 5.4, point 2 | `generation_halves` |
 | C25, point 1 | 5.1.2 (per context, cell and volume, with the server as a compared value, and provenance) | AC1, AC12 (10.5) |
 | C25, point 2 | 5.4; 5.6, point 1 | AC2, AC3 |
 | C25, point 3 | 5.6, points 2, 3 and 12 (the server reset, with its departure in Q10) | AC3 to AC6, AC8, AC9, AC16 |
@@ -1197,6 +1235,10 @@ able to restore a volume from a dump it holds:
   with a break in flight: a break naming the volume arrives while A's
   refetch is in flight. Result: the refetch's reply fails its fence
   (5.6, point 6), triggers nothing, installs nothing, and is retried.
+  Caller variant: A also caches a directory chunk. After the reset,
+  `lookup` in that directory refetches the suspect chunk. Equal version
+  and different bytes give T7. Require a fresh grant for `lookup` under
+  the new epoch.
 - **AC9. Fetch in flight.** A starts a fetch of F; T2 is observed in A
   before the reply is installed. Result: the reply fails its fence (C16,
   point 2) and is never served.
@@ -1251,6 +1293,10 @@ able to restore a volume from a dump it holds:
   handle gives `Stale`, and a read after reopening fetches F under the
   new epoch. Variant with v + 1: the new bytes are served as an ordinary
   change, with A's epoch unchanged (5.6, point 12's residual).
+  Caller refetch variant: A also caches a directory chunk at version v.
+  After the reset, `lookup` in that directory refetches the suspect chunk.
+  Require v − 1 first in the refetch reply, then T8 and a fresh grant
+  for `lookup` under the new epoch.
 - **AC17. Journal record across a restart.** A has a journal record for
   a file of V; the daemon restarts; A's first observation of V is
   "new". Result: the record stays quarantined (5.8, point 3); nothing
@@ -1265,12 +1311,13 @@ able to restore a volume from a dump it holds:
   in AC5. In AC8 require T7 on unequal bytes at equal version. In AC16
   require T8 on the lower version, on both the status-first and refetch
   paths. Discover each difference by a caller operation and by an open
-  handle. Require a fresh grant under the new epoch for the caller and
-  `Stale` for the handle that found it. Before notification, require
-  old snapshots and Windows identities to fail, suppress unsubmitted old
-  completions and journal commits, and quarantine pending records.
-  Release still cleans up and already submitted work settles. Then
-  require ordered binding effects under VFS §§5.9–5.10. In AC8 with
+  handle. On the refetch paths use `lookup` in a directory with a suspect
+  chunk and `read` of F through its handle. Require a fresh grant under
+  the new epoch for the caller and `Stale` for the handle that found it.
+  Before notification, require old snapshots and Windows identities to
+  fail, suppress unsubmitted old completions and stores, and quarantine
+  pending records. Release still cleans up. Q12 covers the write cases.
+  Then require ordered binding effects under VFS §§5.9–5.10. In AC8 with
   equal bytes keep the epoch and handles. A second context keeps its
   epoch, handles and journal and revalidates for itself.
 
@@ -1289,6 +1336,9 @@ able to restore a volume from a dump it holds:
 
 From the working decisions this rests on:
 
+- **C14:** the M2b tests show that renewing a token interrupts I/O in
+  progress, or the ten-minute bound in point 5 proves too long or too
+  costly against the test cell.
 - **C25:** the specification gate (C6) shows no reply field tells a
   restored volume from the original, or shows one that makes point 3
   unnecessarily broad. **This version shows the first:** no field is
@@ -1332,7 +1382,7 @@ This specification's own choices are reopened if:
 | I3 | DOCUMENTATION | OpenAFS Administration Guide, "Dumping and Restoring Volumes" (HDRWQ240), section "About Restoring Volumes", register of editions row E11. A lead only | 5.1.1, 5.7 |
 | I4 | DOCUMENTATION | J. Altman, "AFS Dump Stream Format", last updated 4 August 2024, AFS Assigned Numbers Registry, register of editions row E55: "Summary", "Volume ID", "Volume Name", "Volume IDs", "Volume Timestamps", "Volume Next Uniquifier", "Full vs Incremental Volume dumps", "Vnode Data Version". A lead only | 5.1.1, 5.7 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) rows `[ADR-008]` and `[DES-057]`, re-read on 2026-11-21 (section 12.2) | 12.2 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C6, C11, C16, C18, C20, C21, C24, C25, C26, C27, C28, C29, C33, C37, C40 ([part 1](../adr/0004-architecture-1-core.md)); O13, O42, O45, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N27, N38, N39 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C6, C11, C14, C16, C18, C20, C21, C24, C25, C26, C27, C28, C29, C33, C37, C39, C40 ([part 1](../adr/0004-architecture-1-core.md)); L6 ([part 2](../adr/0004-architecture-2-os-layers.md)); O13, O42, O45, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N27, N38, N39 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11, 13 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, points 5 and 6 | 1, 5.6, 8, 9 |
 | D5 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 3 | 1, 4, 5.2, 5.4, 9, 10.5, 13 |
 | D3 | DECISION | [vl-fs-read.md](vl-fs-read.md): 5.1.3, 5.1.4, 5.2, 5.4, 5.9 and section 7; the callback specification (#66): 5.2 and 5.6, points 1 to 7 and 11 | 2, 4, 5, 8 |
@@ -1486,6 +1536,15 @@ was found and is raised as section 13, Q3.
   to its contextual VL evidence (vl-fs-read.md, 5.6, point 3). Use T2
   for newer qualified evidence of a site change and 5.6, point 7 for
   an alternate lookup. Wire qualification remains open in VL/FS Q8.
+- **Q12. Dirty data at an incarnation change.** Does release of an old
+  handle with dirty data start a commit, and which error reaches the
+  writer? C14.4 sends uncommitted data to a recovery record when write
+  access is revoked and gives the next handle operation the write error.
+  C29.7 requires the write error after a failed or uncertain store.
+  L6.5 covers release under retained authority. The journal specification
+  (M3) settles this. Test release with dirty data and a store whose reply
+  arrives after the epoch step. Keep C16.6 and C28.4's readback rules for
+  fenced and lost replies. Blocks: the first write path.
 
 ## 14. Review
 
