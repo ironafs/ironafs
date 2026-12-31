@@ -32,12 +32,28 @@ pub struct CacheKey {
     pub file: FileId,
 }
 
+/// The cell, protocol and configuration common to cache keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheCell {
+    /// An interned cell identity supplied by the owner.
+    pub cell: u64,
+    /// The protocol identifier supplied by the owner.
+    pub protocol: u32,
+    /// The full cell configuration generation.
+    pub configuration: [u8; 16],
+}
+
 impl CacheKey {
+    fn cell_scope(self) -> CacheCell {
+        CacheCell {
+            cell: self.cell,
+            protocol: self.protocol,
+            configuration: self.configuration,
+        }
+    }
+
     pub(crate) fn same_directory(self, other: Self) -> bool {
-        self.cell == other.cell
-            && self.protocol == other.protocol
-            && self.configuration == other.configuration
-            && self.file == other.file
+        self.cell_scope() == other.cell_scope() && self.file == other.file
     }
 }
 
