@@ -1683,7 +1683,7 @@ file: crates/ironafs-test-support/src/mount_journal/check.rs
 anchor: || submission.requests.checked.is_some()
 change: || false
 package: ironafs-sim
-test: idle::check::tests::oracle_refuses_handoff_during_last_check
+test: idle::check::tests::oracle_refuses_handoff_or_send_during_last_check
 
 guard: a doubtful kind batch alone cannot clear an earlier silence
 file: crates/ironafs-client/src/owner/kinds.rs
@@ -1691,3 +1691,17 @@ anchor: Batch::Doubtful => {}
 change: Batch::Doubtful => accepted = true,
 package: ironafs-client
 test: owner::kinds::tests::doubtful_kind_batch_completes_without_counting_as_accepted
+
+guard: a server-backed claim needs a send-free last check
+file: crates/ironafs-test-support/src/mount_journal/check.rs
+anchor: self.last_send.is_none_or(|send| send < check)
+change: self.last_send.is_none_or(|send| send < owner_sample)
+package: ironafs-sim
+test: idle::check::tests::oracle_refuses_handoff_or_send_during_last_check
+
+guard: a source allowance cannot lift the Clippy default group
+file: crates/xtask/src/seams/clock/allowances.rs
+anchor: ["clippy", "default"] => out.push(Lift::Group {
+change: ["clippy", "missed_default"] => out.push(Lift::Group {
+package: xtask
+test: seams::clock::tests::clock_self_test_rule_c_catches_every_planted_case

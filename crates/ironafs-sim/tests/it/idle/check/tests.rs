@@ -422,17 +422,19 @@ fn oracle_claim_is_one_step() {
 }
 
 #[test]
-fn oracle_refuses_handoff_during_last_check() {
+fn oracle_refuses_handoff_or_send_during_last_check() {
     case();
     let mut trace = drained_request();
     trace.extend([Claimed, Write(1, ResultCode::Value(0), true)]);
-    assert_eq!(check(&trace), Ok(vec![]));
-
     let at = trace
         .iter()
         .position(|event| matches!(event, Checking))
         .unwrap();
-    trace.insert(at + 1, Handed(1, 0));
+    trace.insert(at, Sent);
+    assert_eq!(check(&trace), Ok(vec![]));
+    trace.swap(at, at + 1);
+    assert_eq!(check(&trace), Err(Violation::StaleClaim(1)), "{trace:?}");
+    trace[at + 1] = Handed(1, 0);
     assert_eq!(check(&trace), Err(Violation::StaleClaim(1)), "{trace:?}");
 }
 
@@ -813,6 +815,15 @@ fn oracle_allows_a_deadline_only_error_with_a_queued_packet() {
         Write(1, ResultCode::DeviceError(-5), true),
     ];
     assert_eq!(check(&trace), Ok(vec![]));
+
+    for (claim, now, code) in [
+        (ErrorClaimed, 0, ResultCode::DeviceError(-5)),
+        (TimeoutClaimed, 20_000_000_000, ResultCode::TimedOut),
+    ] {
+        let mut deadline_only = trace[..trace.len() - 2].to_vec();
+        deadline_only.extend([Sent, time(now), claim, Write(1, code, true)]);
+        assert_eq!(check(&deadline_only), Ok(vec![]), "{deadline_only:?}");
+    }
 
     // The finite model's server-error label still needs the full proof.
     *trace.last_mut().unwrap() = Write(1, ResultCode::Error(-5), true);

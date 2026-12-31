@@ -45,8 +45,8 @@ pub(super) const DRIVER_BASE: &str = "use ironafs_time::Clock;\n\
 
 /// A valid workspace containing all allowed `Clock` roles, the `ironafs-os`
 /// binding tests, all seven starting-list `clippy::disallowed_methods` entries,
-/// a test target and `cfg(test)` module allowance control, and existing
-/// module/value collision and complementary `cfg` module patterns.
+/// a test target and `cfg(test)` module allowance control, ordinary defaults,
+/// and existing module/value collision and complementary `cfg` module patterns.
 pub(super) fn clean_clock_workspace() -> Fixture {
     let mut fixture = Fixture::default();
     add_seam_homes_and_driver(&mut fixture);
@@ -267,13 +267,16 @@ fn add_supporting_crates(fixture: &mut Fixture) {
         "ironafs-rx-lab",
         &["ironafs-time", "ironafs-xdr", "ironafs-fuse"],
     );
+    fixture.manifest_tail("ironafs-rx-lab", "\n[features]\ndefault = []\n");
     fixture.file(
         "ironafs-rx-lab",
         "src/lib.rs",
         Some(
             "use ironafs_fuse::driver::Device;\n\
              use ironafs_xdr::Decode;\n\
+             #[derive(Default)]\n\
              pub struct LabDevice;\n\
+             pub fn device() -> LabDevice { Default::default() }\n\
              impl Device for LabDevice {}\n\
              impl Decode for LabDevice {}\n\
              #[cfg(test)]\n\
@@ -1008,6 +1011,38 @@ const PLANTS: &[Plant] = &[
             Ok(())
         },
         expect: "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: lint group `clippy::style` can lift disallowed_methods",
+    },
+    Plant {
+        id: "rule-c-group-default",
+        name: "Rule C: direct and cfg_attr allowances for clippy::default",
+        apply: |f| {
+            f.file(
+                "ironafs-rx-lab",
+                "src/lib.rs",
+                Some(
+                    "#[allow(clippy::default)]\npub fn direct() {}\n\
+                     #[cfg_attr(all(), allow(clippy::default))]\npub fn conditional() {}\n",
+                ),
+            );
+            Ok(())
+        },
+        expect: concat!(
+            "crates/ironafs-rx-lab/src/lib.rs:1: unlisted or forbidden clippy::disallowed_methods allowance: lint group `clippy::default` can lift disallowed_methods\n",
+            "  crates/ironafs-rx-lab/src/lib.rs:3: unlisted or forbidden clippy::disallowed_methods allowance: via cfg_attr, lint group `clippy::default` can lift disallowed_methods",
+        ),
+    },
+    Plant {
+        id: "rule-c-group-default-manifest",
+        name: "Rule C: manifest default = allow in both lint tables",
+        apply: |f| {
+            f.lints("ironafs-rx-lab", "\n[lints.clippy]\ndefault = \"allow\"\n");
+            f.workspace_tail("\n[workspace.lints.clippy]\ndefault = \"allow\"\n");
+            Ok(())
+        },
+        expect: concat!(
+            "Cargo.toml:12: unlisted or forbidden clippy::disallowed_methods allowance: lint table `[workspace.lints.clippy]` sets `default` in a lifting or unknown form\n",
+            "  crates/ironafs-rx-lab/Cargo.toml:12: unlisted or forbidden clippy::disallowed_methods allowance: lint table `[lints.clippy]` sets `default` in a lifting or unknown form",
+        ),
     },
     Plant {
         id: "rule-c-group-all",

@@ -14,11 +14,11 @@ fn run_fixture(
     crate::seams::run_fixture_by(case, fixture, census_output)
 }
 
-const RULE_PLANTS: [(&str, usize); 3] = [("rule-a-", 22), ("rule-b-", 11), ("rule-c-", 18)];
+const RULE_PLANTS: [(&str, usize); 3] = [("rule-a-", 22), ("rule-b-", 11), ("rule-c-", 20)];
 
 fn run_rule_self_test(case: &'static str, prefix: &str, run_controls: bool) {
     const TOTAL: usize = RULE_PLANTS[0].1 + RULE_PLANTS[1].1 + RULE_PLANTS[2].1;
-    assert_eq!(TOTAL, 51);
+    assert_eq!(TOTAL, 53);
     let expected = RULE_PLANTS
         .iter()
         .find_map(|&(rule, count)| (rule == prefix).then_some(count))
