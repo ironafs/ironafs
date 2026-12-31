@@ -328,8 +328,10 @@ if it is broken.
 - **Cut:** the instant a simulated crash takes effect.
 - **Call owner:** the `rx` loop, which alone moves a call between its
   states (5.4, point 4).
-- **Sent:** the transport accepted the first packet of a call's request,
-  inside the call's decision guard (5.4, point 4).
+- **Sent:** the first packet of a call's request had a possible
+  hand-off (accepted or uncertain; rx.md, 5.12, point 4), inside the
+  call's decision guard (5.4, point 4); only definite acceptance confers
+  callback eligibility.
 - **Contract request:** a request from the operating system, through a
   layer, that the core must complete once.
 - **Completion owner:** the part of the ingress side that completes a
@@ -1256,35 +1258,27 @@ encoding is the simulator's specification's.
      planning ticket before hand-off and the fileserver fence on
      success ([callbacks.md](callbacks.md#511-framing-and-registration),
      5.1.1, point 2). For first DATA hand-off apply the send bracket
-     and margin below. For an outgoing DATA 1 retransmission on the
-     direct owner `[OWN]`, evaluate the full resend guard below on one
-     fresh sample directly before the one socket attempt (no same-hold
-     repeat on error or interruption), against the original tickets;
-     skip only the first-send margin, socket-gap freshness and ticket
-     rebinding, and never change `first_sent`, the handed ticket,
-     callback eligibility or its stamp, `T`, the idle binding or a
-     borrowed route's end.
+     and margin below. A resend passes the whole guard of a new
+     attempt of the first DATA after "would block": a fresh pre sample
+     with the same margin, the same checks in the same order, against
+     the call's original planning and earlier tickets and its borrowed
+     route, then the same post sample. The turn's expiry rule above
+     decides T before it. No further check runs at the socket's own
+     sample `[OWN]`. It differs in four things only:
+     - it is one owner attempt, with no same-hold repeat;
+     - it is no first hand-off: it binds no ticket, sets no
+       `first_sent`, marks no callback eligibility and needs no fresh
+       socket-gap sample;
+     - a refusal by its guard ends the call as after a possible
+       hand-off: `NoReply` with the guard's cause, where a wrong
+       destination is `ProtocolViolation`, and `Stale` when a borrowed
+       route's end or a crossed ticket alone decides;
+     - an attempt that was lost changes no verdict; it rearms the timer.
      A missing or doubtful post sample, or one at or past the deadline,
      fixes the handed send's verdict at `NoReply(Deadline)`. A clock
      failure after an on-time hand-off gives `NoReply(ClockFailed)`.
      Pass a rise in doubt seen at a good post sample to the Acceptor
      before any later action.
-
-   **Direct-owner resend guard order** `[OWN]` (checked once on a fresh
-   sample directly before the one socket attempt, first match wins):
-
-   | Cause | What the machine says | What the owner says |
-   |---|---|---|
-   | Lab cutoff (mark reached, boot doubt/regression or sample failure on lab limit) | `DeadlineExceeded` (`sent_any` true; `ClockFault` on sample failure) | Process cutoff (latches `NoReply(Deadline)`, exits without reply; first mount 5.11, point 5) |
-   | Call already settled or ended (earlier close, cancel, ABORT, expiry) | Already ended; resend purged, no outcome change | Preserve earlier verdict; send nothing |
-   | Shutdown, lasting veto, Closing (FS), service loss (FS) or deferred retirement | `Fenced` (if closed) or `Cancelled` (guard refusal), `sent_any` true | `NoReply(Closed)` (terminal stop on idle-service clock/exhaustion fault) |
-   | Local cancel fired | `Cancelled`, `sent_any` true | `NoReply(Cancelled)` |
-   | Sample failure, regression, or deadline or awake doubt raised | `DeadlineExceeded { clock_failed: true }`, `sent_any` true (`ClockFault` to both roles on sample failure) | `NoReply(ClockFailed)` (terminal stop on idle-service mount) |
-   | Call deadline reached (margin 0) or T expired | `DeadlineExceeded` (deadline wins tie), else `Timeout`; `sent_any` true | `NoReply(Deadline)` or `NoReply(PeerLost)` |
-   | Connection, permit, N7 policy, endpoint/network generation, or borrowed route slot/links/permits/generations ended | `Cancelled` (guard refusal), `sent_any` true | `NoReply(Closed)` (`NoReply(NetworkChanged)` on network change) |
-   | Borrowed route earliest end reached alone | `Cancelled` (guard refusal), `sent_any` true | `Stale` (first mount 5.6, point 9; earlier deadline or stop wins) |
-   | Lab destination mismatch (owner or socket guard) | `Cancelled` (guard refusal), `sent_any` true | `NoReply(Admission)` (first mount 5.11, point 5) |
-   | Post-attempt sample failed, regressed, raised boot/awake doubt, crossed mark/deadline, or checked-add overflow arming next RTO | `DeadlineExceeded` (`clock_failed` on fault, doubt, regression or overflow), `sent_any` true | `NoReply(ClockFailed)` or `NoReply(Deadline)` (lab mark starts cutoff) |
    - For a sponsored incoming reply on the first-read path, take a fresh sample. On failure give
      both machines ClockFault and suppress the attempt. On success,
      pass any fired cancel and a stamped Tick to the outgoing machine

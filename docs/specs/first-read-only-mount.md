@@ -1844,11 +1844,11 @@ real-server permission.
      endpoint. This covers the first send, every retry, every request
      retransmission, the same-hold repeat, a repeat after an
      interrupted system call, every outgoing ACK and an answer to a
-     server. Request DATA 1 retransmissions follow the guard order in
+     server. Request DATA 1 retransmissions follow
      [seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface)
-     and get one socket attempt with no same-hold repeat `[OWN]`. The
-     outgoing ACK and request retransmission count and byte bounds are
-     in [rx.md](rx.md), section 6, points 10 and 11. For an incoming
+     (one owner attempt, no same-hold repeat) `[OWN]`. The outgoing ACK
+     and request retransmission count and byte bounds are in
+     [rx.md](rx.md), section 6, points 10 and 11. For an incoming
      answer, the owner checks before preparing it and again before
      attempting the send. With idle service this second owner
      check and the socket layer's clock check are one sample, taken by
@@ -1867,8 +1867,8 @@ real-server permission.
      Outgoing first DATA waits for a fresh attempt on `WouldBlock`;
      other outgoing sends follow Rx 5.12, point 4. An OS send error may
      already have handed over the packet. Apply rx.md's error rules,
-     including the one permitted repeat for outgoing sends, under the checks
-     above.
+     including the one permitted repeat for outgoing sends other than Q1
+     request DATA 1 retransmissions, under the checks above.
    - **After each socket attempt**, including an error or interruption, read
      the boot clock again and compare with the end before continuing. A sample
      at the mark or later, or a clock that fails or is in doubt, starts the
@@ -2005,15 +2005,15 @@ and 187 for each full fetch, including its request). Count ACKs, smaller
 packets, fragments, repeats and callbacks separately. Under
 [rx.md](rx.md), 5.7, point 11 and section 6, point 11 `[OWN]`, an
 eligible 20 s read call has at most 5 logical request DATA 1 sends: 1
-first send (under its own rules) plus up to 4 single-attempt resends
-(7,220 logical octets; 4 resend attempts = 5,776 octets; at most 6
-socket attempts without first-send `WouldBlock`). Because calls in one
+first send (under its own rules) plus up to 4 single-attempt owner
+resends (7,220 logical octets; 4 resend attempts = 5,776 octets; at most
+6 owner attempts without first-send `WouldBlock`). Because calls in one
 mount request are serial and each resend waits at least 1 awake second
-inside the shared 20 s deadline, one mount request adds at most 19
-resend attempts across all its calls (26 logical request DATA sends for
-a 7-call 1 MiB read, 188 for a 169-call depth-32 read, and 234 for a
-215-call depth-32 page with kinds). Across a 90 s lab sending mark, at
-most 89 resend attempts fit.
+inside the shared 20 s deadline, one mount request adds at most 19 owner
+resend attempts (26 logical request DATA sends for a 7-call 1 MiB read,
+188 for a 169-call depth-32 read, and 234 for a 215-call depth-32 page
+with kinds). Across a 90 s lab sending mark, at most 89 owner resend
+attempts fit.
 A walk of 32 crossing lookups can take 2,768 calls
 (the sum of `4 + 5h` for `h` from 1 to 32). Depth gives no extra time.
 Replay is the cost of keeping no reusable answer or grant. The shallow
