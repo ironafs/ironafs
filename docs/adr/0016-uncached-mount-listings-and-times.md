@@ -14,6 +14,9 @@ trial alone, as its "What it supersedes" states.
 Partly superseded by [ADR 0021](0021-kept-volume-routes-lab-trial.md),
 2026-12-30 (#41), for the kept-route trial alone, as its "What it supersedes"
 states.
+Partly superseded by [ADR 0022](0022-kept-directory-names.md),
+2026-12-31 (#41), for the combined trial alone, as its “What it supersedes”
+states.
 Class S. Where nothing may be kept between requests, it partly supersedes C22,
 point 7 (Firm), and C20, point 1 (Working), of
 [ADR 0004](0004-architecture.md). It also says how L1, point 2 (Firm), and C46,
@@ -86,7 +89,8 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      Missing evidence is never taken for a match; alone, it refuses the
      operation and leaves the handle.
      In the route trial a pair borrowed under [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes)
-     counts as the request's own evidence.
+     counts as the request's own evidence. [ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+     applies this rule in the combined trial.
    - **Rights.** Every page needs a current rights grant on the live directory
      (C22, point 6).
    - **Left to the specification of each such mount:** how cookies are told
@@ -154,9 +158,10 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
      purpose keeps its opener's (C18, point 3). No request made under a
      credential uses it (C19, point 1). Kept location evidence chooses no
      server: that stays with C33, point 7.
-     [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes) lets
-     the route trial keep a pair and use it to choose a server. A handle's
-     open evidence only compares.
+     [ADR 0021](0021-kept-volume-routes-lab-trial.md#what-it-supersedes) and
+     [ADR 0022](0022-kept-directory-names.md#what-it-supersedes) let their
+     trials keep a pair to choose a server. A handle's open evidence only
+     compares.
    - **Left to the specification of each such mount:** how a lookup is recorded
      and checked, and how the binding's reference is checked when an open claims
      its reply. vfs-contract.md, section 13, Q11 and Q12, stay open here. No
@@ -168,7 +173,8 @@ Read from the project's own text (INSPECTED at `3f8992c4`), except point 4.
 
 In the lab trial of [ADR 0019](0019-kept-listings-lab-trial.md) use
 its exceptions to the snapshot and fresh-page rules of point 1 and the
-retained state of point 3.
+retained state of point 3. [ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+sets the corresponding exceptions for the combined trial.
 
 ### What it supersedes
 
@@ -240,6 +246,7 @@ exceptions to points 1 and 3 in its supersession sweep.
 
 The separate route trial of [ADR 0021](0021-kept-volume-routes-lab-trial.md#supersession-sweep)
 records its exceptions to points 1 and 3 in its supersession sweep.
+The combined trial’s exceptions are listed in [ADR 0022](0022-kept-directory-names.md#what-it-supersedes).
 
 **Who decides.** As the status line says. All of the text but the owner's two
 paragraphs was written by `claude-code:claude-opus-5-6`.

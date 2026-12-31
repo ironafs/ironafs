@@ -6,6 +6,9 @@
 Status: accepted (2026-12-29), in effect with the owner's approval of this
 record's merge. Raised in issue #41. Class S. ADR 0018 is accepted.
 Number 0020 is reserved for #634.
+Partly superseded by [ADR 0022](0022-kept-directory-names.md),
+2026-12-31 (#41), for the combined trial alone, as its “What it supersedes”
+states.
 
 ## Context
 
@@ -52,6 +55,9 @@ Number 0020 is reserved for #634.
    the evidence no longer covers the running revision, or the idle
    service cannot meet row 2.
 
+[ADR 0022](0022-kept-directory-names.md#what-it-supersedes)
+sets the combined trial’s exceptions to point 3.
+
 ### What it supersedes
 
 These exceptions take effect on approval, for the lab trial alone.
@@ -88,7 +94,8 @@ own incarnation check. It sets no limit on which handles may end.
 2. **Promise.** Qualify the anonymous directory promise forms, object
    scope and expiry conversion under [callbacks Q1](../specs/callbacks.md#13-open-questions).
    Show expiry at claim and that zero, negative and unqualified lifetimes
-   retain nothing.
+   retain nothing. The combined trial uses
+   [ADR 0022 gate 2](0022-kept-directory-names.md#gates).
 3. **Retry.** Show the [first mount §5.5 retry and claim rule](../specs/first-read-only-mount.md#55-what-the-driver-must-offer),
    including refusal before claim, a stop during fresh work and a
    fence refusal first found at the last check.
@@ -123,8 +130,8 @@ Reusing locations to choose a server needs its own ADR.
   trial keeps no disk cache or journal. Capacity can force a fresh Start.
 - Without keepalives another writer may wait, as ADR 0015 row 7 records.
 
-The next step, LOOKUP from a kept image, needs its own approval, a current
-reader's lookup grant, a fresh child status and a final check of both proofs.
+[ADR 0022](0022-kept-directory-names.md#decision) covers LOOKUP from a kept image in
+the combined trial.
 
 ## Alternatives considered
 
