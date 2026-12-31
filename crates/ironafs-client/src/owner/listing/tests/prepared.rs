@@ -850,6 +850,29 @@ fn with_held_kind_page(
 }
 
 #[test]
+fn dropping_plain_mount_retires_a_deferred_kind_link() {
+    let frames = kind_page_frames();
+    let (script, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
+    let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
+    let random = ironafs_test_support::SeededRng::new(48);
+    let mut mount = start_scripted_mount(&mut owner, &frames, &random);
+    let _handle = hold_scripted_kind_page(&mut mount, &frames, &script);
+
+    script.would_block();
+    queue_body(&script, 5, endpoint(2), &[0; 4]);
+    assert_eq!(mount.directory_kinds(1), Ok(vec![None]));
+    let owner_in_mount = mount.test_owner();
+    let connection = owner_in_mount.file_connection.unwrap().0;
+    assert!(!owner_in_mount.has_trial());
+    assert!(owner_in_mount.machine.is_open(connection));
+    assert_eq!(owner_in_mount.deferred_file_retirement, Some(connection));
+
+    drop(mount);
+    assert!(!owner.machine.is_open(connection));
+    assert_eq!(owner.deferred_file_retirement, None);
+}
+
+#[test]
 fn kind_refusal_keeps_lasting_closure_when_the_driver_holds_an_error() {
     use crate::Close;
     use ironafs_vfs::{RequestId, VfsError};

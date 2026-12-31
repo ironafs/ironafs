@@ -3288,3 +3288,17 @@ anchor: == Err(NotSentCause::Deadline) =>
 change: != Err(NotSentCause::Deadline) =>
 package: ironafs-client
 test: owner::kinds::tests::f74_f77_internal_kind_cancel_records_the_refusal
+
+guard: retiring a file link clears its pending retirement
+file: crates/ironafs-client/src/owner.rs
+anchor: if self.deferred_file_retirement == Some(id) {
+change: if self.deferred_file_retirement.is_none() {
+package: ironafs-client
+test: owner::kinds::tests::retiring_a_deferred_kind_link_allows_a_fresh_file_send
+
+guard: dropping a plain mount settles a pending file retirement
+file: crates/ironafs-client/src/mount.rs
+anchor: if self.owner.has_trial() {
+change: if !self.owner.has_trial() { return; } if self.owner.has_trial() {
+package: ironafs-client
+test: owner::listing::tests::prepared::dropping_plain_mount_retires_a_deferred_kind_link

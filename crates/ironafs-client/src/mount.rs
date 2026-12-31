@@ -741,6 +741,7 @@ impl<D: Datagram> Drop for MountRunner<'_, '_, D> {
             self.discard_request();
             self.owner.unbind_routes();
         }
+        self.owner.settle_crossing();
     }
 }
 

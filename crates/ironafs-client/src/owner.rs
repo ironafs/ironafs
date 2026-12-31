@@ -559,6 +559,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     fn retire(&mut self, id: ConnId) -> Result<(), NotSentCause> {
+        if self.deferred_file_retirement == Some(id) {
+            self.deferred_file_retirement = None;
+        }
         if self.location_connection == Some(id) {
             self.location_connection = None;
         }

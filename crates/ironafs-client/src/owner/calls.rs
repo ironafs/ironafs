@@ -380,6 +380,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.stage(notice, now);
         let _ = self.acceptor.tick(now);
         if !self.machine.is_open(handle) {
+            if self.deferred_file_retirement == Some(handle) {
+                self.deferred_file_retirement = None;
+            }
             if self.links.remove(&handle).is_some() {
                 self.retire_route(handle);
             }

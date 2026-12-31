@@ -307,6 +307,7 @@ fn old_starts_keep_their_traces() {
         assert_eq!(mount.release(HandleKind::Directory, ROOT, &handle), Ok(()));
         refused(rig.information(&mut mount, &handle, ROOT), VfsError::Stale);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        drop(mount);
         let fresh = [527, 533, 132];
         let mut expected_calls = if two {
             vec![527, 533, 527, 533, 132, 132]

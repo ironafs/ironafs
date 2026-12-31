@@ -360,6 +360,54 @@ fn f88_local_ends_do_not_record_a_kind_failure() {
 }
 
 #[test]
+fn retiring_a_deferred_kind_link_allows_a_fresh_file_send() {
+    for cancelled in [true, false] {
+        let site = Site::new();
+        let (mut owner, connection) = setup(&site);
+        let cancel = Arc::new(Flag::default());
+        queue_kind(&mut owner, &site, connection, cancel.clone());
+        owner.turn();
+        assert!(owner.active.as_ref().unwrap().handed);
+        site.advance(SECOND);
+        let now = Some(site.clock.sample().unwrap());
+        owner.step(Input::Tick, now);
+        assert_eq!(owner.deferred_file_retirement, Some(connection));
+        assert!(owner.machine.is_open(connection));
+
+        if cancelled {
+            cancel.fire();
+            assert!(matches!(
+                take(&mut owner),
+                Batch::Local(NotSentCause::Cancelled)
+            ));
+        } else {
+            assert!(matches!(take(&mut owner), Batch::Stop));
+            // Start can find a closed transport handle before the owner removes it.
+            owner.step(Input::Close(connection), now);
+            owner
+                .begin(site.read(connection, Server::File, SECOND))
+                .unwrap();
+            assert_eq!(
+                owner.take().unwrap().unwrap_err(),
+                CallError::Rpc(RpcError::NotSent(NotSentCause::Admission))
+            );
+        }
+        assert!(!owner.machine.is_open(connection));
+        assert!(!owner.links.contains_key(&connection));
+        assert_eq!(
+            owner.deferred_file_retirement, None,
+            "cancelled={cancelled}"
+        );
+
+        let fresh = open(&mut owner, Server::File);
+        assert_ne!(fresh, connection);
+        owner.begin(site.read(fresh, Server::File, SECOND)).unwrap();
+        owner.turn();
+        assert_eq!(owner.io.0.len(), 2);
+    }
+}
+
+#[test]
 fn f88_lost_permit_does_not_record_silence() {
     let site = Site::new();
     let (mut owner, connection) = setup(&site);
