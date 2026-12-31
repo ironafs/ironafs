@@ -147,10 +147,7 @@ fn second_name_hit_finishes_only_the_open_with_old_values() {
         assert!(!mount.end());
 
         let before = rig.calls().len();
-        refused(rig.page(&mut mount, &old, node, cookie), VfsError::Stale);
-        finish(&mut mount, HeldReply::Answer, ACCEPTED);
-        assert_eq!(rig.calls().len(), before);
-        assert_finished_handle_refuses_start(&rig, &mut mount, &old, node, before);
+        matrix::assert_finished(&rig, &mut mount, &old, node, Some(cookie));
 
         edge(&rig, false);
         rig.fs(&rig.directory(31).0);

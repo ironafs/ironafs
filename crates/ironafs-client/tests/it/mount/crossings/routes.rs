@@ -610,10 +610,7 @@ fn open_difference_finishes_one_handle_and_keeps_the_pair() {
         refused(rig.page(&mut mount, &old, ROOT, cookie), VfsError::Stale);
         assert_eq!(rig.calls().len(), before + usize::from(!borrowed));
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
-        refused(rig.page(&mut mount, &old, ROOT, cookie), VfsError::Stale);
-        finish(&mut mount, HeldReply::Answer, ACCEPTED);
-        let calls = rig.calls().len();
-        assert_finished_handle_refuses_start(&rig, &mut mount, &old, ROOT, calls);
+        matrix::assert_finished(&rig, &mut mount, &old, ROOT, Some(cookie));
         if let Some(sibling) = sibling {
             warm(&rig);
             rig.information(&mut mount, &sibling, ROOT).outcome.unwrap();
@@ -638,25 +635,6 @@ fn open_difference_finishes_one_handle_and_keeps_the_pair() {
         // One socket gap and one identity difference.
         assert_eq!(owner.suspect_count(), 2);
     }
-}
-
-#[track_caller]
-fn assert_finished_handle_refuses_start(
-    rig: &Rig,
-    mount: &mut Runner<'_, '_>,
-    handle: &HandleCap,
-    node: NodeId,
-    before: usize,
-) {
-    assert_eq!(
-        (
-            rig.page(mount, handle, node, Cookie::START).outcome.err(),
-            rig.calls().len()
-        ),
-        (Some(VfsError::Stale), before),
-        "finished handle refuses START without a call",
-    );
-    finish(mount, HeldReply::Answer, ACCEPTED);
 }
 
 #[test]
