@@ -17,8 +17,8 @@ the reader's context and the volume's incarnation.
 | ADR 0004 C18.1, C19.1, C22.5–7, C24 | Firm | Private proof stays with its reader and generation. “Resuming an enumeration needs a current rights grant on the live directory”. A cookie names its own snapshot. Weak evidence only lowers trust. |
 | ADR 0004 C25.2–5, C26.1–3, C27.4, C32.2 | Working | Reuse only matching, current evidence. Bound age and storage. |
 | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1 and 5 | Working, Firm | “Ordinary use needs its own approval.” “Use separate builds for the two trials.” |
-| ADR 0021, points 2 and 3 | Firm | “A hit never renews it. An earlier-sent answer never displaces a later-sent one.” “A differing entry retires and is never installed.” |
-| ADR 0021, point 4 | Working | “Charge exactly 1,024 bytes per kept pair, at most two, to the process byte account.” “the pair's record, age, admission order, expiry and comparison are pure state in `ironafs-cache`.” |
+| ADR 0021, points 2 and 3 | Firm | “A hit never renews it. An earlier-sent answer never displaces a later-sent one.” “A difference ends the handle and bars admission.” |
+| ADR 0021, point 4 | Working | “Charge exactly 240 bytes per kept pair, at most two, to the process byte account.” |
 | ADR 0016 points 1 and 3, ADR 0019 | Firm and Working as marked | The open's incarnation check and fresh-page rules stand subject to the trial's listed exceptions. |
 
 ## 2. Scope
@@ -111,60 +111,48 @@ fit, position and cookie encoding, including EOF.
 
 Under ADR 0004 C3 point 2 and C4 points 1, 2 and 4, the pair's record,
 age, admission order, expiry and comparison are pure state in
-`ironafs-cache`. `ironafs-client` asks, installs and uses it.
-The one or two names, anonymous reader and one peer
-are mount settings. No layer crate depends on either crate. Use the trial
-location comparison in first mount §5.6 point 5. Its 197 words live in
-the pair's record in this trial.
+`ironafs-cache`. `ironafs-client` asks, installs and uses it under
+[first mount §5.6](first-read-only-mount.md#56-where-the-volume-is).
 
 1. `[ADR 0021, points 1–2: Working, Firm]` The direct owner has one slot per configured name.
    The owner and slot together fix the reader, credential generation,
    binding, cell, full configuration generation, exact name, read/write
    version, protocol and null protection profile. Match the full key, with
    no aliases or cross-request sharing of in-flight calls.
-2. `[ADR 0021, point 4: Working]` One occupied slot holds exactly 1,024 bytes.
+2. `[ADR 0021, point 4: Working]` Use one compile-time limit of 240 bytes
+   per slot, also used for the candidate.
 
    | Contents | Bytes |
    |---|---:|
-   | 197 raw entry words | 788 |
    | Two first-send stamps, 56 bytes each, including both doubt counts | 112 |
    | 527 and 533 call ids, location and file link connection ids, location and file link permit ids, endpoint generation, network generation, route serial and boot end, eight bytes each | 80 |
    | Selected server UUID | 16 |
    | Peer address of either family (16 bytes), family tag (1 byte) and port (2 bytes) | 19 |
-   | Read/write volume id and selected site row index | 5 |
-   | Padding and spare bytes | 4 |
-   | Total | 1,024 |
+   | Read/write id, read-only id and selected partition, four bytes each, and site row index, one byte | 13 |
+   | Total | 240 |
 
-   The site row and raw words give the remaining checked entry values.
-   Save only the qualified peer from 533. Check layout and capacity on the
-   running target. Reserve fresh work and safety space first. After both
-   replies pass and a live file connection to the qualified peer exists,
-   the owner reserves the exact slot from
-   the [process byte account](process-byte-account.md) before allocation
-   and publication. Cap reserved and usable slot capacity at 1,024 bytes
-   for one name and 2,048 for two. Apply the account’s allocator excess
-   rule and discard excess capacity before use. On refusal serve the fresh
-   result and keep nothing from that attempt. Never take fresh or safety
-   room to hold a slot.
+   Admission fixes the read/write type and unflagged release state. Check
+   layout and usable capacity on target. Reserve fresh and safety room
+   first. With both replies checked and the file link live, charge the
+   slot to the [byte account](process-byte-account.md) before allocation.
+   Apply its excess-capacity rule. On refusal serve fresh and keep nothing
+   from that attempt.
 3. `[ADR 0021, points 2–3: Firm]` Use the checked `first_sent` stamps of 527 and 533.
    A blocked first hand-off has no stamp. A retransmission holds the
    original stamp. Set the end to the earlier of the sending mark and
    527's boot stamp plus 30 seconds. An invalid stamp or checked addition
    overflow refuses retention. Equality is expired. A hit changes neither
    stamp nor end. Assign the route serial in 527 first-send order. On admission
-   compare 527 boot stamps, using the serial to order equal stamps. Only
-   a later send can replace the same route, and only when it is unborrowed.
-   A differing fresh entry retires under first mount §5.6 point 5 and is
-   never installed. Only a later request's fresh entry can fill the slot.
+   compare 527 boot stamps, using the serial to order equal stamps. A fresh
+   accepted pair replaces an unborrowed pair for its name only from a later
+   send. A difference under first mount §5.6 point 5 bars admission.
 4. `[OWN]` Request proof borrows a named slot by its unique route serial,
    with no copy of the saved pair. A fresh candidate lives in the charged
    request workspace. Keep at most one qualification in flight. Never
-   hold two allocated slots for the same name. Keep an ended borrowed slot
-   only until the request settles, then free it without allocating.
-   Include the earliest live end in the idle owner’s next wait bound. Free
-   unborrowed ended slots on waking and before new route selection.
-   Do not reuse a serial after invalidation or allocate on cleanup. Stop
-   frees all slots after dependent work has been fenced off.
+   hold two allocated slots for the same name. An ended slot cannot route.
+   Free it at the next selection, at link retirement or at stop. Cleanup
+   allocates nothing. Fence dependent work before freeing at stop. Never
+   reuse a serial.
 
 ### 5.6 States and ordering
 

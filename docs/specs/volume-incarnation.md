@@ -540,12 +540,9 @@ in this order `[OWN]`:
    Missing evidence alone refuses the operation and is never a match. The
    mount specifies the values and their sources. It makes no cached record or
    `epoch`, is no outcome of this section, and tells no other context anything.
-   The first such mount says it in
-   [first-read-only-mount.md](first-read-only-mount.md), 5.6, points 2 to 8.
-   For both lab trials use the comparison and retirement in
-   [first mount §5.6 point 5](first-read-only-mount.md#56-where-the-volume-is).
-   The route slots in point 9 are private to that mount. They add no entry
-   to this section's incarnation table.
+   Use [first mount §5.6 point 5](first-read-only-mount.md#56-where-the-volume-is)
+   for comparison and retirement, including the listing trial's rule.
+   The route trial uses the ordinary comparison. Its slots add no table entry.
 2. **Lookup.** The record of (context and generation, cell, volume id).
    If none exists, the outcome is **new** if 5.2 lets a record be made,
    and **unrecorded** otherwise (5.2, point 5); points 3, 5 and 6 do not
@@ -1343,7 +1340,7 @@ was found and is raised as section 13, Q3.
   retires handles and quarantines journal records. This version keeps
   ADR 0006 (5.6, point 7), so an off-line period seen only through aborts
   is not ambiguity. This question gates the authenticated cache of M2b.
-  The first mount uses the lab comparison in §5.4, point 1.
+  The first mount follows §5.4, point 1.
   Recommendation, a design issue for the
   owner: amend C25, point 3, to say that "seen offline" means a decoded
   reply that shows it (the VL entry, or volume status once vl-fs-read.md's
