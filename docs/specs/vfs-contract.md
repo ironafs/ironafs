@@ -571,6 +571,10 @@ C13.2, C13.3: Firm].
 | `allocate` (reserved) | offset, length, whether the size may grow | nothing |
 | `punch` (reserved) | offset, length | nothing |
 
+An incarnation change gates old handle and snapshot authority before
+notification. Release still cleans up. See
+[incarnation §5.6, point 3](volume-incarnation.md#56-states-and-ordering).
+
 1. **A short read is the end of the file, and only that.** A read that
    cannot return every byte up to the end of file in its range fails; it
    never returns fewer bytes for another reason [ADR 0004 C46.4: Working].
@@ -599,6 +603,8 @@ C13.2, C13.3: Firm].
    directory alone does not make that cookie stale. If it retains no
    answers, use ADR 0016, point 1, and the mount's fresh-page rules for
    cookies, incarnation and the version/entry-count check, including EOF.
+   For the trial snapshot endings, see
+   [ADR 0019](../adr/0019-kept-listings-lab-trial.md).
 
    **No entries is the end only if the completion says that the listing
    ended.** No entries without that end has one cause: the next entry alone
@@ -1719,11 +1725,12 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
 | ADR 0016 | DECISION | [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), points 1 and 2 | 5.5, 5.6, 5.7 |
+| ADR 0019 | DECISION | [ADR 0019](../adr/0019-kept-listings-lab-trial.md), point 2 | 5.5 |
 | ADR 0004 | DECISION | [ADR 0004](../adr/0004-architecture.md), parts 1 to 4, accepted 2026-11-20: the decisions of section 1, and S1, S2 | throughout |
 | Seams | DECISION | [The seams specification](seams-and-scheduling.md), draft (2026-11-21): 4, 5.3, 5.4 point 2, 5.6 points 6 and 7, 5.7 point 4, 5.8, section 13 Q3 | 5.8, 5.9, 5.12 point 7 |
 | Callbacks | DECISION | The callback service specification, draft, issue #66 (pull request #119): section 4's terms "Fence tuple", "Fence table" and "Ticket"; 5.6, points 1 to 3 and row P1 of point 9 | 4, 5.9 points 2, 3 and 7, 13 Q9 |
 | Rx | DECISION | The Rx specification, issue #55: 5.12, point 5 (the pause generation) | 5.9 point 3 |
-| Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch and its copy in the fence table) | 5.9 point 7, 13 Q9 |
+| Incarnation | DECISION | The volume incarnation specification, draft, issue #78 (pull request #125): 5.6, points 1 and 3 (the local volume epoch, its copy in the fence table, and old-handle and snapshot gating) | 5.5, 5.9 point 7, 13 Q9 |
 | IPC | DECISION | The local IPC specification, draft, issue #62: its request cap and its numbering of contract errors | 2, 5.2 |
 | FUSE codec | DECISION | [The FUSE codec specification](fuse-codec.md), draft (2026-11-21), issue #92: 5.1; 5.4, point 12; 5.5, point 12; 12.1, FM8, FM11 and FM22 to FM26 (OBSERVED); 13, Q11 | 5.4 point 6, 5.5 point 3, 5.6 point 8, 5.8 point 9, 5.9 point 4, 5.10 point 4, 10.5 point 13, 12.1, 13 Q10, 13 Q11 |
 | E60 | DOCUMENTATION | errno(3), Linux man-pages 6.19, page dated 2026-05-28; register row E60 | 5.12 |

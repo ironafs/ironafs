@@ -1144,7 +1144,12 @@ The daemon uses these records and steps. The direct owner uses
    contract specification, #67). The fence table is keyed by context and
    credential generation, so a check made with the request's current
    ones after a credential change finds no record and fails, but the
-   generations are not values of the tuple. There is no overload
+   generations are not values of the tuple. A volume's records in the
+   fence table, its epoch copy among them, are found by the evidence
+   record's key
+   ([volume-incarnation.md](volume-incarnation.md#512-the-evidence-record),
+   5.1.2), with the cell's protocol identifier and the full configuration
+   generation. There is no overload
    counter: C31's rate-limit row reaches the tuple through the suspect
    epoch, advanced at the tick before Rx drops what it held (point 7),
    and through the pause generation, raised before Rx stops reading what
