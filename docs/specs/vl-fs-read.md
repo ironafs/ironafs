@@ -1219,7 +1219,8 @@ rules below state when an unresolved value stops an operation.
    configuration generation, actual protection profile and lookup
    identity, including volume type where applicable. Null replies stay
    in the requesting operation (C20, ADR 0016), including in-flight
-   lookups. Share work only on the full key. Each waiter keeps its own
+   lookups, subject to the [lab route trial](../adr/0021-kept-volume-routes-lab-trial.md).
+   Share work only on the full key. Each waiter keeps its own
    deadline and cancellation.
    Replace evidence only with a qualified positive result under 5.4,
    points 11 to 13. An earlier-sent result cannot displace a later-sent
@@ -1235,6 +1236,14 @@ rules below state when an unresolved value stops an operation.
    and lookups per context and in all before enabling reuse. Use the
    bounded fresh path at capacity if no expired or unpinned entry can
    be reclaimed. A hit does not extend expiry or permission.
+
+   The route trial saves 527 and its qualified 533 together under
+   [first mount §5.6](first-read-only-mount.md#56-where-the-volume-is).
+   Compare the whole accepted entry there before requiring a usable site,
+   even when decoding yields an accepted entry without a selected route.
+   A malformed entry or unsuccessful call supplies no raw record for
+   comparison. A refreshed 533 must still name the requested UUID and the
+   configured peer. Q10 still governs abort meanings.
 
 ### 5.7 Operation grants
 

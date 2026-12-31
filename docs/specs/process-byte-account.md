@@ -189,6 +189,14 @@ with retained tables, Rx and one crossing lookup.
 | 128 MiB | 55,487,273 B | Full modeled lab table caps and one maximal request | Ordinary growth past a local cap or the remaining bytes |
 | 1 GiB | 55,487,273 B | The same lab work | The same local caps |
 
+The [lab route trial](cache.md#55a-kept-volume-routes) adds up to
+2,048 B of allocated capacity. Above the existing request envelope the
+direct owner reserves up to 3,072 B for refresh and candidate staging
+(first mount §6, A10a). Reserve fresh and safety room before the slots.
+The full sized peak with both additions is 55,492,393 B. Include decoder,
+transport and reply storage in the measured peak. A refused slot does not
+refuse a fresh result.
+
 [OWN] 128 MiB is the smallest evaluated ceiling that fits the sized full
 lab workload. Open safety layouts in 4.2, allocator excess, simultaneous
 requests, startup and reload, long-lived queues, first kept answers and

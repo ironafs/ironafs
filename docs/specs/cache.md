@@ -5,8 +5,8 @@
 
 Status: draft (2026-12-29). Raised in issue #41.
 
-Kind: behaviour. Class: S, because kept names depend on the reader's rights
-and the volume's incarnation.
+Kind: behaviour. Class: S, because kept names and routes depend on
+the reader's context and the volume's incarnation.
 
 ## 1. What this implements
 
@@ -16,13 +16,15 @@ and the volume's incarnation.
 | ADR 0004 C13.2, C16.2–3 | Firm | Check the live open and current rights. “A reply that fails its fence is never served.” |
 | ADR 0004 C18.1, C19.1, C22.5–7, C24 | Firm | Private proof stays with its reader and generation. “Resuming an enumeration needs a current rights grant on the live directory”. A cookie names its own snapshot. Weak evidence only lowers trust. |
 | ADR 0004 C25.2–5, C26.1–3, C27.4, C32.2 | Working | Reuse only matching, current evidence. Bound age and storage. |
+| ADR 0021 | Firm and Working as marked | Keep a bounded anonymous route pair and fence every use. |
 | ADR 0016 points 1 and 3, ADR 0019 | Firm and Working as marked | The open's incarnation check and fresh-page rules stand subject to the trial's listed exceptions. |
 
 ## 2. Scope
 
 In the [lab trial of ADR 0019](../adr/0019-kept-listings-lab-trial.md),
 use the one-volume mode without crossing replay. LOOKUP stays fresh.
-Other modes follow the [first mount](first-read-only-mount.md).
+The separate [route trial](../adr/0021-kept-volume-routes-lab-trial.md)
+uses §5.5a alone. Other modes follow the [first mount](first-read-only-mount.md).
 
 ## 3. The design in short
 
@@ -102,6 +104,63 @@ own fence.
 `[ADR 0004 C22.7: Firm]` Use
 [first mount §5.9](first-read-only-mount.md#59-listing-a-directory) for
 fit, position and cookie encoding, including EOF.
+
+### 5.5a Kept volume routes
+
+1. `[ADR 0021: Firm]` The direct owner has one slot per configured name.
+   The owner and slot together fix the reader, credential generation,
+   binding, cell, full configuration generation, exact name, read/write
+   version, protocol and null protection profile. Configuration is fixed
+   at start. Nothing matches by volume number or peer alone. There is no
+   lookup by aliases, no cross-request sharing of in-flight calls and no
+   index apart from the two fixed name slots.
+2. `[ADR 0021: Working]` One occupied slot holds exactly 1,024 bytes.
+
+   | Contents | Bytes |
+   |---|---:|
+   | 197 raw entry words | 788 |
+   | Two first-send stamps, 56 bytes each, including both doubt counts | 112 |
+   | Two call ids, two connection ids, two permit ids, endpoint generation, network generation, route serial and boot end, eight bytes each | 80 |
+   | Selected server UUID | 16 |
+   | IPv4 peer and port | 6 |
+   | Read/write volume id and selected site row index | 5 |
+   | Padding and spare bytes | 17 |
+   | Total | 1,024 |
+
+   The site row and raw words give the remaining checked entry values.
+   Save only the qualified peer from 533. The owner's fixed slot references
+   and inline receipts need no growing table. Check the entry layout and
+   capacity on the running target. Reserve fresh work and safety space
+   first. After both replies pass, the owner reserves the exact slot from
+   the [process byte account](process-byte-account.md) before allocation
+   and publication. Cap reserved and usable slot capacity at 1,024 bytes
+   for one name and 2,048 for two. Apply the account’s allocator excess
+   rule and discard excess capacity before use. On refusal serve the fresh
+   result and keep nothing from that attempt. Never take fresh or safety
+   room to hold a slot.
+3. `[ADR 0021: Firm]` Use the checked `first_sent` stamps of 527 and 533.
+   A blocked first hand-off has no stamp. A retransmission holds the
+   original stamp. Compute the end with checked addition of 30 seconds to
+   527's boot stamp and bound use also by the sending mark and the live
+   state in first mount §5.6 point 9. An invalid stamp or arithmetic refuses
+   retention. Equality to an end is expired. A hit changes neither stamp
+   nor end. Assign the route serial in 527 first-send order. On admission
+   compare 527 boot stamps, using the serial to order equal stamps. A duplicate cannot
+   install again. A fresh qualified pair may replace an older equal route
+   only when the older pair is no longer borrowed. A differing fresh entry
+   takes first mount §5.6 point 5's comparison and retirement path before
+   installation can be considered.
+4. `[OWN]` Request proof borrows a named slot by its unique route serial,
+   with no copy of the saved pair. A fresh candidate lives in the charged
+   request workspace. Keep at most one qualification in flight. Never
+   hold two allocated slots for the same name. After a route ends a
+   borrowed slot supplies only comparison evidence; free it at settlement.
+   Include the earliest live end in the idle owner’s next wait bound. Free
+   unborrowed ended slots on waking and before new route selection.
+   Do not reuse a serial after invalidation or allocate on cleanup. If a
+   fresh pair is ready during a borrow, consider installing it at settlement
+   after dropping the borrow and rechecking the candidate. Stop frees all
+   slots after dependent work has been fenced off.
 
 ### 5.6 States and ordering
 
