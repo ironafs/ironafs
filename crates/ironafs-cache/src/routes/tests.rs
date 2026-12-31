@@ -334,10 +334,7 @@ fn startup_empty_and_each_key_field_checked() {
         );
     }
     assert_eq!(request.select(key("Root"), identity, &now, end), Ok(None));
-    assert_eq!(
-        request.select(key(ROOT), identity, &now, end),
-        Ok(Some(serial))
-    );
+    borrow_root(&mut request, &now, end, serial);
 }
 
 #[test]
@@ -351,15 +348,7 @@ fn immutable_stamps_and_sending_mark() {
     let serial = install(&mut request, &input, &now).unwrap().unwrap();
     for time in [5 * SECOND, 26 * SECOND] {
         let now = live(time);
-        assert_eq!(
-            request.select(
-                key(ROOT),
-                IdentityCheck::new(false),
-                &now,
-                deadline(u64::MAX)
-            ),
-            Ok(Some(serial))
-        );
+        borrow_root(&mut request, &now, deadline(u64::MAX), serial);
         let pair = request
             .pair(key(ROOT), serial, &now, deadline(100 * SECOND))
             .unwrap();
@@ -393,14 +382,11 @@ fn three_second_margin_and_no_hit_renewal() {
             .expect("the binding name ignores supplied binding evidence")
             .unwrap()
     };
-    assert_eq!(
-        restart_request(&mut routes, RequestMode::Serving).select(
-            key(ROOT),
-            IdentityCheck::new(false),
-            &live(28 * SECOND - 1),
-            deadline(u64::MAX)
-        ),
-        Ok(Some(serial))
+    borrow_root(
+        &mut restart_request(&mut routes, RequestMode::Serving),
+        &live(28 * SECOND - 1),
+        deadline(u64::MAX),
+        serial,
     );
     let mut request = restart_request(&mut routes, RequestMode::Serving);
     for at in [28 * SECOND, 28 * SECOND + 1] {
@@ -551,27 +537,11 @@ fn first_send_order_and_borrow_prevent_wrong_replacement() {
             Ok(None),
             "duplicate call"
         );
-        assert_eq!(
-            request.select(
-                key(ROOT),
-                IdentityCheck::new(false),
-                &now,
-                deadline(u64::MAX)
-            ),
-            Ok(Some(next))
-        );
+        borrow_root(&mut request, &now, deadline(u64::MAX), next);
         next
     };
     let mut request = restart_request(&mut routes, RequestMode::Serving);
-    assert_eq!(
-        request.select(
-            key(ROOT),
-            IdentityCheck::new(false),
-            &now,
-            deadline(u64::MAX)
-        ),
-        Ok(Some(serial))
-    );
+    borrow_root(&mut request, &now, deadline(u64::MAX), serial);
     assert_eq!(
         install(&mut request, &replies(ROOT, 1, 4 * SECOND), &now),
         Ok(None)
@@ -729,15 +699,7 @@ fn two_names_use_the_earliest_borrow_without_count_fence() {
         let second = install(&mut request, &replies(OTHER, 2, other_sent), &now)
             .unwrap()
             .unwrap();
-        assert_eq!(
-            request.select(
-                key(ROOT),
-                IdentityCheck::new(false),
-                &now,
-                deadline(u64::MAX)
-            ),
-            Ok(Some(first))
-        );
+        borrow_root(&mut request, &now, deadline(u64::MAX), first);
         assert_eq!(
             request.select(
                 key(OTHER),
@@ -834,24 +796,77 @@ fn differences_compare_known_values_even_with_missing_evidence() {
     assert!(!missing.differs(previous));
     assert!(previous.differs(RouteValues::checked(VolumeId(1), 102, None)));
     assert!(previous.differs(RouteValues::checked(VolumeId(0), 0, Some(OTHER_SITE))));
-    assert_eq!(
-        IdentityCheck {
-            earlier: &[previous, missing],
-            ..IdentityCheck::new(false)
-        }
-        .entry(sparse),
-        Err(IdentityRefusal::Earlier),
-        "the first earlier entry differs"
-    );
-    assert_eq!(
-        IdentityCheck {
-            recorded: &[VolumeId(2), VolumeId(1)],
-            ..IdentityCheck::new(false)
-        }
-        .entry(sparse),
-        Err(IdentityRefusal::Recorded),
-        "the second recorded id differs"
-    );
+    let matching = values(2);
+    let earlier_refusal = Err(IdentityRefusal::Earlier);
+    for (why, earlier, expected) in [
+        (
+            "one earlier entry differs",
+            &[previous][..],
+            earlier_refusal,
+        ),
+        (
+            "the first earlier entry differs",
+            &[previous, missing],
+            earlier_refusal,
+        ),
+        (
+            "the second earlier entry differs",
+            &[missing, previous],
+            earlier_refusal,
+        ),
+        ("both earlier entries agree", &[matching, sparse], Ok(())),
+        (
+            "both earlier entries agree in reverse order",
+            &[sparse, matching],
+            Ok(()),
+        ),
+    ] {
+        assert_eq!(
+            IdentityCheck {
+                earlier,
+                ..IdentityCheck::new(false)
+            }
+            .entry(sparse),
+            expected,
+            "{why}"
+        );
+    }
+
+    let matching_id = VolumeId(2);
+    let different_id = VolumeId(1);
+    let recorded_refusal = Err(IdentityRefusal::Recorded);
+    for (why, recorded, expected) in [
+        (
+            "one recorded id differs",
+            &[different_id][..],
+            recorded_refusal,
+        ),
+        (
+            "the first recorded id differs",
+            &[different_id, matching_id],
+            recorded_refusal,
+        ),
+        (
+            "the second recorded id differs",
+            &[matching_id, different_id],
+            recorded_refusal,
+        ),
+        (
+            "both recorded ids agree",
+            &[matching_id, matching_id],
+            Ok(()),
+        ),
+    ] {
+        assert_eq!(
+            IdentityCheck {
+                recorded,
+                ..IdentityCheck::new(false)
+            }
+            .entry(sparse),
+            expected,
+            "{why}"
+        );
+    }
     assert_eq!(
         IdentityCheck {
             binding: Some(values(2)),
@@ -890,13 +905,9 @@ fn byte_room_keeps_fresh_priority_and_releases_staging() {
     let input = replies(ROOT, 1, SECOND);
     let now = live(5 * SECOND);
     let end = deadline(20 * SECOND);
-    assert!(request.stage());
-    assert!(
-        request
-            .first_send(key(ROOT), &input.entry.call)
-            .unwrap()
-            .is_some()
-    );
+    stage_first_send(&mut request, &input.entry)
+        .unwrap()
+        .unwrap();
     assert_eq!(request.admit(&input, &now, end), Ok(false), "slot room");
     assert_eq!(request.check(&now, end), Ok(end));
     assert_eq!(account.reserved(), account.ceiling() - 240);
@@ -1004,14 +1015,11 @@ fn borrowed_pair_checks_file_identity_and_survives_handle_difference() {
         Err(IdentityRefusal::Open)
     );
     let fresh = routes.finish_request().unwrap();
-    assert_eq!(
-        start_request(&mut routes, fresh, RequestMode::Serving).select(
-            key(ROOT),
-            IdentityCheck::new(false),
-            &now,
-            deadline(u64::MAX)
-        ),
-        Ok(Some(serial))
+    borrow_root(
+        &mut start_request(&mut routes, fresh, RequestMode::Serving),
+        &now,
+        deadline(u64::MAX),
+        serial,
     );
 }
 
@@ -1473,14 +1481,11 @@ fn startup_settles_fresh_without_charging_or_exposing_pairs() {
         ),
         Ok(None)
     );
-    assert_eq!(
-        restart_request(&mut routes, RequestMode::Serving).select(
-            key(ROOT),
-            IdentityCheck::new(false),
-            &now,
-            end
-        ),
-        Ok(Some(serial))
+    borrow_root(
+        &mut restart_request(&mut routes, RequestMode::Serving),
+        &now,
+        end,
+        serial,
     );
 }
 
@@ -1559,11 +1564,10 @@ fn serial_exhaustion_keeps_the_fresh_hand_off_fences() {
         routes.store.serial = u64::MAX;
         let fresh = account.reserve(64).unwrap();
         let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
-        assert!(request.stage());
         let input = replies(ROOT, 1, SECOND);
         let now = live(5 * SECOND);
         let end = deadline(20 * SECOND);
-        assert_eq!(request.first_send(key(ROOT), &input.entry.call), Ok(None));
+        assert_eq!(stage_first_send(&mut request, &input.entry), Ok(None));
         assert_eq!(request.check(&now, end), Ok(end));
         let error = if changed.sample.is_none() {
             VfsError::TimedOut
@@ -1650,15 +1654,7 @@ fn equal_boot_stamp_with_reversed_serial_cannot_replace() {
         request.admit(&second, &now, deadline(20 * SECOND)),
         Ok(false)
     );
-    assert_eq!(
-        request.select(
-            key(ROOT),
-            IdentityCheck::new(false),
-            &now,
-            deadline(20 * SECOND)
-        ),
-        Ok(Some(first))
-    );
+    borrow_root(&mut request, &now, deadline(20 * SECOND), first);
 }
 
 #[test]
@@ -1696,15 +1692,7 @@ fn ended_pair_from_old_doubt_epoch_does_not_block_newer_hand_off() {
     input.file = now.file;
     let serial = install(&mut request, &input, &now).unwrap().unwrap();
     assert_eq!(account.reserved(), 64 + 240);
-    assert_eq!(
-        request.select(
-            key(ROOT),
-            IdentityCheck::new(false),
-            &now,
-            deadline(20 * SECOND)
-        ),
-        Ok(Some(serial))
-    );
+    borrow_root(&mut request, &now, deadline(20 * SECOND), serial);
 }
 
 #[test]
@@ -1755,12 +1743,13 @@ fn each_unknown_open_value_alone_refuses_admission() {
         let mut input = replies(ROOT, 1, SECOND);
         input.entry.values = observed;
         input.check.require_open_values = true;
-        assert_eq!(
-            install(&mut request, &input, &now),
+        assert_admission(
+            &mut request,
+            &input,
+            &now,
             Err(RouteError::Request(VfsError::Offline)),
-            "{field}"
+            field,
         );
-        assert_eq!(account.reserved(), 64, "{field}");
     }
 }
 
@@ -1994,10 +1983,7 @@ fn hit_identity_refusal_preserves_the_deciding_pair_without_exposing_it() {
         assert_eq!(request.check(&now, end), Ok(deadline(31 * SECOND)));
         let fresh = routes.finish_request().unwrap();
         let mut next = start_request(&mut routes, fresh, RequestMode::Serving);
-        assert_eq!(
-            next.select(key(ROOT), IdentityCheck::new(false), &now, end),
-            Ok(Some(serial))
-        );
+        borrow_root(&mut next, &now, end, serial);
         assert_eq!(
             next.pair(key(ROOT), serial, &now, end)
                 .unwrap()
@@ -2026,18 +2012,11 @@ fn second_hit_and_admission_compare_the_current_binding_borrow() {
     let binding = install(&mut request, &replies(ROOT, 2, 2 * SECOND), &now)
         .unwrap()
         .unwrap();
-    assert_eq!(
-        request.select(key(ROOT), IdentityCheck::new(false), &now, end),
-        Ok(Some(binding))
-    );
+    borrow_root(&mut request, &now, end, binding);
     let second = replies(OTHER, 2, 2 * SECOND);
-    assert!(request.stage());
-    assert!(
-        request
-            .first_send(key(OTHER), &second.entry.call)
-            .unwrap()
-            .is_some()
-    );
+    stage_first_send(&mut request, &second.entry)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         request.admit(&second, &now, end),
         Err(RouteError::Identity(IdentityRefusal::DuplicateBindingId))
@@ -2125,25 +2104,16 @@ fn period_loss_releases_old_pair_and_only_defeated_staging() {
         let now = live(5 * SECOND);
         let end = deadline(20 * SECOND);
         let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
-        install(&mut request, &replies(ROOT, 1, SECOND), &now)
+        let serial = install(&mut request, &replies(ROOT, 1, SECOND), &now)
             .unwrap()
             .unwrap();
         if borrow {
-            assert!(
-                request
-                    .select(key(ROOT), IdentityCheck::new(false), &now, end)
-                    .unwrap()
-                    .is_some()
-            );
+            borrow_root(&mut request, &now, end, serial);
         }
         let second = replies(OTHER, 2, SECOND);
-        assert!(request.stage());
-        assert!(
-            request
-                .first_send(key(OTHER), &second.entry.call)
-                .unwrap()
-                .is_some()
-        );
+        stage_first_send(&mut request, &second.entry)
+            .unwrap()
+            .unwrap();
         assert_eq!(account.reserved(), 64 + 480);
         let changed = LiveRoute {
             fence: Fence {
