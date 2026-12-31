@@ -672,9 +672,8 @@ fn assert_fence(changed: &LiveRoute, why: &str) {
         Err(error),
         "{why}"
     );
-    let fresh = routes.finish_request().unwrap();
     assert_eq!(
-        start_request(&mut routes, fresh, RequestMode::Serving).select(
+        restart_request(&mut routes, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &next,
@@ -969,9 +968,8 @@ fn expiry_keeps_storage_until_selection() {
         Err(VfsError::Stale)
     );
     assert_eq!(account.reserved(), base + 240);
-    let fresh = routes.finish_request().unwrap();
     assert_eq!(
-        start_request(&mut routes, fresh, RequestMode::Serving).select(
+        restart_request(&mut routes, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &live(31 * SECOND),
@@ -1014,9 +1012,8 @@ fn borrowed_pair_checks_file_identity_and_survives_handle_difference() {
         .entry(pair.values()),
         Err(IdentityRefusal::Open)
     );
-    let fresh = routes.finish_request().unwrap();
     borrow_root(
-        &mut start_request(&mut routes, fresh, RequestMode::Serving),
+        &mut restart_request(&mut routes, RequestMode::Serving),
         &now,
         deadline(u64::MAX),
         serial,
@@ -1042,8 +1039,7 @@ fn changing_mount_scope_stops_and_period_loss_requires_a_new_file_link() {
         request.check(&changed, deadline(120 * SECOND)),
         Err(VfsError::Stale)
     );
-    let fresh = routes.finish_request().unwrap();
-    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
+    let mut request = restart_request(&mut routes, RequestMode::Serving);
     assert_eq!(
         install(&mut request, &replies(ROOT, 1, 2 * SECOND), &changed),
         Ok(None)
@@ -1323,8 +1319,7 @@ fn each_permit_caps_selection_and_later_work_without_renewing() {
             );
         }
 
-        let fresh = routes.finish_request().unwrap();
-        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
+        let mut request = restart_request(&mut routes, RequestMode::Serving);
         borrow_root(&mut request, &exact, original, serial);
         let at_cap = live(8 * SECOND);
         assert_ended_borrow_cancels_staged_entry(
@@ -1344,8 +1339,7 @@ fn each_permit_caps_selection_and_later_work_without_renewing() {
             "file={is_file}, pair access denied"
         );
 
-        let fresh = routes.finish_request().unwrap();
-        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
+        let mut request = restart_request(&mut routes, RequestMode::Serving);
         assert_eq!(
             request.select(key(ROOT), identity, &at_cap, original),
             Ok(Some(serial)),
@@ -1380,9 +1374,8 @@ fn each_permit_expiry_refuses_admission_selection_and_use() {
             "file={is_file}, admit"
         );
         assert_eq!(account.reserved(), 64);
-        let fresh = routes.finish_request().unwrap();
 
-        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
+        let mut request = restart_request(&mut routes, RequestMode::Serving);
         install(&mut request, &input, &now).unwrap().unwrap();
         assert_eq!(
             request.select(key(ROOT), IdentityCheck::new(false), &expired, end),
@@ -1981,8 +1974,7 @@ fn hit_identity_refusal_preserves_the_deciding_pair_without_exposing_it() {
             VfsError::Stale
         );
         assert_eq!(request.check(&now, end), Ok(deadline(31 * SECOND)));
-        let fresh = routes.finish_request().unwrap();
-        let mut next = start_request(&mut routes, fresh, RequestMode::Serving);
+        let mut next = restart_request(&mut routes, RequestMode::Serving);
         borrow_root(&mut next, &now, end, serial);
         assert_eq!(
             next.pair(key(ROOT), serial, &now, end)
@@ -2131,9 +2123,8 @@ fn period_loss_releases_old_pair_and_only_defeated_staging() {
         assert_eq!(account.reserved(), if borrow { 64 } else { 64 + 240 });
         let result = expected.map(|_| false).map_err(RouteError::Request);
         assert_eq!(request.admit(&second, &changed, end), result);
-        let fresh = routes.finish_request().unwrap();
         assert_eq!(
-            start_request(&mut routes, fresh, RequestMode::Serving).select(
+            restart_request(&mut routes, RequestMode::Serving).select(
                 key(ROOT),
                 IdentityCheck::new(false),
                 &changed,
@@ -2163,9 +2154,8 @@ fn location_retirement_defeats_staged_entry_and_reclaims_idle_pairs() {
     let mut request = routes.request().unwrap();
     assert_eq!(account.reserved(), 64);
     assert_eq!(request.check(&now, end), Err(VfsError::Stale));
-    let fresh = routes.finish_request().unwrap();
     assert_eq!(
-        start_request(&mut routes, fresh, RequestMode::Serving).select(
+        restart_request(&mut routes, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &now,
@@ -2398,8 +2388,7 @@ fn finished_request_cannot_lend_its_borrow_to_the_next_request() {
     let mut routes = routes(&account, 100 * SECOND);
     let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let serial = install_and_borrow_root(&mut request, &now, end);
-    let fresh = routes.finish_request().unwrap();
-    let mut next = start_request(&mut routes, fresh, RequestMode::Serving);
+    let mut next = restart_request(&mut routes, RequestMode::Serving);
     assert_eq!(
         next.pair(key(ROOT), serial, &now, end).unwrap_err(),
         VfsError::Stale

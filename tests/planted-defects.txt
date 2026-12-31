@@ -1190,3 +1190,474 @@ anchor: .min_by_key(|(_, image)| image.age)
 change: .max_by_key(|(_, image)| image.age)
 package: ironafs-cache
 test: directory::tests::fill_replaces_the_oldest_unpinned_dead_image_and_updates_its_age
+
+# ironafs-cache: kept volume routes and their request guards.
+
+guard: startup requests use fresh routes without keeping pairs
+file: crates/ironafs-cache/src/routes.rs
+anchor: if self.active.mode == RequestMode::Startup {
+change: if false && self.active.mode == RequestMode::Startup {
+package: ironafs-cache
+test: routes::tests::startup_settles_fresh_without_charging_or_exposing_pairs
+
+guard: route lookup uses the full scope
+file: crates/ironafs-cache/src/routes.rs
+anchor: (key.scope == self.scope)
+change: (true)
+package: ironafs-cache
+test: routes::tests::startup_empty_and_each_key_field_checked
+
+guard: route lookup uses the exact configured name
+file: crates/ironafs-cache/src/routes.rs
+anchor: .position(|name| *name == key.name)
+change: .position(|_| true)
+package: ironafs-cache
+test: routes::tests::startup_empty_and_each_key_field_checked
+
+guard: only the configured peer qualifies for retention
+file: crates/ironafs-cache/src/routes.rs
+anchor: if address.peer != self.routes.peer {
+change: if false && address.peer != self.routes.peer {
+package: ironafs-cache
+test: routes::tests::checked_pair_admission_refusals
+
+guard: an entry needs its first-send sample
+file: crates/ironafs-cache/src/routes.rs
+anchor: if self.active.defeated || entry.first_sent.is_none() {
+change: if self.active.defeated {
+package: ironafs-cache
+test: routes::tests::invalid_first_send_defeats_the_request_even_without_staging
+
+guard: retransmission cannot change the first hand-off
+file: crates/ironafs-cache/src/routes.rs
+anchor: if sent.name != name || sent.call != *entry {
+change: if sent.name != name || sent.call.ticket != entry.ticket {
+package: ironafs-cache
+test: routes::tests::altered_retransmission_does_not_replace_the_hand_off
+
+guard: the address call needs its own first-send sample
+file: crates/ironafs-cache/src/routes.rs
+anchor: let staging = self.active.staging.take();
+change: let mut supplied = *replies; if let Some(address) = supplied.address.as_mut() { address.call.first_sent = address.call.first_sent.or(supplied.entry.call.first_sent); } let replies = &supplied; let staging = self.active.staging.take();
+package: ironafs-cache
+test: routes::tests::checked_pair_admission_refusals
+
+guard: the checked address is required even for fresh work
+file: crates/ironafs-cache/src/routes.rs
+anchor: let staging = self.active.staging.take();
+change: let mut supplied = *replies; if supplied.address.is_none() { let entry = supplied.entry; if let Some((id, _, server)) = entry.values.complete() { let mut call = entry.call; call.ticket.call = call.ticket.call.wrapping_add(1); supplied.address = Some(Address { call, entry_call: entry.call.ticket.call, site: SiteIdentity { key: entry.key, volume: id, server }, returned: server, peer: self.routes.peer }); } } let replies = &supplied; let staging = self.active.staging.take();
+package: ironafs-cache
+test: routes::tests::fresh_only_settlement_still_needs_the_address_and_binding
+
+guard: route age is at most thirty boot seconds
+file: crates/ironafs-cache/src/routes.rs
+anchor: const AGE: Duration = Duration::from_secs(30);
+change: const AGE: Duration = Duration::from_secs(31);
+package: ironafs-cache
+test: routes::tests::three_second_margin_and_no_hit_renewal
+
+guard: the sending mark can shorten a kept pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: ?.min(self.routes.sending_mark);
+change: ?;
+package: ironafs-cache
+test: routes::tests::immutable_stamps_and_sending_mark
+
+guard: an overflowing first-send age cannot qualify for retention
+file: crates/ironafs-cache/src/routes.rs
+anchor: let end = BootDeadline::after(entry_sent.boot, AGE)?.min(self.routes.sending_mark);
+change: let end = BootDeadline::after(entry_sent.boot, AGE).unwrap_or(self.routes.sending_mark).min(self.routes.sending_mark);
+package: ironafs-cache
+test: routes::tests::checked_pair_admission_refusals
+
+guard: the pair expires at its boot end
+file: crates/ironafs-cache/src/routes.rs
+anchor: && !end.has_passed(now.boot)
+change: && now.boot <= end.instant()
+package: ironafs-cache
+test: routes::tests::checked_pair_admission_refusals
+
+guard: a new borrow needs at least three seconds
+file: crates/ironafs-cache/src/routes.rs
+anchor: end.remaining(now) < SELECTION_MARGIN
+change: end.remaining(now) <= SELECTION_MARGIN
+package: ironafs-cache
+test: routes::tests::three_second_margin_and_no_hit_renewal
+
+guard: the selection margin applies only to a new borrow
+file: crates/ironafs-cache/src/routes.rs
+anchor: if place.borrow.is_none() && end.remaining(now) < SELECTION_MARGIN {
+change: if end.remaining(now) < SELECTION_MARGIN {
+package: ironafs-cache
+test: routes::tests::three_second_margin_and_no_hit_renewal
+
+guard: the earliest borrowed end caps later work
+file: crates/ironafs-cache/src/routes.rs
+anchor: *bound = Some(bound.map_or(end, |first| first.min(end)));
+change: *bound = Some(bound.map_or(end, |first| first.max(end)));
+package: ironafs-cache
+test: routes::tests::two_names_use_the_earliest_borrow_without_count_fence
+
+guard: an extended permit cannot renew a latched borrow
+file: crates/ironafs-cache/src/routes.rs
+anchor: if self.active.end.is_some_and(|end| end.has_passed(now)) {
+change: if false && self.active.end.is_some_and(|end| end.has_passed(now)) {
+package: ironafs-cache
+test: routes::tests::each_permit_caps_selection_and_later_work_without_renewing
+
+guard: the live permits can shorten route authority
+file: crates/ironafs-cache/src/routes.rs
+anchor: let end = self.end.min(location.expires).min(file.link.expires);
+change: let end = self.end;
+package: ironafs-cache
+test: routes::tests::each_permit_caps_selection_and_later_work_without_renewing
+
+guard: a reached request deadline takes precedence over a stale route
+file: crates/ironafs-cache/src/routes.rs
+anchor: if deadline.has_passed(now) {
+change: if deadline.has_passed(now) && !self.active.defeated {
+package: ironafs-cache
+test: routes::tests::second_selection_and_claim_share_deadline_stop_and_stale_priority
+
+guard: Closing takes precedence over a stale route
+file: crates/ironafs-cache/src/routes.rs
+anchor: if deadline.has_passed(now) {
+change: if self.routes.closing && self.active.defeated && !deadline.has_passed(now) { return Err(VfsError::Stale); } if deadline.has_passed(now) {
+package: ironafs-cache
+test: routes::tests::second_selection_and_claim_share_deadline_stop_and_stale_priority
+
+guard: replacement must follow first-send order, including at equal boot stamps
+file: crates/ironafs-cache/src/routes.rs
+anchor: if (pair.entry_sent.boot, pair.serial) <= (old.entry_sent.boot, old.serial)
+change: if pair.entry_sent.boot < old.entry_sent.boot
+package: ironafs-cache
+test: routes::tests::equal_boot_stamp_with_reversed_serial_cannot_replace
+
+guard: a pair cannot be replaced while borrowed
+file: crates/ironafs-cache/src/routes.rs
+anchor: if place.borrow.is_some() {
+change: if false && place.borrow.is_some() {
+package: ironafs-cache
+test: routes::tests::first_send_order_and_borrow_prevent_wrong_replacement
+
+guard: a failed sample gives timed out even while Closing
+file: crates/ironafs-cache/src/routes.rs
+anchor: let now = live.sample.ok_or(VfsError::TimedOut)?.boot;
+change: let now = live.sample.ok_or(VfsError::Stale)?.boot;
+package: ironafs-cache
+test: routes::tests::second_selection_and_claim_share_deadline_stop_and_stale_priority
+
+guard: a releasing entry cannot be kept
+file: crates/ironafs-cache/src/routes.rs
+anchor: if entry.releasing
+change: if false
+package: ironafs-cache
+test: routes::tests::checked_pair_admission_refusals
+
+guard: a network generation change ends a kept pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: && self.network == live.network
+change: && true
+package: ironafs-cache
+test: routes::tests::checks_fence_each_changed_live_value
+
+guard: an endpoint generation change ends a kept pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: (self.endpoint == live.endpoint
+change: (true
+package: ironafs-cache
+test: routes::tests::checks_fence_each_changed_live_value
+
+guard: a clock doubt change ends a kept pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: let now = live.sample?;
+change: let mut now = live.sample?; now.doubt = self.entry_sent.doubt;
+package: ironafs-cache
+test: routes::tests::checks_fence_each_changed_live_value
+
+guard: expiry counts boot time across sleep
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.observe(live);
+change: let live = &LiveRoute { sample: live.sample.map(|mut now| { now.boot = BootInstant::from_nanos(now.awake.as_nanos()); now }), ..*live }; self.observe(live);
+package: ironafs-cache
+test: routes::tests::boot_expiry_counts_sleep
+
+guard: an owner or scope change stops the store
+file: crates/ironafs-cache/src/routes.rs
+anchor: if live.scope != self.routes.scope || live.owner != self.routes.owner {
+change: if false {
+package: ironafs-cache
+test: routes::tests::wrong_first_owner_stops_the_store
+
+guard: a suspicion count advance leaves bare pairs usable
+file: crates/ironafs-cache/src/routes.rs
+anchor: fn observe(&mut self, live: &LiveRoute) {
+change: fn observe(&mut self, live: &LiveRoute) { let live = &LiveRoute { fence: Fence { period: live.fence.period ^ live.fence.count, ..live.fence }, ..*live };
+package: ironafs-cache
+test: routes::tests::two_names_use_the_earliest_borrow_without_count_fence
+
+guard: a file period change retires its old link even if no link is live
+file: crates/ironafs-cache/src/routes.rs
+anchor: && period != live.fence.period
+change: && period != live.fence.period && live.file.is_some()
+package: ironafs-cache
+test: routes::tests::period_change_without_file_retires_old_pair_before_admission
+
+guard: the kept pair needs the same location link identity
+file: crates/ironafs-cache/src/routes.rs
+anchor: peer: location_peer,
+change: peer: location.identity.peer,
+package: ironafs-cache
+test: routes::tests::each_live_identity_field_and_awake_sample_fences_the_first_selection
+
+guard: the kept pair needs the same file link identity
+file: crates/ironafs-cache/src/routes.rs
+anchor: peer: file_peer,
+change: peer: file.link.identity.peer,
+package: ironafs-cache
+test: routes::tests::each_live_identity_field_and_awake_sample_fences_the_first_selection
+
+guard: admission needs a file qualification for the returned server and peer
+file: crates/ironafs-cache/src/routes.rs
+anchor: || (file.server, file.peer) != (server, address.peer)
+change: || file.peer != address.peer
+package: ironafs-cache
+test: routes::tests::admission_rejects_file_mismatches
+
+guard: the address lookup must belong to the checked entry call
+file: crates/ironafs-cache/src/routes.rs
+anchor: if address.entry_call != entry.call.ticket.call
+change: if false
+package: ironafs-cache
+test: routes::tests::checked_pair_admission_refusals
+
+guard: the settled entry must match the recorded hand-off before the address call
+file: crates/ironafs-cache/src/routes.rs
+anchor: let index = self.settled_index(entry)?;
+change: let index = self.routes.index(entry.key).ok_or(VfsError::Stale).map_err(RouteError::Request)?;
+package: ironafs-cache
+test: routes::tests::different_settled_entry_defeats_the_recorded_hand_off
+
+guard: binding evidence is ignored for the binding name
+file: crates/ironafs-cache/src/routes.rs
+anchor: check.binding = None;
+change: let _ = index;
+package: ironafs-cache
+test: routes::tests::three_second_margin_and_no_hit_renewal
+
+guard: the second name uses the binding pair actually borrowed by the request
+file: crates/ironafs-cache/src/routes.rs
+anchor: check.binding = Some(binding.values());
+change: let _ = binding;
+package: ironafs-cache
+test: routes::tests::second_hit_and_admission_compare_the_current_binding_borrow
+
+guard: checked work must still match the stored pair serial
+file: crates/ironafs-cache/src/routes.rs
+anchor: pair.serial != borrow.serial
+change: false
+package: ironafs-cache
+test: routes::tests::borrowed_serial_must_still_match_the_stored_pair_at_check
+
+guard: file work must match the borrowed volume and site
+file: crates/ironafs-cache/src/routes.rs
+anchor: if volume != self.volume() || (server, peer) != self.site() {
+change: if (server, peer) != self.site() {
+package: ironafs-cache
+test: routes::tests::borrowed_pair_checks_file_identity_and_survives_handle_difference
+
+guard: a handle difference leaves the valid pair in the store
+file: crates/ironafs-cache/src/routes.rs
+anchor: place.borrow = Some(Borrow { serial, refusal });
+change: place.borrow = Some(Borrow { serial, refusal }); if refusal.is_some() { place.kept = None; }
+package: ironafs-cache
+test: routes::tests::hit_identity_refusal_preserves_the_deciding_pair_without_exposing_it
+
+guard: a refused hit cannot expose its pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: borrow.serial == serial && borrow.refusal.is_none()
+change: borrow.serial == serial
+package: ironafs-cache
+test: routes::tests::hit_identity_refusal_preserves_the_deciding_pair_without_exposing_it
+
+guard: selection releases ended storage
+file: crates/ironafs-cache/src/routes.rs
+anchor: let checked = self.evaluate(live, deadline);
+change: let checked = self.evaluate(live, deadline); for place in &mut self.routes.places { place.ended = false; }
+package: ironafs-cache
+test: routes::tests::expiry_keeps_storage_until_selection
+
+guard: fresh and safety room take priority over staging
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.routes.account.reserve(SLOT_BYTES).ok()
+change: self.routes.account.reserve(SLOT_BYTES - 1).ok()
+package: ironafs-cache
+test: routes::tests::byte_room_keeps_fresh_priority_and_releases_staging
+
+guard: admitting new storage needs slot room while staging is still charged
+file: crates/ironafs-cache/src/routes.rs
+anchor: let Ok(mut storage) =
+change: drop(_staging); let Ok(mut storage) =
+package: ironafs-cache
+test: routes::tests::byte_room_keeps_fresh_priority_and_releases_staging
+
+guard: cancelling a candidate releases its staging charge
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.pending = None;
+change: self.pending = None; if core::hint::black_box(true) { return; }
+package: ironafs-cache
+test: routes::tests::byte_room_keeps_fresh_priority_and_releases_staging
+
+guard: slot allocation refusal leaves the request fresh only
+file: crates/ironafs-cache/src/routes.rs
+anchor: Funded::with_allocator(1, |slots| allocate(self.routes.account, slots))
+change: Funded::new(self.routes.account, 1)
+package: ironafs-cache
+test: routes::tests::slot_constructor_failures_leave_only_fresh_charge
+
+guard: a fresh hand-off keeps its network fence without staging room
+file: crates/ironafs-cache/src/routes/evidence.rs
+anchor: && self.network == live.network
+change: && true
+package: ironafs-cache
+test: routes::tests::fresh_hand_off_is_fenced_without_candidate_room
+
+guard: a request that opens or uses a handle needs all three open values
+file: crates/ironafs-cache/src/routes/evidence.rs
+anchor: (self.require_open_values && values.complete().is_none())
+change: false
+package: ironafs-cache
+test: routes::tests::each_unknown_open_value_alone_refuses_admission
+
+guard: the entry needs a usable read/write site
+file: crates/ironafs-cache/src/routes/evidence.rs
+anchor: || !site
+change: || false
+package: ironafs-cache
+test: routes::tests::entry_decision_orders_known_differences_completeness_and_site_identity
+
+guard: known differences decide before site refusal
+file: crates/ironafs-cache/src/routes/evidence.rs
+anchor: self.entry(values).map_err(RouteError::Identity)?;
+change: if site { self.entry(values).map_err(RouteError::Identity)?; }
+package: ironafs-cache
+test: routes::tests::entry_decision_orders_known_differences_completeness_and_site_identity
+
+guard: every earlier entry is compared
+file: crates/ironafs-cache/src/routes/evidence.rs
+anchor: self.earlier.iter().any(
+change: self.earlier.iter().rev().take(1).any(
+package: ironafs-cache
+test: routes::tests::differences_compare_known_values_even_with_missing_evidence
+
+guard: every recorded id is compared
+file: crates/ironafs-cache/src/routes/evidence.rs
+anchor: self.recorded.iter().any(
+change: self.recorded.iter().take(1).any(
+package: ironafs-cache
+test: routes::tests::differences_compare_known_values_even_with_missing_evidence
+
+guard: a second name needs a known binding server
+file: crates/ironafs-cache/src/routes/evidence.rs
+anchor: binding.read_write.is_some() && binding.server.is_some()
+change: binding.read_write.is_some()
+package: ironafs-cache
+test: routes::tests::optional_read_only_does_not_prevent_qualified_fresh_use
+
+guard: duplicate read/write ids refuse the second name
+file: crates/ironafs-cache/src/routes/evidence.rs
+anchor: .is_some_and(|binding| binding.read_write == Some(id))
+change: .is_some_and(|_binding| false)
+package: ironafs-cache
+test: routes::tests::admission_reports_earlier_recorded_and_binding_refusals
+
+guard: unequal site UUIDs refuse the second name
+file: crates/ironafs-cache/src/routes/evidence.rs
+anchor: .is_some_and(|binding| known_difference(binding.server, values.server))
+change: .is_some_and(|_binding| false)
+package: ironafs-cache
+test: routes::tests::second_name_hit_checks_handle_and_binding_identities
+
+guard: missing identity evidence proves no difference
+file: crates/ironafs-cache/src/routes/evidence.rs
+anchor: left.zip(right).is_some_and(|(left, right)| left != right)
+change: left.zip(right).map_or(true, |(left, right)| left != right)
+package: ironafs-cache
+test: routes::tests::differences_compare_known_values_even_with_missing_evidence
+
+guard: an entry identity refusal releases staging without losing the hand-off
+file: crates/ironafs-cache/src/routes.rs
+anchor: if matches!(result, Err(RouteError::Identity(_))) {
+change: if false && matches!(result, Err(RouteError::Identity(_))) {
+package: ironafs-cache
+test: routes::tests::qualification::entry_refusal_releases_staging_and_keeps_the_claim_ticket
+
+guard: a changed held decision defeats the request
+file: crates/ironafs-cache/src/routes.rs
+anchor: return if decision == held {
+change: return if decision == held || borrow.refusal.is_none() {
+package: ironafs-cache
+test: routes::tests::qualification::claim_defeats_a_changed_accepted_borrow
+
+guard: beginning while active refuses and defeats the old request
+file: crates/ironafs-cache/src/routes.rs
+anchor: return Err(fresh);
+change: let _ = active;
+package: ironafs-cache
+test: routes::tests::lifecycle::begin_while_active_refuses_and_defeats_the_old_request
+
+guard: a view requires an active request
+file: crates/ironafs-cache/src/routes.rs
+anchor: let active = self.active.as_mut().ok_or(VfsError::Stale)?;
+change: if self.active.is_none() { let fresh = self.store.account.reserve(0).map_err(|_| VfsError::Stale)?; self.begin_request(fresh, RequestMode::Serving).map_err(|_| VfsError::Stale)?; } let active = self.active.as_mut().ok_or(VfsError::Stale)?;
+package: ironafs-cache
+test: routes::tests::lifecycle::a_view_requires_an_active_request
+
+guard: the pending hand-off survives across views
+file: crates/ironafs-cache/src/routes.rs
+anchor: let active = self.active.as_mut().ok_or(VfsError::Stale)?;
+change: let active = self.active.as_mut().ok_or(VfsError::Stale)?; active.pending = None;
+package: ironafs-cache
+test: routes::tests::lifecycle::owner_calls_share_the_active_request
+
+guard: finish releases staging and borrows before returning the fresh receipt
+file: crates/ironafs-cache/src/routes.rs
+anchor: pub fn finish_request(&mut self) -> Option<Reservation<'a>> {
+change: pub fn finish_request(&mut self) -> Option<Reservation<'a>> { if core::hint::black_box(true) { let mut active = self.active.take()?; active.cancel_candidate(); return Some(active.fresh); }
+package: ironafs-cache
+test: routes::tests::lifecycle::finish_returns_fresh_after_clearing_staging_and_borrows
+
+guard: close fences active work before releasing kept storage
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.store.close(self.active.as_mut());
+change: self.store.close(None);
+package: ironafs-cache
+test: routes::tests::lifecycle::close_or_retire_fences_between_views
+
+guard: link retirement fences its borrowers before releasing storage
+file: crates/ironafs-cache/src/routes.rs
+anchor: fn retire_link(&mut self, connection: u64, active: Option<&mut ActiveRequest<'_>>) {
+change: fn retire_link(&mut self, connection: u64, active: Option<&mut ActiveRequest<'_>>) { for place in &mut self.places { if place.pair().is_some_and(|pair| pair.uses_link(connection)) { place.kept = None; } }
+package: ironafs-cache
+test: routes::tests::lifecycle::close_or_retire_fences_between_views
+
+guard: dropping the store releases the active request receipts
+file: crates/ironafs-cache/src/routes.rs
+anchor: impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
+change: impl<const N: usize> Drop for Routes<'_, '_, N> { fn drop(&mut self) { core::mem::forget(self.active.take()); } } impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
+package: ironafs-cache
+test: routes::tests::lifecycle::drop_releases_kept_and_active_charges
+
+guard: excess capacity cannot be kept even with room to charge it
+file: crates/ironafs-cache/src/funded.rs
+anchor: if funded.storage.capacity() != slots {
+change: if funded.storage.capacity() < slots {
+package: ironafs-cache
+test: funded::tests::refuses_excess_even_with_room_to_charge_it
+
+guard: the storage is freed before its receipt is released
+file: crates/ironafs-cache/src/funded.rs
+anchor: #[derive(Debug)]
+change: #[derive(Debug)] pub(crate) struct Funded<'a, T> { _charge: Allocation<'a>, pub(crate) storage: Vec<T> } #[cfg(any())] #[derive(Debug)]
+package: ironafs-cache
+test: funded::tests::a_held_capacity_charge_outlives_its_elements
