@@ -157,7 +157,7 @@ fn location_fence_before_address_after_admit_and_on_refused_address() {
         (false, true, false),
         (true, true, false),
     ] {
-        service(|owner, time, frames, account, _| {
+        both_counts(|owner, time, frames, account, _| {
             if startup {
                 owner.trial.as_mut().unwrap().store = None;
             }
@@ -237,9 +237,10 @@ fn bound_reload_stops_even_while_anonymous_is_allowed() {
 
 #[test]
 fn proof_consumes_only_its_own_choices_and_first_sends() {
-    for change in 0..7 {
-        service(|owner, time, frames, _, _| {
+    for change in 0..8 {
+        both_counts(|owner, time, frames, _, _| {
             let (mut check, mut answer) = status(owner, time, frames, 3, false);
+            let old_ticket = check.tickets.last().unwrap().clone();
             if change == 0 {
                 let mut altered = time.sample().unwrap();
                 altered.awake = altered.awake.checked_add(Duration::from_nanos(1)).unwrap();
@@ -262,7 +263,8 @@ fn proof_consumes_only_its_own_choices_and_first_sends() {
                         );
                     }
                     5 => check.ledger.routes[0].context.expected = Some(range_file()),
-                    _ => check.ledger.routes.push(check.ledger.routes[0]),
+                    6 => check.ledger.routes.push(check.ledger.routes[0]),
+                    _ => check.tickets[0] = old_ticket,
                 }
                 let root = check.binding_root;
                 let claim = CrossingClaim {
@@ -298,19 +300,41 @@ fn proof_consumes_only_its_own_choices_and_first_sends() {
 
 #[test]
 fn period_loss_and_unlink_invalidate_a_borrow() {
-    for close in [false, true] {
-        service(|owner, time, frames, account, _| {
+    for close in ["period", "unlink", "closing", "exhausted"] {
+        both_counts(|owner, time, frames, account, _| {
             let base = account.reserved();
             drop(status(owner, time, frames, 3, false));
             owner.finish_routes();
             let (check, _) = status(owner, time, frames, 4, false);
-            if close {
+            if close == "closing" || close == "exhausted" {
+                if close == "exhausted" {
+                    owner.period = u64::MAX;
+                }
+                let link = owner.file_connection.unwrap().0;
+                owner.enter_closing();
+                owner.retire_closing();
+                assert!(!owner.machine.is_open(link));
+                assert!(owner.file_connection.is_none());
+                if close == "exhausted" {
+                    assert_eq!(owner.stopped(), Some(OwnerStop::PeriodExhausted));
+                }
+                assert_eq!(account.reserved(), base + FRESH);
+            } else if close == "unlink" {
                 owner.close(Close::Connection(owner.file_connection.unwrap().0));
                 assert_eq!(account.reserved(), base + FRESH);
             } else {
                 owner.period += 1;
             }
-            assert!(owner.guard_routes(time.sample().unwrap()).is_err());
+            assert_eq!(
+                owner.guard_routes(time.sample().unwrap()),
+                Err(if close == "exhausted" {
+                    PublishError::Refused(ironafs_rx::NotSentCause::Closed)
+                } else if close == "closing" {
+                    PublishError::Refused(ironafs_rx::NotSentCause::Cancelled)
+                } else {
+                    PublishError::Stale
+                })
+            );
             drop(check);
             owner.finish_routes();
             assert_eq!(account.reserved(), base);
@@ -493,7 +517,7 @@ fn response_and_both_acks_are_independent_of_borrow() {
 #[test]
 fn stop_closes_before_unlink_and_clock_cutoff_wins() {
     for clock in [false, true] {
-        service(|owner, time, frames, account, _| {
+        both_counts(|owner, time, frames, account, _| {
             let base = account.reserved();
             borrowed_call(owner, time, frames);
             time.advance(Duration::from_secs(3));
@@ -517,7 +541,7 @@ fn stop_closes_before_unlink_and_clock_cutoff_wins() {
 
 #[test]
 fn entering_closing_alone_releases_both_slot_and_candidate() {
-    service(|owner, time, frames, account, _| {
+    both_counts(|owner, time, frames, account, _| {
         let base = account.reserved();
         drop(status(owner, time, frames, 3, false));
         assert!(
@@ -823,9 +847,13 @@ fn live_borrow_requires_both_clocks_network_and_location() {
         "awake doubt",
         "boot",
         "awake",
+        "sleep",
+        "count capacity",
+        "network capacity",
+        "rebind",
         "unlink",
     ] {
-        service(|owner, time, frames, account, _| {
+        both_counts(|owner, time, frames, account, _| {
             let base = account.reserved();
             let earlier = time.sample().unwrap();
             time.advance(Duration::from_millis(10));
@@ -840,6 +868,21 @@ fn live_borrow_requires_both_clocks_network_and_location() {
                 "awake doubt" => stamp.doubt.awake += 1,
                 "boot" => stamp.boot = earlier.boot,
                 "awake" => stamp.awake = earlier.awake,
+                "count capacity" => {
+                    owner.count = u64::MAX;
+                    assert!(!owner.advance_count());
+                    assert_eq!(owner.stopped(), Some(OwnerStop::CountExhausted));
+                }
+                "network capacity" => {
+                    owner.network = u64::MAX;
+                    owner.network_changed();
+                    assert_eq!(owner.stopped(), Some(OwnerStop::NetworkExhausted));
+                }
+                "rebind" => owner.request_stop(OwnerStop::Rebind),
+                "sleep" => {
+                    time.suspend(Duration::from_secs(30));
+                    stamp = time.sample().unwrap();
+                }
                 _ => {
                     owner.close(Close::Connection(owner.location_connection.unwrap()));
                     assert_eq!(account.reserved(), base + FRESH);
@@ -847,12 +890,48 @@ fn live_borrow_requires_both_clocks_network_and_location() {
             }
             assert_eq!(
                 owner.guard_routes(stamp),
-                Err(PublishError::Stale),
+                Err(
+                    if matches!(change, "count capacity" | "network capacity" | "rebind") {
+                        PublishError::Refused(ironafs_rx::NotSentCause::Closed)
+                    } else {
+                        PublishError::Stale
+                    }
+                ),
                 "{change}"
             );
             drop(check);
         });
     }
+}
+
+#[test]
+fn network_crosses_claim_and_the_next_selection_discards_the_pair() {
+    both_counts(|owner, time, frames, account, _| {
+        let base = account.reserved();
+        drop(status(owner, time, frames, 3, false));
+        owner.finish_routes();
+        let (check, answer) = status(owner, time, frames, 4, false);
+        owner.network_changed();
+        assert_eq!(
+            claim_status(owner, check, volume_root(VolumeId(VOLUME)), STATUS, answer),
+            Err(PublishError::Stale)
+        );
+        owner.finish_routes();
+        owner.io.would_block();
+        let first = first_entry(owner) + 2;
+        queue_body(&owner.io, first, endpoint(0), &crossing_entries(frames)[0]);
+        queue_body(&owner.io, first + 1, endpoint(0), &frames.replies[1]);
+        queue_body(
+            &owner.io,
+            5 - u32::from(owner.single_trial()),
+            endpoint(2),
+            &frames.replies[2],
+        );
+        let outcome = prepare_status(owner, time, frames, VOLUME);
+        outcome.answer.unwrap();
+        assert_eq!(outcome.check.unwrap().tickets.len(), 3);
+        assert_eq!(account.reserved(), base + FRESH + 240);
+    });
 }
 
 #[test]
@@ -886,7 +965,7 @@ fn on_time_kinds_recheck_the_fresh_location_prefix() {
 
 #[test]
 fn user_cancel_precedes_expired_route() {
-    service(|owner, time, frames, _, _| {
+    both_counts(|owner, time, frames, _, _| {
         borrowed_call(owner, time, frames);
         let cancel = Arc::new(Flag::default());
         owner.active.as_mut().unwrap().cancel = cancel.clone();

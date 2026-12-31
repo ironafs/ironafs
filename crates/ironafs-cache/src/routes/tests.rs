@@ -537,13 +537,19 @@ fn first_send_order_and_borrow_prevent_wrong_replacement() {
             Ok(None),
             "duplicate call"
         );
+        assert_eq!(
+            request.routes.places[0].pair().unwrap().volume(),
+            VolumeId(2)
+        );
+        let later_boot = replies(ROOT, 3, 4 * SECOND);
+        let next = install(&mut request, &later_boot, &now).unwrap().unwrap();
         borrow_root(&mut request, &now, deadline(u64::MAX), next);
         next
     };
     let mut request = restart_request(&mut routes, RequestMode::Serving);
     borrow_root(&mut request, &now, deadline(u64::MAX), serial);
     assert_eq!(
-        install(&mut request, &replies(ROOT, 1, 4 * SECOND), &now),
+        install(&mut request, &replies(ROOT, 4, 5 * SECOND), &now),
         Ok(None)
     );
     assert_eq!(
@@ -551,7 +557,7 @@ fn first_send_order_and_borrow_prevent_wrong_replacement() {
             .pair(key(ROOT), serial, &now, deadline(120 * SECOND))
             .unwrap()
             .volume(),
-        VolumeId(2)
+        VolumeId(3)
     );
 }
 

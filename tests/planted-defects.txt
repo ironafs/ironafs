@@ -1253,8 +1253,8 @@ guard: route age is at most thirty boot seconds
 file: crates/ironafs-cache/src/routes.rs
 anchor: const AGE: Duration = Duration::from_secs(30);
 change: const AGE: Duration = Duration::from_secs(31);
-package: ironafs-cache
-test: routes::tests::three_second_margin_and_no_hit_renewal
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
 
 guard: the sending mark can shorten a kept pair
 file: crates/ironafs-cache/src/routes.rs
@@ -1281,8 +1281,8 @@ guard: a new borrow needs at least three seconds
 file: crates/ironafs-cache/src/routes.rs
 anchor: end.remaining(now) < SELECTION_MARGIN
 change: end.remaining(now) <= SELECTION_MARGIN
-package: ironafs-cache
-test: routes::tests::three_second_margin_and_no_hit_renewal
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
 
 guard: the selection margin applies only to a new borrow
 file: crates/ironafs-cache/src/routes.rs
@@ -1484,8 +1484,8 @@ guard: selection releases ended storage
 file: crates/ironafs-cache/src/routes.rs
 anchor: let checked = self.evaluate(live, deadline);
 change: let checked = self.evaluate(live, deadline); for place in &mut self.routes.places { place.ended = false; }
-package: ironafs-cache
-test: routes::tests::expiry_keeps_storage_until_selection
+package: ironafs-client
+test: mount::crossings::routes::admission::ended_storage_is_freed_at_selection_even_when_the_new_entry_aborts
 
 guard: staging needs 240 bytes of available room
 file: crates/ironafs-cache/src/routes.rs
@@ -2166,7 +2166,7 @@ file: crates/ironafs-client/src/owner/listing/crossing.rs
 anchor: if replay && status.status.kind() != ObjectKind::Directory {
 change: if replay && status.status.kind() == ObjectKind::Link {
 package: ironafs-client
-test: mount::crossings::lookup_absence_and_replay_of_a_replaced_mount_point_stop_at_different_calls
+test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
 
 guard: a new directory read checks the observed kind before planning
 file: crates/ironafs-client/src/owner/listing/crossing.rs
@@ -2229,7 +2229,7 @@ file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
 anchor: target.ok_or(if recorded.is_some() {
 change: target.ok_or(if recorded.is_some() && depth > 0 {
 package: ironafs-client
-test: mount::crossings::lookup_absence_and_replay_of_a_replaced_mount_point_stop_at_different_calls
+test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
 
 guard: replay requires the same configured target slot
 file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
@@ -2483,7 +2483,7 @@ file: crates/ironafs-client/src/owner/calls.rs
 anchor: bad_reply || self.handed
 change: matches!(outcome, Outcome::Aborted(..)) || bad_reply || self.handed
 package: ironafs-client
-test: mount::crossings::routes::break_defeats_file_only_and_abort_keeps_pair
+test: mount::crossings::routes::retirement::file_failure_keeps_pair_only_on_matched_abort
 
 guard: route expiry alone gives stale for cancelled calls
 file: crates/ironafs-client/src/owner/calls.rs
@@ -2735,7 +2735,7 @@ file: crates/ironafs-client/src/owner/calls.rs
 anchor: .is_some_and(|fence| fence != (self.count, self.period))
 change: .is_some_and(|fence| fence.1 != self.period)
 package: ironafs-client
-test: mount::crossings::routes::break_defeats_file_only_and_abort_keeps_pair
+test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_without_retiring_bare_pairs
 
 guard: a refused fresh receipt must bypass even with a warm slot
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
@@ -3302,3 +3302,188 @@ anchor: if self.owner.has_trial() {
 change: if !self.owner.has_trial() { return; } if self.owner.has_trial() {
 package: ironafs-client
 test: owner::listing::tests::prepared::dropping_plain_mount_retires_a_deferred_kind_link
+
+# Kept-route acceptance checks.
+
+guard: replay checks the planning grant for mount text
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: let decision = require_grant(file, operation, required);
+change: let decision = if operation == Operation::ReadMountText && file.data.is_none() { Ok(()) } else { require_grant(file, operation, required) };
+package: ironafs-client
+test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
+
+guard: the replayed root remains a directory
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: StatusRecord::Known(root) if root.status.kind() == ObjectKind::Directory => Ok(root.status),
+change: StatusRecord::Known(root) if replay || root.status.kind() == ObjectKind::Directory => Ok(root.status),
+package: ironafs-client
+test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
+
+guard: search still requires a grant after route replay
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: self.observe_grant(grant, true)?;
+change: if operation != CrossingOperation::Search { self.observe_grant(grant, true)?; }
+package: ironafs-client
+test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
+
+guard: the address hand-off cannot date the pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: let end = BootDeadline::after(entry_sent.boot, AGE)?.min(self.routes.sending_mark);
+change: let end = BootDeadline::after(address_sent.boot, AGE)?.min(self.routes.sending_mark);
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
+
+guard: the completed pair cannot be dated from its reply
+file: crates/ironafs-cache/src/routes.rs
+anchor: let end = BootDeadline::after(entry_sent.boot, AGE)?.min(self.routes.sending_mark);
+change: let end = BootDeadline::after(live.sample?.boot, AGE)?.min(self.routes.sending_mark);
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
+
+guard: a hit cannot renew the stored route end
+file: crates/ironafs-cache/src/routes.rs
+anchor: place.borrow = Some(Borrow { serial, refusal });
+change: if let Some(pair) = place.kept.as_mut().and_then(|kept| kept.slot.storage.first_mut()) { pair.end = BootDeadline::after(now, AGE).unwrap_or(pair.end); } place.borrow = Some(Borrow { serial, refusal });
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
+
+guard: selection uses its own margin
+file: crates/ironafs-cache/src/routes.rs
+anchor: end.remaining(now) < SELECTION_MARGIN
+change: end.remaining(now) < Duration::from_millis(50)
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
+
+
+guard: a later complete send replaces the unborrowed pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: if let Some(kept) = &mut place.kept {
+change: if place.kept.is_some() { return Ok(false); } if let Some(kept) = &mut place.kept {
+package: ironafs-cache
+test: routes::tests::first_send_order_and_borrow_prevent_wrong_replacement
+
+guard: an earlier boot send cannot replace a live pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: if (pair.entry_sent.boot, pair.serial) <= (old.entry_sent.boot, old.serial)
+change: if pair.serial <= old.serial
+package: ironafs-cache
+test: routes::tests::first_send_order_and_borrow_prevent_wrong_replacement
+
+guard: a duplicate call cannot replace its own pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: && pair.location_connection == old.location_connection)
+change: && false && pair.location_connection == old.location_connection)
+package: ironafs-cache
+test: routes::tests::first_send_order_and_borrow_prevent_wrong_replacement
+
+guard: one configured name cannot occupy two route slots
+file: crates/ironafs-cache/src/routes.rs
+anchor: !valid || names.iter().take(i).any(|prior| prior == name)
+change: !valid || names.iter().take(i).any(|_prior| false)
+package: ironafs-cache
+test: routes::tests::constructor_checks_count_names_and_peer_without_charging
+
+guard: route refresh cannot widen a directory handles retained right
+file: crates/ironafs-client/src/mount_tables/handles.rs
+anchor: if kept == right {
+change: if kept == right || kept == KeptRight::List {
+package: ironafs-client
+test: mount::crossings::routes::fences::refresh_preserves_published_nodes_handles_and_the_right_ceiling
+
+guard: a stop after claim still permits accepted settlement
+file: crates/ironafs-client/src/mount.rs
+anchor: match (core::mem::replace(&mut active.stage, Stage::Settled), reply) {
+change: if self.stopped.is_some() { self.settlement_failed = true; return; } match (core::mem::replace(&mut active.stage, Stage::Settled), reply) {
+package: ironafs-client
+test: mount::crossings::routes::lifecycle::an_owed_reply_uses_the_stop_cause_and_claimed_replies_can_settle
+
+guard: rebind stays terminal with a borrowed route
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: | Self::Rebind
+change: /* omit rebind */
+package: ironafs-client
+test: mount::crossings::routes::lifecycle::an_owed_reply_uses_the_stop_cause_and_claimed_replies_can_settle
+
+guard: repeated stop keeps its first Closing result
+file: crates/ironafs-client/src/mount.rs
+anchor: return stopped;
+change: let _ = stopped;
+package: ironafs-client
+test: mount::crossings::routes::lifecycle::an_owed_reply_uses_the_stop_cause_and_claimed_replies_can_settle
+
+guard: the held route reply drains before comparison
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let drained = self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline));
+change: let drained: Result<(), PublishError> = Ok(());
+package: ironafs-client
+test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_without_retiring_bare_pairs
+
+guard: a full final drain refuses even harmless input
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: if receives == DRAIN_LIMIT {
+change: if receives == DRAIN_LIMIT { return Ok(()); } if receives == DRAIN_LIMIT {
+package: ironafs-client
+test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_without_retiring_bare_pairs
+
+guard: a short pause clock failure stays terminal after recovery
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: if outcome == PauseOutcome::ClockFailed || self.sample_clock().is_err() {
+change: if self.sample_clock().is_err() {
+package: ironafs-client
+test: idle_wait::f96b_pause_doubt_rise_alone_is_terminal_even_with_a_good_return_sample
+
+guard: a handoff cannot rebuild the original call deadline
+file: crates/ironafs-rx/src/machine.rs
+anchor: let failure = bracket.failure(call.deadline);
+change: if let Some(pre) = bracket.pre { call.deadline = ironafs_time::Deadline::boot_after(&pre, &pre, core::time::Duration::from_secs(20)).unwrap_or(call.deadline); } let failure = bracket.failure(call.deadline);
+package: ironafs-rx
+test: machine::lifecycle::late_or_missing_bracket_has_one_verdict_and_never_admits_data
+
+guard: a clock fault still reaches outgoing Rx at count capacity
+file: crates/ironafs-client/src/owner.rs
+anchor: self.step_machine(Input::ClockFault, None);
+change: /* omit outgoing ClockFault */
+package: ironafs-client
+test: owner::idle_wait::tests::f96b_pause_fault_reaches_both_rx_roles_at_count_capacity
+
+guard: a replayed holder checks its planning grant
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: self.observe_grant(operation, false)?;
+change: if !ledger.replaying_edge() || operation != Operation::Lookup { self.observe_grant(operation, false)?; }
+package: ironafs-client
+test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
+
+guard: fresh route proof cannot be attached to an older file ticket
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: observation.ticket.binds(ticket)
+change: (self.trial || observation.ticket.binds(ticket))
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
+
+guard: an identity refusal finishes its handle before an unaccepted write
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: if outcome.finished {
+change: if outcome.finished && outcome.answer.is_ok() {
+package: ironafs-client
+test: mount::crossings::routes::identity::second_name_hit_finishes_only_the_open_with_old_values
+
+guard: a file call failure cannot be taken as location link failure
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: let verdict = self.verdict(&call, &outcome, fence.earlier());
+change: if call.link.kind == Server::File && matches!(&outcome, Outcome::Aborted(..) | Outcome::Failed(..)) { if let Some(location) = self.location_connection { let _ = self.retire(location); } } let verdict = self.verdict(&call, &outcome, fence.earlier());
+package: ironafs-client
+test: mount::crossings::routes::retirement::file_failure_keeps_pair_only_on_matched_abort
+
+guard: a failed file call cannot trigger location refresh
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: .map_err(|error| ListingError::call(procedure, &error))
+change: .map_err(|error| { if procedure_server(procedure) == Server::File { if let (Some(location), Ok(lookup)) = (self.location_connection, Lookup::new(request.volume, request.volume, vl::Version::ReadWrite)) { let _ = self.entry_reply(request, location, lookup, ListingFence::Checked(&[])); } } ListingError::call(procedure, &error) })
+package: ironafs-client
+test: mount::crossings::routes::retirement::file_failure_keeps_pair_only_on_matched_abort
+
+guard: a malformed file reply retires its own file link
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: if reply.is_err() {
+change: if reply.is_err() && self.file_connection.is_none_or(|(file, _)| file != connection) {
+package: ironafs-client
+test: mount::crossings::routes::retirement::file_failure_keeps_pair_only_on_matched_abort
