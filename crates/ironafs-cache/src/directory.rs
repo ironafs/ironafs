@@ -5,13 +5,14 @@
 
 use alloc::vec::Vec;
 use core::mem::size_of;
+use core::time::Duration;
 use ironafs_budget::{Account, Allocation, Reservation, ReserveError};
 use ironafs_proto::{DataVersion, Decision, FileId, ObjectKind, Operation, Uniquifier, Vnode};
 use ironafs_time::BootInstant;
-use ironafs_vfs::{HandleId, VfsError};
+use ironafs_vfs::{BindingId, ContextId, HandleId, VfsError};
 
 use crate::location::{LOCATION_WORDS, LocationUse, TrialLocation};
-use crate::proof::{CacheKey, ProofFence, RetainedProof};
+use crate::proof::{CacheKey, Fence, LiveFence, RetainedProof};
 
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ const MAX_INDEX: usize = 1_600;
 const IMAGE_BYTES: usize = MAX_IMAGE_BYTES + MAX_INDEX * size_of::<IndexRecord>();
 const MAX_OPENS: usize = 8;
 const MAX_PINS: usize = 4;
+const FIRST_SEND_CAP: Duration = Duration::from_secs(30);
 
 /// A checked status bound to the requested reader and incarnation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,10 +75,8 @@ impl IndexRecord {
 pub struct LiveProofs {
     /// Reader and binding of the current open.
     pub key: CacheKey,
-    /// The open's live ticket identities and fence.
-    pub open: ProofFence,
-    /// The image's live ticket identities and fence.
-    pub image: ProofFence,
+    /// Current fence and links for both proofs.
+    pub current: LiveFence,
     /// Valid boot time for this check.
     pub now: BootInstant,
     /// The owner checked the open right for this handle.
@@ -85,23 +85,50 @@ pub struct LiveProofs {
 
 /// Where a status supplied listing authority.
 #[derive(Clone, Copy, Debug)]
-pub enum StatusPhase {
-    /// Planning status, with the pinned handle on continuation.
+enum StatusPhase {
     Planning(Option<HandleId>),
-    /// Data status, with the pinned handle on continuation.
-    Data(Option<HandleId>),
+    Data {
+        handle: Option<HandleId>,
+        operation: Operation,
+        length: usize,
+    },
 }
 
 impl StatusPhase {
     fn continuation(self) -> Option<HandleId> {
         match self {
-            Self::Planning(handle) | Self::Data(handle) => handle,
+            Self::Planning(handle) | Self::Data { handle, .. } => handle,
         }
     }
 
     fn refuses(self, decision: Decision) -> bool {
         decision == Decision::Denied
-            || (matches!(self, Self::Data(_)) && decision == Decision::Undecided)
+            || (matches!(self, Self::Data { .. }) && decision == Decision::Undecided)
+    }
+
+    /// Planning has no whole bytes and may leave listing authority undecided.
+    fn stales(
+        self,
+        decision: Decision,
+        pinned: Option<DirectoryStatus>,
+        status: DirectoryStatus,
+        lower: bool,
+    ) -> bool {
+        match self {
+            Self::Planning(Some(_)) => {
+                status.kind != ObjectKind::Directory
+                    || (decision == Decision::Granted
+                        && pinned.is_none_or(|kept| {
+                            !kept.same_object(status)
+                                || kept.version != status.version
+                                || (lower && kept.extent == status.extent)
+                        }))
+            }
+            Self::Data {
+                handle: Some(_), ..
+            } => lower || pinned != Some(status),
+            _ => false,
+        }
     }
 }
 
@@ -127,8 +154,6 @@ pub struct FillReply<'a> {
     pub status: DirectoryStatus,
     /// Listing decision from the data status.
     pub decision: Decision,
-    /// Whether the reply was checked under wide suspicion.
-    pub wide: bool,
     /// Valid whole bytes supplied in the fresh buffer.
     pub length: usize,
     /// Checked records, including dots, in directory order.
@@ -204,7 +229,7 @@ impl Image<'_> {
             && open.status == self.status
             && self
                 .proof
-                .matches(live.key, Operation::ReadDirectory, &live.image, live.now)
+                .matches(live.key, Operation::ReadDirectory, &live.current, live.now)
     }
 }
 
@@ -245,11 +270,14 @@ impl Attempt {
     }
 }
 
-/// A run's retained listing state and its funded fresh comparison buffer.
+/// A run's retained listing state and fresh comparison buffer for one
+/// credential context and binding.
 /// The owner supplies checked evidence and owns handles, cookies and writes.
 #[derive(Debug)]
 pub struct DirectoryStore<'a> {
     account: &'a Account,
+    context: ContextId,
+    binding: BindingId,
     image_slots: usize,
     age: u64,
     chosen: Option<CacheKey>,
@@ -275,25 +303,28 @@ impl<'a> DirectoryStore<'a> {
     ///
     /// Returns busy if this room cannot be funded or out of range if its
     /// allocation layout cannot be represented.
-    pub fn new(account: &'a Account, ceiling: usize) -> Result<Self, VfsError> {
-        let mut fresh = Funded::new(account, MAX_IMAGE_BYTES).map_err(budget_error)?;
+    pub fn new(
+        account: &'a Account,
+        ceiling: usize,
+        context: ContextId,
+        binding: BindingId,
+    ) -> Result<Self, VfsError> {
         let metadata = size_of::<Self>();
-        let base = fresh
-            .storage
-            .capacity()
+        let base = MAX_IMAGE_BYTES
             .checked_add(metadata)
             .ok_or(VfsError::OutOfRange)?;
-        if base > ceiling.min(TRIAL_BYTES) {
-            return Err(VfsError::Busy);
-        }
-        let fixed = account.reserve(metadata).map_err(budget_error)?;
         let room = ceiling
             .min(TRIAL_BYTES)
+            .min(account.ceiling())
             .checked_sub(base)
             .ok_or(VfsError::Busy)?;
+        let fixed = account.reserve(metadata).map_err(budget_error)?;
+        let mut fresh = Funded::new(account, MAX_IMAGE_BYTES).map_err(budget_error)?;
         fresh.storage.resize(MAX_IMAGE_BYTES, 0);
         Ok(Self {
             account,
+            context,
+            binding,
             image_slots: 2.min(room / IMAGE_BYTES),
             age: 0,
             chosen: None,
@@ -327,16 +358,17 @@ impl<'a> DirectoryStore<'a> {
     }
 
     /// Applies checked location evidence before routing or refusing it.
+    /// After retirement, a known difference still decides. The owner calls
+    /// [`Self::end_request`] before a later request can start a new record.
     pub fn observe_location(
         &mut self,
         words: Option<&[u32; LOCATION_WORDS]>,
         may_start: bool,
         known_difference: bool,
     ) -> LocationUse {
-        if self.retired {
-            return LocationUse::Fresh;
-        }
-        let result = self.location.observe(words, may_start, known_difference);
+        let result = self
+            .location
+            .observe(words, may_start && !self.retired, known_difference);
         if result == LocationUse::Retire {
             self.retire();
         }
@@ -360,21 +392,28 @@ impl<'a> DirectoryStore<'a> {
         proof: RetainedProof,
         live: &LiveProofs,
     ) -> bool {
-        if !self.has_location()
+        if self.image_slots == 0
+            || !self.has_location()
+            || status.key.context != self.context
+            || status.key.binding != self.binding
             || !self.right_directory(status)
             || status.kind != ObjectKind::Directory
+            || !usize::try_from(status.extent).is_ok_and(|length| length <= MAX_IMAGE_BYTES)
             || status.key != live.key
             || !live.open_right
             || proof.has_data()
-            || !proof.matches(live.key, Operation::ReadDirectory, &live.open, live.now)
         {
             return false;
         }
-        if self
-            .opens
-            .iter()
-            .flatten()
-            .any(|open| open.handle == handle)
+        let Some(proof) = proof.with_first_send_cap(FIRST_SEND_CAP, live.now) else {
+            return false;
+        };
+        if !proof.matches(live.key, Operation::ReadDirectory, &live.current, live.now)
+            || self
+                .opens
+                .iter()
+                .flatten()
+                .any(|open| open.handle == handle)
         {
             return false;
         }
@@ -417,6 +456,8 @@ impl<'a> DirectoryStore<'a> {
     }
 
     /// Clears retention when an incarnation change ends the run's handles.
+    /// The owner calls [`Self::end_request`] at request teardown to allow a
+    /// later request to start a new location record.
     pub fn retire(&mut self) {
         self.attempt = None;
         self.pins = [None; MAX_PINS];
@@ -477,21 +518,16 @@ impl<'a> DirectoryStore<'a> {
         true
     }
 
-    /// Applies a checked status, with authority refusal before file-level
-    /// staleness. A planning denial applies even at EOF.
+    /// Applies a checked planning status, including a denial at EOF.
+    /// The owner supplies the run's current count and admission period.
     pub fn observe_status(
         &mut self,
         status: DirectoryStatus,
-        phase: StatusPhase,
+        handle: Option<HandleId>,
         decision: Decision,
-        wide: bool,
+        fence: Fence,
     ) -> ObservationUse {
-        let lower = self.is_lower(status);
-        if wide && lower {
-            self.retire();
-            return ObservationUse::Retire;
-        }
-        self.apply_status(status, phase, decision, lower)
+        self.observe(status, StatusPhase::Planning(handle), decision, fence)
     }
 
     /// Compares an authorised whole fetch, including LOOKUP, before any
@@ -501,16 +537,18 @@ impl<'a> DirectoryStore<'a> {
         status: DirectoryStatus,
         operation: Operation,
         decision: Decision,
-        wide: bool,
+        fence: Fence,
         length: usize,
     ) -> ObservationUse {
-        self.compare_fetch(
+        self.observe(
             status,
-            StatusPhase::Data(None),
-            operation,
+            StatusPhase::Data {
+                handle: None,
+                operation,
+                length,
+            },
             decision,
-            wide,
-            length,
+            fence,
         )
     }
 
@@ -521,29 +559,19 @@ impl<'a> DirectoryStore<'a> {
         handle: HandleId,
         status: DirectoryStatus,
         decision: Decision,
-        wide: bool,
+        fence: Fence,
         length: usize,
     ) -> ObservationUse {
-        let result = self.compare_fetch(
+        self.observe(
             status,
-            StatusPhase::Data(Some(handle)),
-            Operation::ReadDirectory,
+            StatusPhase::Data {
+                handle: Some(handle),
+                operation: Operation::ReadDirectory,
+                length,
+            },
             decision,
-            wide,
-            length,
-        );
-        if result != ObservationUse::Proceed {
-            return result;
-        }
-        if self
-            .pin(handle)
-            .and_then(|pin| self.image(pin.slot))
-            .is_some_and(|image| image.status == status)
-        {
-            ObservationUse::Proceed
-        } else {
-            ObservationUse::Reject(VfsError::Stale)
-        }
+            fence,
+        )
     }
 
     /// Compares the fetch and stages an image only while the open,
@@ -554,7 +582,7 @@ impl<'a> DirectoryStore<'a> {
             reply.status,
             Operation::ReadDirectory,
             reply.decision,
-            reply.wide,
+            reply.live.current.fence,
             reply.length,
         );
         if result != ObservationUse::Proceed {
@@ -667,7 +695,7 @@ impl<'a> DirectoryStore<'a> {
                 && self.right_directory(open.status)
                 && open
                     .proof
-                    .matches(live.key, Operation::ReadDirectory, &live.open, live.now)
+                    .matches(live.key, Operation::ReadDirectory, &live.current, live.now)
         })
     }
 
@@ -719,10 +747,47 @@ impl<'a> DirectoryStore<'a> {
         }
     }
 
-    fn is_lower(&self, status: DirectoryStatus) -> bool {
-        self.images.iter().flatten().any(|image| {
-            image.status.same_object(status) && status.version.0 < image.status.version.0
-        })
+    /// Applies T8, then whole-fetch comparison, before changing file state.
+    fn observe(
+        &mut self,
+        status: DirectoryStatus,
+        phase: StatusPhase,
+        decision: Decision,
+        fence: Fence,
+    ) -> ObservationUse {
+        let mut lower = false;
+        for image in self.images.iter().flatten() {
+            if image.status.same_object(status) && status.version.0 < image.status.version.0 {
+                if image.proof.fence() != fence {
+                    self.retire();
+                    return ObservationUse::Retire;
+                }
+                lower = true;
+            }
+        }
+        if let StatusPhase::Data {
+            operation, length, ..
+        } = phase
+            && decision == Decision::Granted
+        {
+            let Some(bytes) = self.fresh.storage.get(..length).filter(|_| {
+                usize::try_from(status.extent) == Ok(length)
+                    && matches!(operation, Operation::Lookup | Operation::ReadDirectory)
+            }) else {
+                return ObservationUse::Reject(VfsError::Protocol);
+            };
+            if status.kind == ObjectKind::Directory
+                && self.images.iter().flatten().any(|image| {
+                    image.status.same_object(status)
+                        && image.status.version == status.version
+                        && (image.status.extent != status.extent || image.bytes.storage != bytes)
+                })
+            {
+                self.retire();
+                return ObservationUse::Retire;
+            }
+        }
+        self.apply_status(status, phase, decision, lower)
     }
 
     fn apply_status(
@@ -741,6 +806,16 @@ impl<'a> DirectoryStore<'a> {
         for open in self.opens.iter_mut().flatten() {
             open.defeated |= conflicts(open.status);
         }
+        let pinned = phase.continuation().and_then(|handle| {
+            let pinned = self
+                .pin(handle)
+                .and_then(|pin| self.image(pin.slot))?
+                .status;
+            if pinned.same_object(status) && pinned.version.0 < status.version.0 {
+                self.end_snapshot(handle);
+            }
+            Some(pinned)
+        });
         if lower {
             for slot in 0..self.images.len() {
                 if self
@@ -755,77 +830,40 @@ impl<'a> DirectoryStore<'a> {
                     self.discard_slot(slot);
                 }
             }
+            self.clear_unused_location();
         }
-        let mismatch = phase.continuation().is_some_and(|handle| {
-            let pinned = self
-                .pin(handle)
-                .and_then(|pin| self.image(pin.slot))
-                .map(|image| image.status);
-            if pinned
-                .is_some_and(|kept| kept.same_object(status) && kept.version.0 < status.version.0)
-            {
-                self.end_snapshot(handle);
-            }
-            pinned != Some(status)
-        });
-        if phase.refuses(decision) {
-            ObservationUse::Reject(VfsError::Access)
-        } else if mismatch {
+        if matches!(phase, StatusPhase::Data { .. }) && status.kind != ObjectKind::Directory {
             ObservationUse::Reject(VfsError::Stale)
-        } else if lower {
+        } else if phase.refuses(decision) {
+            ObservationUse::Reject(VfsError::Access)
+        } else if phase.stales(decision, pinned, status, lower) {
+            ObservationUse::Reject(VfsError::Stale)
+        } else if lower && !matches!(phase, StatusPhase::Planning(Some(_))) {
             ObservationUse::FreshOnly
         } else {
             ObservationUse::Proceed
         }
     }
 
-    fn compare_fetch(
-        &mut self,
-        status: DirectoryStatus,
-        phase: StatusPhase,
-        operation: Operation,
-        decision: Decision,
-        wide: bool,
-        length: usize,
-    ) -> ObservationUse {
-        let lower = self.is_lower(status);
-        if wide && lower {
-            self.retire();
-            return ObservationUse::Retire;
-        }
-        if decision == Decision::Granted {
-            let Some(bytes) = self.fresh.storage.get(..length).filter(|_| {
-                status.kind == ObjectKind::Directory
-                    && usize::try_from(status.extent) == Ok(length)
-                    && matches!(operation, Operation::Lookup | Operation::ReadDirectory)
-            }) else {
-                return ObservationUse::Reject(VfsError::Protocol);
-            };
-            if self.images.iter().flatten().any(|image| {
-                image.status.same_object(status)
-                    && image.status.version == status.version
-                    && (image.status.extent != status.extent || image.bytes.storage != bytes)
-            }) {
-                self.retire();
-                return ObservationUse::Retire;
-            }
-        }
-        self.apply_status(status, phase, decision, lower)
-    }
-
     fn stage_image(&mut self, attempt: Attempt, reply: &FillReply<'_>) -> bool {
         let Attempt::Fill { handle, slot, plan } = attempt else {
+            return false;
+        };
+        let Some(proof) = reply
+            .proof
+            .with_first_send_cap(FIRST_SEND_CAP, reply.live.now)
+        else {
             return false;
         };
         if reply.status != plan
             || reply.index.len() > MAX_INDEX
             || !reply.index.iter().all(|record| record.fits(reply.length))
             || self.open(handle, &reply.live).is_none()
-            || !reply.proof.has_data()
-            || !reply.proof.matches(
+            || !proof.has_data()
+            || !proof.matches(
                 reply.live.key,
                 Operation::ReadDirectory,
-                &reply.live.image,
+                &reply.live.current,
                 reply.live.now,
             )
         {
@@ -851,7 +889,7 @@ impl<'a> DirectoryStore<'a> {
             };
             place.insert(Image {
                 status: plan,
-                proof: reply.proof,
+                proof,
                 age,
                 defeated: false,
                 bytes,
@@ -863,7 +901,7 @@ impl<'a> DirectoryStore<'a> {
         image.index.storage.clear();
         image.index.storage.extend_from_slice(reply.index);
         image.status = plan;
-        image.proof = reply.proof;
+        image.proof = proof;
         image.defeated = false;
         image.age = age;
         self.age = age;

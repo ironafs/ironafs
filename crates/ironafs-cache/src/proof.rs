@@ -24,6 +24,8 @@ pub struct CacheKey {
     pub cell: u64,
     /// The protocol identifier supplied by the owner.
     pub protocol: u32,
+    /// An owner-issued identity for the connection's security profile and suite.
+    pub security: u64,
     /// The cell's configuration generation.
     pub configuration: [u8; 16],
     /// The file within the cell.
@@ -73,21 +75,28 @@ pub struct Fence {
     pub period: u64,
 }
 
+/// The owner-issued identities of a server link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkIdentity {
+    /// Connection identity.
+    pub connection: u64,
+    /// Permit identity.
+    pub permit: u64,
+    /// Peer identity.
+    pub peer: u64,
+}
+
 /// Opaque identities checked by the owner when it checks a ticket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TicketIdentity {
     /// Owner identity.
     pub owner: u64,
-    /// Connection identity.
-    pub connection: u64,
-    /// Call identity.
-    pub call: u64,
-    /// Permit identity.
-    pub permit: u64,
     /// Endpoint generation.
     pub endpoint: u64,
-    /// Peer identity.
-    pub peer: u64,
+    /// Link the call used.
+    pub link: LinkIdentity,
+    /// Call identity, kept as evidence of the checked reply.
+    pub call: u64,
 }
 
 /// A ticket-checked observation and its time bounds.
@@ -127,23 +136,23 @@ pub struct ProofInput {
     pub status: GrantEvidence,
     /// The agreeing data status for an image.
     pub data: Option<GrantEvidence>,
-    /// The end of the lab run's authority.
-    pub lab_end: BootDeadline,
+    /// The end of the run's authority, if it has one.
+    pub run_end: Option<BootDeadline>,
 }
 
-/// The values that must still match when the proof is used.
+/// Live owner state used to check every retained proof for this route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProofFence {
+pub struct LiveFence {
     /// Live count and period.
     pub fence: Fence,
-    /// Entry ticket.
-    pub entry: TicketIdentity,
-    /// Address ticket.
-    pub address: TicketIdentity,
-    /// Status ticket.
-    pub status: TicketIdentity,
-    /// Data ticket, for an image.
-    pub data: Option<TicketIdentity>,
+    /// Current owner identity.
+    pub owner: u64,
+    /// Current endpoint generation.
+    pub endpoint: u64,
+    /// Live location link with its current permit and peer.
+    pub location: LinkIdentity,
+    /// Live file link with its current permit and peer.
+    pub file: LinkIdentity,
 }
 
 /// An immutable positive grant with all its first-send observations.
@@ -162,16 +171,17 @@ impl RetainedProof {
         key: CacheKey,
         operation: Operation,
         input: ProofInput,
+        first_send_cap: Duration,
         now: BootInstant,
     ) -> Option<Self> {
-        let mut end = input.lab_end.instant();
+        let mut end = input
+            .run_end
+            .map_or(BootInstant::from_nanos(u64::MAX), BootDeadline::instant);
         let mut bound = |observation: Observation| {
             if observation.fence != input.entry.fence || observation.first_sent > now {
                 return None;
             }
-            let cap = observation
-                .first_sent
-                .checked_add(Duration::from_secs(30))?;
+            let cap = observation.first_sent.checked_add(first_send_cap)?;
             end = end.min(cap).min(observation.permit_end.instant());
             Some(())
         };
@@ -209,16 +219,19 @@ impl RetainedProof {
         self.key
     }
 
-    /// The original values for comparison with the owner's live fence.
+    /// The count and period at validation.
     #[must_use]
-    pub fn fence(&self) -> ProofFence {
-        ProofFence {
-            fence: self.input.entry.fence,
-            entry: self.input.entry.ticket,
-            address: self.input.address.ticket,
-            status: self.input.status.observation.ticket,
-            data: self.input.data.map(|grant| grant.observation.ticket),
-        }
+    pub const fn fence(&self) -> Fence {
+        self.input.entry.fence
+    }
+
+    /// Applies a store's first-send cap while preserving any earlier expiry.
+    pub(crate) fn with_first_send_cap(self, cap: Duration, now: BootInstant) -> Option<Self> {
+        let bounded = Self::new(self.key, self.operation, self.input, cap, now)?;
+        Some(Self {
+            expires: self.expires.min(bounded.expires),
+            ..self
+        })
     }
 
     pub(crate) const fn has_data(&self) -> bool {
@@ -231,12 +244,24 @@ impl RetainedProof {
         &self,
         key: CacheKey,
         operation: Operation,
-        current: &ProofFence,
+        current: &LiveFence,
         now: BootInstant,
     ) -> bool {
+        let live_ticket = |ticket: TicketIdentity, link| {
+            ticket.owner == current.owner
+                && ticket.endpoint == current.endpoint
+                && ticket.link == link
+        };
         self.key == key
             && self.operation == operation
-            && self.fence() == *current
+            && self.fence() == current.fence
             && !self.expires.has_passed(now)
+            && live_ticket(self.input.entry.ticket, current.location)
+            && live_ticket(self.input.address.ticket, current.location)
+            && live_ticket(self.input.status.observation.ticket, current.file)
+            && self
+                .input
+                .data
+                .is_none_or(|data| live_ticket(data.observation.ticket, current.file))
     }
 }

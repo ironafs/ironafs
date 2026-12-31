@@ -677,3 +677,215 @@ anchor: if lab.location == lab.file {
 change: if false && lab.location == lab.file {
 package: ironafs-rx-lab
 test: mount::lab::tests::refuses_each_invalid_endpoint_in_either_role
+
+# ironafs-cache: checked evidence and bounds for retained directory pages.
+
+guard: undecided planning defers the continuation refusal
+file: crates/ironafs-cache/src/directory.rs
+anchor: || (decision == Decision::Granted
+change: || (decision != Decision::Denied
+package: ironafs-cache
+test: directory::tests::undecided_planning_defeats_and_ends_but_leaves_the_fetch_to_decide
+
+guard: equal-version planning with a changed extent needs a whole fetch
+file: crates/ironafs-cache/src/directory.rs
+anchor: || kept.version != status.version
+change: || kept.version != status.version || kept.extent != status.extent
+package: ironafs-cache
+test: directory::tests::same_version_changed_extent_needs_bytes_before_retirement
+
+guard: a whole fetch compares images before refusing an ended continuation
+file: crates/ironafs-cache/src/directory.rs
+anchor: let Some(bytes) = self.fresh.storage.get(..length).filter(|_| {
+change: if phase.continuation().is_some_and(|handle| self.pin(handle).is_none()) { return ObservationUse::Reject(VfsError::Stale); } let Some(bytes) = self.fresh.storage.get(..length).filter(|_| {
+package: ironafs-cache
+test: directory::tests::whole_fetch_can_retire_after_undecided_planning_ends_a_snapshot
+
+guard: wide suspicion belongs to the image with the lower reply
+file: crates/ironafs-cache/src/directory.rs
+anchor: if image.proof.fence() != fence {
+change: if self.images.iter().flatten().any(|image| image.proof.fence() != fence) {
+package: ironafs-cache
+test: directory::tests::lower_status_and_data_check_suspicion_on_each_image
+
+guard: suspicion includes the admission period
+file: crates/ironafs-cache/src/directory.rs
+anchor: if image.proof.fence() != fence {
+change: if image.proof.fence().count != fence.count {
+package: ironafs-cache
+test: directory::tests::lower_status_and_data_check_suspicion_on_each_image
+
+guard: reserving an occupied slot leaves its bytes for comparison
+file: crates/ironafs-cache/src/directory.rs
+anchor: plan: open.status,
+change: plan: { let status = open.status; if let Some(image) = self.images.get_mut(slot) { *image = None; } status },
+package: ironafs-cache
+test: directory::tests::fill_compares_the_reserved_unpinned_slot_before_replacing_it
+
+guard: only a positive data grant allows the byte comparison
+file: crates/ironafs-cache/src/directory.rs
+anchor: && decision == Decision::Granted
+change: && decision != Decision::Granted
+package: ironafs-cache
+test: directory::tests::ungranted_fetch_defeats_proofs_without_retiring_on_different_bytes
+
+guard: the incarnation is part of the whole-fetch comparison
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: self.key == other.key
+package: ironafs-cache
+test: directory::tests::status_and_whole_fetch_ignore_images_from_another_incarnation
+
+guard: each staged index entry names a nonempty range inside the image
+file: crates/ironafs-cache/src/directory.rs
+anchor: || !reply.index.iter().all(|record| record.fits(reply.length))
+change: || false
+package: ironafs-cache
+test: directory::tests::fill_refuses_invalid_indexes_and_an_open_proof
+
+guard: the staged index must fit its funded capacity
+file: crates/ironafs-cache/src/directory.rs
+anchor: || reply.index.len() > MAX_INDEX
+change: || false
+package: ironafs-cache
+test: directory::tests::fill_refuses_invalid_indexes_and_an_open_proof
+
+guard: a listing image needs a data proof
+file: crates/ironafs-cache/src/directory.rs
+anchor: || !proof.has_data()
+change: || false
+package: ironafs-cache
+test: directory::tests::fill_refuses_invalid_indexes_and_an_open_proof
+
+guard: a known location difference decides while creation is latched
+file: crates/ironafs-cache/src/directory.rs
+anchor: .observe(words, may_start && !self.retired, known_difference)
+change: .observe(words, may_start && !self.retired, known_difference && !self.retired)
+package: ironafs-cache
+test: directory::tests::location_difference_retires_all_open_proofs_and_pins
+
+guard: the retired request cannot start a location record
+file: crates/ironafs-cache/src/directory.rs
+anchor: .observe(words, may_start && !self.retired, known_difference)
+change: .observe(words, may_start, known_difference)
+package: ironafs-cache
+test: directory::tests::location_difference_retires_all_open_proofs_and_pins
+
+guard: a lower reply frees an unused location with the last image
+file: crates/ironafs-cache/src/directory.rs
+anchor: if lower {
+change: if false && lower {
+package: ironafs-cache
+test: directory::tests::lower_status_drops_the_location_when_it_drops_the_last_image
+
+guard: checked data kind conflicts defeat the old proof
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.apply_status(status, phase, decision, lower)
+change: if matches!(phase, StatusPhase::Data { .. }) && status.kind != ObjectKind::Directory { return ObservationUse::Reject(VfsError::Stale); } self.apply_status(status, phase, decision, lower)
+package: ironafs-cache
+test: directory::tests::changed_kind_in_a_whole_reply_defeats_proof_and_gives_stale
+
+guard: a retained directory open needs directory kind
+file: crates/ironafs-cache/src/directory.rs
+anchor: || status.kind != ObjectKind::Directory
+change: || false
+package: ironafs-cache
+test: directory::tests::open_refuses_non_directory_and_extent_over_the_image_cap
+
+guard: the trial ceiling is checked before allocation
+file: crates/ironafs-cache/src/directory.rs
+anchor: .checked_sub(base)
+change: .checked_sub(base.min(ceiling.min(TRIAL_BYTES)))
+package: ironafs-cache
+test: directory::tests::share_refusal_precedes_the_fresh_buffer_reservation
+
+guard: an eligible open must fit the image cap
+file: crates/ironafs-cache/src/directory.rs
+anchor: || !usize::try_from(status.extent).is_ok_and(|length| length <= MAX_IMAGE_BYTES)
+change: || false
+package: ironafs-cache
+test: directory::tests::open_refuses_non_directory_and_extent_over_the_image_cap
+
+guard: an eligible open needs at least one image slot
+file: crates/ironafs-cache/src/directory.rs
+anchor: if self.image_slots == 0
+change: if false
+package: ironafs-cache
+test: directory::tests::newest_eligible_image_is_used_and_a_small_share_leaves_fresh_work
+
+guard: the open belongs to the store's context
+file: crates/ironafs-cache/src/directory.rs
+anchor: || status.key.context != self.context
+change: || false
+package: ironafs-cache
+test: directory::tests::open_and_image_authority_stays_with_their_reader_and_binding
+
+guard: the open belongs to the store's binding
+file: crates/ironafs-cache/src/directory.rs
+anchor: || status.key.binding != self.binding
+change: || false
+package: ironafs-cache
+test: directory::tests::open_and_image_authority_stays_with_their_reader_and_binding
+
+guard: the trial first-send cap applies to retained open proof
+file: crates/ironafs-cache/src/directory.rs
+anchor: proof.with_first_send_cap(FIRST_SEND_CAP, live.now)
+change: proof.with_first_send_cap(Duration::from_secs(60), live.now)
+package: ironafs-cache
+test: directory::tests::open_and_image_are_capped_by_the_trial_even_with_longer_input_proofs
+
+guard: the trial first-send cap applies to retained image proof
+file: crates/ironafs-cache/src/directory.rs
+anchor: .with_first_send_cap(FIRST_SEND_CAP, reply.live.now)
+change: .with_first_send_cap(Duration::from_secs(60), reply.live.now)
+package: ironafs-cache
+test: directory::tests::open_and_image_are_capped_by_the_trial_even_with_longer_input_proofs
+
+guard: the key includes the connection's security profile and suite
+file: crates/ironafs-cache/src/proof.rs
+anchor: self.key == key
+change: self.key == (CacheKey { security: self.key.security, ..key })
+package: ironafs-cache
+test: proof::tests::proof_requires_every_key_field
+
+guard: proof checks live links without comparing call IDs
+file: crates/ironafs-cache/src/proof.rs
+anchor: && live_ticket(self.input.address.ticket, current.location)
+change: && live_ticket(self.input.address.ticket, current.location) && self.input.entry.ticket.call == self.input.address.ticket.call
+package: ironafs-cache
+test: proof::tests::proof_checks_both_live_links_and_the_shared_fence
+
+guard: the data observation contributes time and fence bounds
+file: crates/ironafs-cache/src/proof.rs
+anchor: bound(data.observation)?;
+change: let _ = data;
+package: ironafs-cache
+test: proof::tests::image_proof_takes_the_data_cap_permit_and_promise_bounds
+
+guard: first sends must already have happened
+file: crates/ironafs-cache/src/proof.rs
+anchor: || observation.first_sent > now
+change: || false
+package: ironafs-cache
+test: proof::tests::proof_rejects_future_first_send_on_each_observation
+
+guard: the data promise bounds image proof
+file: crates/ironafs-cache/src/proof.rs
+anchor: end = end.min(promise_end).min(grant.grant_end.instant());
+change: if input.data.is_none_or(|data| data.observation.ticket.call != grant.observation.ticket.call) { end = end.min(promise_end); } end = end.min(grant.grant_end.instant());
+package: ironafs-cache
+test: proof::tests::image_proof_takes_the_data_cap_permit_and_promise_bounds
+
+guard: a store cap preserves an earlier proof expiry
+file: crates/ironafs-cache/src/proof.rs
+anchor: self.expires.min(bounded.expires)
+change: bounded.expires
+package: ironafs-cache
+test: directory::tests::local_page_and_start_claim_require_each_proof_on_its_own
+
+guard: the account ceiling must fit an image for an eligible open
+file: crates/ironafs-cache/src/directory.rs
+anchor: .min(account.ceiling())
+change: .min(usize::MAX)
+package: ironafs-cache
+test: directory::tests::account_ceiling_with_no_room_for_an_image_keeps_no_open
