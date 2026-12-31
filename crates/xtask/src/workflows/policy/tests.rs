@@ -71,12 +71,21 @@ fn reviewed_blob_refuses_an_unapproved_pr_blob_as_prior() {
 
 #[test]
 fn unmerged_workflows_are_refused_in_every_role() {
-    use crate::workflows::{Workflow, self_test::without_namespace_scan};
+    use crate::workflows::{
+        Workflow,
+        self_test::{without_missing_mount_cases, without_namespace_scan},
+    };
 
-    let pr_before_scan =
-        Workflow::new("ci.yml".into(), without_namespace_scan(PR).unwrap()).unwrap();
-    let main_before_scan =
-        Workflow::new("ci-main.yml".into(), without_namespace_scan(MAIN).unwrap()).unwrap();
+    let pr_before_scan = Workflow::new(
+        "ci.yml".into(),
+        without_namespace_scan(&without_missing_mount_cases(PR).unwrap()).unwrap(),
+    )
+    .unwrap();
+    let main_before_scan = Workflow::new(
+        "ci-main.yml".into(),
+        without_namespace_scan(&without_missing_mount_cases(MAIN).unwrap()).unwrap(),
+    )
+    .unwrap();
     for (class, oid) in [
         (
             Classification::Pr,
@@ -88,6 +97,28 @@ fn unmerged_workflows_are_refused_in_every_role() {
         ),
         (Classification::Pr, pr_before_scan.oid.as_str()),
         (Classification::Main, main_before_scan.oid.as_str()),
+        // Intermediate PR and main-push workflows.
+        (
+            Classification::Pr,
+            "a95d534522c62fc235537fc3bec36551a3398be1",
+        ),
+        (
+            Classification::Main,
+            "9a63860e4ce75d5e0ae6446b6977555b1e458fdd",
+        ),
+        // Merged and intermediate PR workflows with ci-ok removed.
+        (
+            Classification::Pr,
+            "0ea1ffbe9c254a66576f84dbc7942866e4085487",
+        ),
+        (
+            Classification::Pr,
+            "82e6b0916367253e56811eea38a5b265490fdb01",
+        ),
+        (
+            Classification::Pr,
+            "83fa7cd2cc07987c839b138b3628c25590fc8ce0",
+        ),
     ] {
         for role in [
             Role::Base,
@@ -122,12 +153,16 @@ fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
             "d59c9fcd8b514bbac3cba6318884ffa496edc15b",
         ),
     ] {
+        let start_failure_parent = self_test::without_start_failure_cases(source).unwrap();
+        let missing_parent = self_test::without_missing_mount_cases(source).unwrap();
         let lab_shutdown_parent = self_test::without_lab_shutdown(source).unwrap();
         let idle_callback_parent =
             self_test::without_idle_callback_rename(&lab_shutdown_parent).unwrap();
         let o_nonblock_parent = self_test::without_o_nonblock_abi(&idle_callback_parent).unwrap();
         let mount_parent = self_test::without_poll_mount(&o_nonblock_parent).unwrap();
         for (label, parent) in [
+            ("startup failure cases", &start_failure_parent),
+            ("remaining mount cases", &missing_parent),
             ("lab shutdown", &lab_shutdown_parent),
             ("idle_callback", &idle_callback_parent),
             ("o_nonblock_abi", &o_nonblock_parent),
@@ -217,7 +252,8 @@ fn classify_refuses_changed_mount_test_steps() {
         self_test::{
             IDLE_CALLBACK_CASE, LAB_SHUTDOWN_CASES, LISTING_KIND_CASES, MOUNT_POLL_DEVICE_TEST,
             MOUNT_POLL_MIRI_TESTS, MOUNT_POLL_NATIVE_TESTS, MOUNT_POLL_SITE, O_NONBLOCK_ABI_STEP,
-            POLL_MIRI_TESTS, POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE, inventory,
+            POLL_MIRI_TESTS, POLL_NATIVE_TESTS, POLL_SITE, SMALL_READ_CASE, START_FAILURE_CASES,
+            inventory,
         },
     };
 
@@ -255,6 +291,9 @@ fn classify_refuses_changed_mount_test_steps() {
             (O_NONBLOCK_ABI_STEP, ""),
             (IDLE_CALLBACK_CASE, "\n"),
             (LAB_SHUTDOWN_CASES, ""),
+            (START_FAILURE_CASES, ""),
+            (crate::workflows::self_test::MISSING_MOUNT_CASES, ""),
+            (crate::workflows::self_test::QUIET_MINUTE_LOOP, ""),
         ] {
             let changed = source.replacen(approved, refused, 1);
             assert_ne!(changed, source);

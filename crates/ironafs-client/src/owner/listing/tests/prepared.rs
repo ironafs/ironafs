@@ -628,6 +628,73 @@ fn held_answer_and_live_call_stop_on_lasting_refusal() {
     }
 }
 
+#[test]
+fn legacy_lookup_stop_samples_deadline_after_transport_close() {
+    use crate::{Close, HeldReply, MountRequest, OwnerStop};
+    use core::time::Duration;
+    use ironafs_test_support::SeededRng;
+    use ironafs_vfs::{Attestation, BindingId, Envelope, Extensions, Name, RequestId, VfsError};
+
+    for (during_close, expected) in [(1, VfsError::Stale), (2, VfsError::TimedOut)] {
+        let frames = kind_page_frames();
+        let (socket, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
+        let mut owner = owner_with_budget(&time, &draw, &cell, socket.clone(), 65_536)
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap();
+        let random = SeededRng::new(48);
+        let mut mount = start_scripted_mount(&mut owner, &frames, &random);
+
+        socket.would_block();
+        for (step, call) in [(0, 3), (1, 4), (2, 2), (3, 3)] {
+            frames.queue(&socket, step, call);
+        }
+        let ingress = mount.arrive(RequestId(1)).unwrap();
+        let deadline = ingress
+            .arrival
+            .boot
+            .checked_add(Duration::from_secs(20))
+            .unwrap();
+        let envelope = Envelope {
+            binding: BindingId(5),
+            ingress,
+            extensions: Extensions::new(),
+        };
+        let caller = mount.attest(Attestation::FuseUid { uid: 1000 }).unwrap();
+        let answer = mount.answer(
+            &envelope,
+            MountRequest::Lookup {
+                caller: &caller,
+                parent: mount.root(),
+                name: Name::new(b"missing").unwrap(),
+            },
+        );
+        assert_eq!(answer.outcome.unwrap_err(), VfsError::NotFound);
+
+        let connection = mount.test_owner().file_connection.unwrap().0;
+        mount.test_owner().close(Close::Connection(connection));
+        assert_eq!(mount.stopped(), None);
+        let now = time.sample().unwrap().boot;
+        let remaining = deadline.checked_duration_since(now).unwrap();
+        let before_close = Duration::from_nanos(2);
+        time.advance(remaining.checked_sub(before_close).unwrap());
+        assert_eq!(
+            mount.check_idle(HeldReply::Answer),
+            Err(OwnerStop::OwnerRefusal)
+        );
+        let stopped = mount.stop(OwnerStop::OwnerRefusal, |_| {
+            let before = time.sample().unwrap().boot;
+            assert_eq!(deadline.checked_duration_since(before), Some(before_close));
+            time.advance(Duration::from_nanos(during_close));
+        });
+        assert_eq!(stopped.cause, Some(OwnerStop::OwnerRefusal));
+        assert_eq!(
+            stopped.error,
+            Some(expected),
+            "owed Legacy lookup verdict after transport close"
+        );
+    }
+}
+
 fn kind_page_frames() -> Frames {
     let mut frames = Frames::new(0);
     patch(&mut frames.replies[2], 16, 22);

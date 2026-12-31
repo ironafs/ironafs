@@ -28,9 +28,11 @@ use super::{
 mod acceptance;
 mod crossing;
 mod cutoff;
+mod idle;
 mod lab;
 mod lab_shutdown;
 mod peers;
+mod withdrawal;
 
 const IDS: ChildIds = ChildIds { uid: UID, gid: GID };
 const DIR: &str = "IRONAFS_MOUNT_TEST_DIR";
@@ -49,6 +51,65 @@ struct Fixture {
     mount: PathBuf,
     signals: PathBuf,
     outside: OsString,
+}
+
+/// A temporary bind held in the fixture's private mount namespace.
+struct FixtureBind<'a> {
+    fixture: &'a Fixture,
+    target: &'a Path,
+}
+
+impl<'a> FixtureBind<'a> {
+    #[track_caller]
+    fn attach(fixture: &'a Fixture, source: &Path, target: &'a Path) -> Self {
+        assert!(
+            !is_mounted(target).unwrap(),
+            "{target:?} is already mounted"
+        );
+        let bind = Self { fixture, target };
+        let mut command = Command::new("/usr/bin/timeout");
+        command
+            .args([
+                "--signal=KILL",
+                "5s",
+                "/usr/bin/mount",
+                "--internal-only",
+                "--bind",
+                "--",
+            ])
+            .arg(source)
+            .arg(target);
+        let mut child = Some(fixture.spawn(&mut command, true, true));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            retained_output(&mut child, WITNESS_WAIT)
+        }));
+        match result {
+            Ok(output) => assert!(output.status.success(), "bind over {target:?}: {output:?}"),
+            Err(failure) => {
+                fixture.cleanup([child]);
+                std::panic::resume_unwind(failure);
+            }
+        }
+        bind
+    }
+
+    #[track_caller]
+    fn unbind(&self) {
+        if is_mounted(self.target).unwrap() {
+            self.fixture.unmount_at(self.target, &["-l"]);
+        }
+    }
+}
+
+impl Drop for FixtureBind<'_> {
+    fn drop(&mut self) {
+        let result = std::panic::catch_unwind(|| self.unbind());
+        if let Err(failure) = result
+            && !thread::panicking()
+        {
+            std::panic::resume_unwind(failure);
+        }
+    }
 }
 
 fn trace(fixture: &Fixture, action: &str, kind: &str) -> String {
@@ -118,6 +179,71 @@ impl Fixture {
     }
 
     #[track_caller]
+    fn wait_for_server(&self, server: &mut Option<CapturedChild>, name: &str, bound: Duration) {
+        let child = server.as_mut().unwrap();
+        if poll_awake(bound, || {
+            child.child.try_wait().unwrap().is_some() || self.signals.join(name).exists()
+        }) && child.child.try_wait().unwrap().is_none()
+        {
+            return;
+        }
+        let status = child.child.try_wait().unwrap();
+        if status.is_none()
+            && let Err(error) = child.child.kill()
+        {
+            eprintln!("server kill after timeout: {error}");
+        }
+        let ended = child.child.wait().unwrap();
+        let output = server.take().unwrap().finish(ended);
+        panic!(
+            "server ended or timed out before {name} (status before cleanup: {status:?}): {}\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    fn cleanup(&self, children: impl IntoIterator<Item = Option<CapturedChild>>) {
+        let mut children: Vec<_> = children.into_iter().flatten().collect();
+        for child in &mut children {
+            if let Err(error) = child.child.kill()
+                && error.kind() != io::ErrorKind::InvalidInput
+            {
+                eprintln!("cleanup kill: {error}");
+            }
+        }
+        for mut child in children {
+            match child.child.wait() {
+                Ok(status) => {
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let output = child.finish(status);
+                        eprintln!(
+                            "cleanup child status: {}\nstdout:\n{}\nstderr:\n{}",
+                            output.status,
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr),
+                        );
+                    }))
+                    .is_err()
+                    {
+                        eprintln!("cleanup output collection failed");
+                    }
+                }
+                Err(error) => eprintln!("cleanup wait: {error}"),
+            }
+        }
+        if std::panic::catch_unwind(|| {
+            if is_mounted(&self.mount).unwrap() {
+                self.outside_unmount();
+            }
+        })
+        .is_err()
+        {
+            eprintln!("fixture cleanup failed");
+        }
+    }
+
+    #[track_caller]
     fn wait_until_mounted(&self) {
         assert!(
             poll_awake(MOUNT_WAIT, || is_mounted(&self.mount).unwrap()),
@@ -168,6 +294,11 @@ impl Fixture {
 
     #[track_caller]
     fn unmount(&self, flags: &[&str]) {
+        self.unmount_at(&self.mount, flags);
+    }
+
+    #[track_caller]
+    fn unmount_at(&self, target: &Path, flags: &[&str]) {
         let unmount = || {
             let mut command = Command::new("/usr/bin/timeout");
             command
@@ -180,7 +311,7 @@ impl Fixture {
                 ])
                 .args(flags)
                 .arg("--")
-                .arg(&self.mount)
+                .arg(target)
                 .env("LC_ALL", "C");
             bounded_output(self.spawn(&mut command, false, true))
         };
@@ -199,7 +330,7 @@ impl Fixture {
             });
         }
         assert!(output.status.success(), "{output:?}");
-        assert!(!is_mounted(&self.mount).unwrap());
+        assert!(!is_mounted(target).unwrap());
     }
 
     fn mount_tmpfs(&self) {
@@ -403,6 +534,18 @@ fn output_until(child: CapturedChild, clock: &SystemClock, until: AwakeInstant) 
 fn output_for(child: CapturedChild, bound: Duration) -> Output {
     let clock = SystemClock::polling();
     output_until(child, &clock, awake_until(&clock, bound))
+}
+
+#[track_caller]
+fn retained_output(child: &mut Option<CapturedChild>, bound: Duration) -> Output {
+    assert!(poll_awake(bound, || child
+        .as_mut()
+        .unwrap()
+        .child
+        .try_wait()
+        .unwrap()
+        .is_some()));
+    output_for(child.take().unwrap(), bound)
 }
 
 #[track_caller]

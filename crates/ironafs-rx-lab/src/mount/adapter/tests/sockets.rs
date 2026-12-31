@@ -36,6 +36,7 @@ enum Ending {
     IdleSignal,
     ReadSignal,
     Destroy,
+    Refresh,
 }
 
 struct StopClock {
@@ -98,6 +99,7 @@ struct SocketScript<'a> {
     waits: usize,
     queued_inputs: usize,
     callback_reads: usize,
+    callback_answers: usize,
     completion_reads: usize,
 }
 
@@ -155,6 +157,19 @@ impl SocketScript<'_> {
         assert_eq!(source, SocketAddr::V4(self.client_address));
         assert_eq!(&observed[..len], bytes);
         self.clock.sends.fetch_add(1, Ordering::Relaxed);
+        let header = Header::decode(observed[..HEADER_SIZE].try_into().unwrap()).unwrap();
+        if header.epoch == CALLBACK.epoch && !header.from_initiator() {
+            assert_eq!(self.ending, Ending::Refresh);
+            assert!(self.waits >= 3, "callback answered with stale evidence");
+            assert_eq!(header.connection, CALLBACK.connection);
+            assert_eq!(header.call, CALLBACK.call);
+            assert_eq!(header.packet_type, 1);
+            assert_eq!(len, HEADER_SIZE + 440);
+            self.callback_answers += 1;
+            *lock(&self.clock.sends_at_stop) = Some(self.clock.sends.load(Ordering::Relaxed));
+            self.clock.stop.fire();
+            return;
+        }
         let Some(replies) = self.model.exchange(ENDPOINTS[index], &observed[..len]) else {
             return;
         };
@@ -202,7 +217,7 @@ impl Datagram for SocketScript<'_> {
                 *lock(&self.clock.samples_to_stop) = Some(2);
             }
         }
-        if self.ending == Ending::Destroy
+        if (self.ending == Ending::Destroy || self.ending == Ending::Refresh && self.waits == 2)
             && self.callback_reads != 0
             && matches!(received, Io::WouldBlock)
         {
@@ -251,13 +266,26 @@ impl Datagram for SocketScript<'_> {
                 device = MountEvents::default();
                 udp = DEVICE_HINT;
             }
-            (Ending::Destroy, 2) => {
+            (Ending::Destroy | Ending::Refresh, 2) => {
                 self.clock
                     .inner
                     .advance(Duration::from_millis(1_100))
                     .unwrap();
                 self.callback();
                 udp = DEVICE_HINT;
+                if self.ending == Ending::Refresh {
+                    device = MountEvents::default();
+                }
+            }
+            (Ending::Refresh, 3) => {
+                self.clock
+                    .inner
+                    .advance(Duration::from_millis(250))
+                    .unwrap();
+                return Ok(WaitMount::TimedOut);
+            }
+            (Ending::Refresh, 4..) => {
+                panic!("callback answer after fresh evidence was not observed")
             }
             (Ending::ReadSignal, 1..=4) | (_, 1) => {}
             _ => panic!("unexpected wait after stop"),
@@ -284,7 +312,7 @@ fn closed_port(port: u16) {
 
 fn socket_device(ending: Ending, read: Arc<AtomicBool>, port: u16) -> Script {
     let mut device = match ending {
-        Ending::IdleSignal => Script::new([]),
+        Ending::IdleSignal | Ending::Refresh => Script::new([]),
         Ending::Destroy => Script::new([frame(38, 2, 0, &[])]),
         Ending::ReadSignal => Script::new([
             frame(1, 2, 1, b"one\0"),
@@ -296,7 +324,7 @@ fn socket_device(ending: Ending, read: Arc<AtomicBool>, port: u16) -> Script {
         device.on_receive = Some((4, Box::new(move || read.store(true, Ordering::Relaxed))));
     }
     let owed_id = match ending {
-        Ending::IdleSignal => None,
+        Ending::IdleSignal | Ending::Refresh => None,
         Ending::Destroy => Some(2),
         Ending::ReadSignal => Some(4),
     };
@@ -340,6 +368,7 @@ fn run_socket_stop(ending: Ending) {
         waits: 0,
         queued_inputs: 0,
         callback_reads: 0,
+        callback_answers: 0,
         completion_reads: 0,
     };
     let device = socket_device(ending, read, port);
@@ -366,6 +395,11 @@ fn run_socket_stop(ending: Ending) {
         let sends_before = clock.sends.load(Ordering::Relaxed);
         let ended = run_idle(&device, runner, |script| {
             assert_eq!(script.callback_reads, 1);
+            assert_eq!(
+                script.callback_answers,
+                usize::from(script.ending == Ending::Refresh),
+                "callback answer after fresh evidence was not observed"
+            );
             assert_eq!(
                 script.completion_reads,
                 usize::from(script.ending == Ending::ReadSignal)
@@ -394,7 +428,7 @@ fn run_socket_stop(ending: Ending) {
     .unwrap();
     let writes = lock(&device.writes);
     match ending {
-        Ending::IdleSignal => assert_eq!(writes.len(), 1),
+        Ending::IdleSignal | Ending::Refresh => assert_eq!(writes.len(), 1),
         Ending::Destroy => assert_reply(&writes, 2, 0, &[]),
         Ending::ReadSignal => assert_reply(&writes, 4, -4, &[]),
     }
@@ -413,4 +447,9 @@ fn f97a_read_stop_purges_a_callback_and_completion_ack() {
 #[test]
 fn f97h_destroy_closes_the_socket_before_the_device_reply() {
     run_socket_stop(Ending::Destroy);
+}
+
+#[test]
+fn f97h_fresh_evidence_sends_the_callback_held_before_destroy() {
+    run_socket_stop(Ending::Refresh);
 }

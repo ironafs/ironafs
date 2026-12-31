@@ -6,7 +6,9 @@
 use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
-fn main() -> ExitCode {
+mod linux {
+    //! Startup limits and observations confined to this standalone fixture.
+    use std::os::unix::process::CommandExt as _;
     use std::{ffi::OsStr, fs, io, path::Path};
 
     use ironafs_rx_lab::{
@@ -17,10 +19,23 @@ fn main() -> ExitCode {
         },
     };
 
-    fn run() -> io::Result<()> {
+    pub(super) fn run() -> io::Result<()> {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
+        let check_fd_limit = args
+            .first()
+            .is_some_and(|option| option == "--lab-check-fd-limit");
         let (mode, early_mark, args) = match args.as_slice() {
-            [option, rest @ ..] if option == "--lab" => (RunMode::Lab, false, rest),
+            [option, rest @ ..]
+                if option == "--lab-limit-one"
+                    || option == "--lab-limit-two"
+                    || option == "--lab-limit-three"
+                    || option == "--lab-limit-helper" =>
+            {
+                return Err(limit_threads(option, rest));
+            }
+            [option, rest @ ..] if option == "--lab" || check_fd_limit => {
+                (RunMode::Lab, false, rest)
+            }
             [option, rest @ ..] if option == "--lab-early-mark" => (RunMode::Lab, true, rest),
             args => (RunMode::Models, false, args),
         };
@@ -54,7 +69,21 @@ fn main() -> ExitCode {
             mark.as_os_str()
         };
         let times = RunTimes::parse(start, mark, end)?;
-        let (device, limit) = start_timed_child(ids, mode, times)?;
+        let startup = start_timed_child(ids, mode, times);
+        if let Some(watcher_limit) = std::env::var_os("IRONAFS_WATCHER_LIMIT") {
+            if let Err(error) = record_watchers(Path::new(signals)) {
+                if let Err(startup_error) = &startup {
+                    eprintln!("socket fixture child failed: {startup_error}");
+                }
+                return Err(io::Error::other(format!(
+                    "watcher observation failed: {error}"
+                )));
+            }
+            if startup.is_ok() && watcher_limit != "helper" {
+                return Err(io::Error::other("watcher control: both started"));
+            }
+        }
+        let (device, limit) = startup?;
         let signals = Path::new(signals);
         fs::write(
             signals.join("mark"),
@@ -65,10 +94,103 @@ fn main() -> ExitCode {
             limit.end().instant().as_nanos().to_string(),
         )?;
         fs::write(signals.join("child-pid"), std::process::id().to_string())?;
+        if check_fd_limit {
+            record_fd_limit(signals)?;
+        }
         serve_lab(device, ids, &lab, &limit).map(|never| match never {})
     }
 
-    match run() {
+    fn record_fd_limit(signals: &Path) -> io::Result<()> {
+        let limits = fs::read_to_string("/proc/self/limits")?;
+        let limit = limits
+            .lines()
+            .find_map(|line| line.strip_prefix("Max open files"))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let mut descriptors = fs::read_dir("/proc/self/fd")?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<io::Result<Vec<_>>>()?;
+        // Collection closes the directory descriptor. Exclude it by readback.
+        descriptors.retain(|name| fs::read_link(Path::new("/proc/self/fd").join(name)).is_ok());
+        descriptors.sort();
+        let descriptors = descriptors
+            .iter()
+            .map(|name| name.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        fs::write(
+            signals.join("fd-limit"),
+            format!("{}\n{descriptors}\n", limit.trim()),
+        )
+    }
+
+    fn record_watchers(signals: &Path) -> io::Result<()> {
+        use ironafs_time::Clock as _;
+        let clock = ironafs_clock::SystemClock::polling();
+        let end = clock
+            .awake()
+            .map_err(io::Error::other)?
+            .checked_add(std::time::Duration::from_secs(5))
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let tasks = loop {
+            let mut tasks = fs::read_dir("/proc/self/task")?
+                .map(|entry| entry.and_then(|entry| fs::read_to_string(entry.path().join("comm"))))
+                .collect::<io::Result<Vec<_>>>()?;
+            tasks.sort();
+            if tasks
+                .iter()
+                .filter(|name| matches!(name.trim(), "mount-parent" | "mount-mark"))
+                .count()
+                + 1
+                == tasks.len()
+                || clock.awake().map_err(io::Error::other)? >= end
+            {
+                break tasks;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        fs::write(signals.join("watcher-tasks"), tasks.concat())?;
+        fs::write(
+            signals.join("watcher-status"),
+            fs::read("/proc/self/status")?,
+        )
+    }
+
+    #[expect(
+        clippy::disallowed_types,
+        reason = "rule 7: exec with a fixture-only process limit"
+    )]
+    fn limit_threads(option: &OsStr, rest: &[std::ffi::OsString]) -> io::Error {
+        let limit = if option == "--lab-limit-one" {
+            "--nproc=1:1"
+        } else if option == "--lab-limit-two" {
+            "--nproc=2:2"
+        } else {
+            "--nproc=3:3"
+        };
+        let executable = match std::env::current_exe() {
+            Ok(executable) => executable,
+            Err(error) => return error,
+        };
+        std::process::Command::new("/usr/bin/prlimit")
+            .args([limit, "--"])
+            .arg(executable)
+            .arg("--lab")
+            .env(
+                "IRONAFS_WATCHER_LIMIT",
+                if option == "--lab-limit-helper" {
+                    "helper"
+                } else {
+                    "1"
+                },
+            )
+            .args(rest)
+            .exec()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn main() -> ExitCode {
+    match linux::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("socket fixture child failed: {error}");

@@ -264,3 +264,68 @@ fn f97d_stop_after_passed_check_discards_the_reservation_without_end() {
     mount.settle(SettledReply::NotAccepted);
     assert!(mount.tables.prepare_lookup(ROOT).is_ok());
 }
+
+#[test]
+fn f97d_stop_keeps_holds_for_owed_release_or_runner_drop() {
+    use crate::LocationEvidence;
+    use crate::mount_tables::chains::{ChainId, Edge, VolumeSlot};
+
+    for owed in [true, false] {
+        let site = Site::new();
+        let mut owner = site
+            .owner()
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap();
+        let random = SeededRng::new(48);
+        let mut mount = runner(&mut owner, &random);
+        let file = FileId {
+            vnode: Vnode(2),
+            ..ROOT
+        };
+        let edge = Edge::new(ROOT, b"point", file, VolumeSlot::Binding, ROOT).unwrap();
+        let node = mount
+            .tables
+            .prepare_entry(ChainId::EMPTY, file, Some(&edge))
+            .unwrap();
+        mount.tables.settle(Some(0)).unwrap();
+        let chain = mount.tables.identity(node).unwrap().chain;
+        assert_eq!(mount.tables.replay(chain).unwrap(), [edge]);
+        let location = LocationEvidence {
+            read_write_id: Some(file.volume),
+            read_only_id: Some(VolumeId(8)),
+            server: Some(ironafs_proto::ServerUuid([3; 16])),
+        };
+        let cap = mount
+            .tables
+            .prepare_handle(&mount.mint, node, HandleKind::File, location, 1)
+            .unwrap();
+        mount.tables.settle(Some(0)).unwrap();
+        assert_eq!(mount.tables.test_holds(), (1, 1));
+
+        let stopped = mount.stop(OwnerStop::Signal, |_| {});
+        assert!(stopped.closing_clean, "{stopped:?}");
+        assert_eq!(stopped.cause, Some(OwnerStop::Signal));
+        assert_eq!(mount.tables.test_holds(), (1, 1));
+        if owed {
+            mount.release(HandleKind::File, node, &cap).unwrap();
+            assert_eq!(
+                mount.tables.test_holds(),
+                (0, 1),
+                "owed RELEASE drops the handle hold"
+            );
+            mount.forget(node, 1);
+            assert_eq!(
+                mount.tables.test_holds(),
+                (0, 0),
+                "owed FORGET drops the node hold"
+            );
+            assert_eq!(mount.tables.replay(chain), Err(VfsError::Stale));
+        }
+        let dropped = MountTables::observe_dropped_holds(|| drop(mount));
+        assert_eq!(
+            dropped,
+            if owed { (0, 0) } else { (1, 1) },
+            "runner drop must destroy every remaining node and handle hold"
+        );
+    }
+}
