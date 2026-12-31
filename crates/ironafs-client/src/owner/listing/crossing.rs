@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Qualification and fences for the fixed two-volume mount.
+//! Qualification and fences for mounts with fixed names.
 
 use core::net::Ipv4Addr;
 use std::sync::Arc;
@@ -36,18 +36,49 @@ pub(in crate::owner) use routes::Trial;
 
 const STARTUP_TICKETS: usize = 6;
 
+pub(super) fn check_range(length: u64) -> Result<(), ListingError> {
+    if length > super::MAX_READ_RANGE {
+        return Err(ListingError::Plan(Error {
+            procedure: Procedure::FetchData64,
+            kind: ErrorKind::RangeNotSupported,
+            field: "range length",
+        }));
+    }
+    Ok(())
+}
+
+fn valid_pair(binding: &[u8], second: &[u8]) -> bool {
+    fs::valid_mount_volume_name(binding) && fs::valid_mount_volume_name(second) && binding != second
+}
+
 impl<D: Datagram> Owner<'_, D> {
-    /// Qualifies both names before opening the shared file connection.
+    /// Qualifies all names before opening the file connection.
     pub(crate) fn start_crossing(
         &mut self,
         request: &ListingRequest<'_>,
         second: &[u8],
     ) -> Result<FileId, ListingError> {
+        let single = self.single_trial();
+        let target = (!single).then_some(second);
+        let prepared = self.prepare_roots(request, target);
+        if single && prepared.is_err() {
+            self.claim_deadline(request.deadline)?;
+        }
+        let (tickets, binding, root) = prepared?;
+        self.claim_crossing(request, &tickets)?;
+        if single {
+            root_directory(root, false)?;
+        }
+        Ok(binding)
+    }
+
+    fn prepare_roots(
+        &mut self,
+        request: &ListingRequest<'_>,
+        second: Option<&[u8]>,
+    ) -> Result<(Vec<Ticket>, FileId, StatusRecord), ListingError> {
         let binding = request.volume;
-        if !fs::valid_mount_volume_name(binding)
-            || !fs::valid_mount_volume_name(second)
-            || binding == second
-        {
+        if second.is_some_and(|name| !valid_pair(binding, name)) {
             return Err(ListingError::Plan(Error {
                 procedure: Procedure::GetEntryByName,
                 kind: ErrorKind::NameInvalid,
@@ -61,13 +92,17 @@ impl<D: Datagram> Owner<'_, D> {
         self.begin_listing(request)?;
         let location =
             self.qualify_crossing(request, binding, *fixed_address, None, (&mut tickets, None))?;
-        let target = self.qualify_crossing(
-            request,
-            second,
-            *fixed_address,
-            Some(location),
-            (&mut tickets, None),
-        )?;
+        let target = second
+            .map(|name| {
+                self.qualify_crossing(
+                    request,
+                    name,
+                    *fixed_address,
+                    Some(location),
+                    (&mut tickets, None),
+                )
+            })
+            .transpose()?;
         let connection = self.listing_connection(
             Procedure::FetchStatus,
             location.address,
@@ -80,15 +115,36 @@ impl<D: Datagram> Owner<'_, D> {
             connection,
             tickets,
         );
-        read.crossing_root(self, location, false)?;
-        read.mode = ReadMode::Startup(VolumeSlot::Second);
-        read.crossing_root(self, target, false)?;
-        self.claim_crossing(request, &read.tickets)?;
-        Ok(location.root)
+        let (root, _, _) = read.status_record(self, location.root)?;
+        if let Some(target) = target {
+            root_directory(root, false)?;
+            read.mode = ReadMode::Startup(VolumeSlot::Second);
+            read.crossing_root(self, target, false)?;
+        }
+        Ok((read.tickets, location.root, root))
     }
 
-    /// Checks an accepted name before resolving its address, so an unrelated
-    /// or disqualified site cannot replace the file link in use.
+    pub(super) fn retire_changed_file(
+        &mut self,
+        server: Option<ironafs_proto::ServerUuid>,
+        peer: Option<Peer>,
+    ) -> Result<(), ListingError> {
+        if let Some((id, previous)) = self.file_connection
+            && (server.is_some_and(|server| server != previous)
+                || peer.is_some_and(|peer| {
+                    self.links
+                        .get(&id)
+                        .is_some_and(|link| link.wire.peer != peer)
+                }))
+        {
+            self.retire(id)
+                .map_err(|cause| ListingError::Close(Server::File, cause))?;
+        }
+        Ok(())
+    }
+
+    /// Check the entry before resolving its address. A single name owns
+    /// the file link exclusively, even when its new route is refused.
     fn qualify_crossing(
         &mut self,
         request: &ListingRequest<'_>,
@@ -123,31 +179,14 @@ impl<D: Datagram> Owner<'_, D> {
         let entry = EntryValues::decoded(&decoded);
         let evidence = entry.evidence;
         ticket.volume = evidence.read_write_id;
-        self.fresh_entry(
+        let entry_index = tickets.len();
+        let (flags, site) = self.record_entry(
             context,
             entry,
             &ticket,
-            live.as_mut()
-                .map(|(ledger, _)| (&mut **ledger, tickets.len())),
+            tickets,
+            live.as_mut().map(|(ledger, _)| &mut **ledger),
         )?;
-        let (route, finished) = context.route(entry, self.has_trial());
-        if finished || context.changed(evidence) {
-            self.idle_change();
-        }
-        if let Some((ledger, _)) = &mut live {
-            ledger.finished |= finished;
-            ledger.push(
-                &ticket,
-                Evidence::Entry(EntryProof {
-                    context,
-                    entry,
-                    route,
-                }),
-            );
-        }
-        let entry_index = tickets.len();
-        tickets.push(ticket.clone());
-        let (flags, site) = route?;
         reserve_crossing_call(tickets, &mut live)?;
         let (address, address_ticket, returned) = self.site_reply(
             request,
@@ -162,6 +201,9 @@ impl<D: Datagram> Owner<'_, D> {
         address_ticket
             .record_resolution(resolved)
             .map_err(|cause| ListingError::NotSent(Procedure::GetAddrs, cause))?;
+        if self.single_trial() {
+            self.retire_changed_file(None, resolved)?;
+        }
         let peer = self.server_peer(Server::File, fixed_address);
         let allowed = self.check_listing_peer(Server::File, peer).is_ok();
         let route = address_route(resolved, peer, allowed);
@@ -194,6 +236,46 @@ impl<D: Datagram> Owner<'_, D> {
         tickets.push(address_ticket);
         route?;
         Ok(location)
+    }
+
+    fn record_entry(
+        &mut self,
+        context: EntryContext,
+        entry: EntryValues,
+        ticket: &Ticket,
+        tickets: &mut Vec<Ticket>,
+        mut ledger: Option<&mut Ledger>,
+    ) -> Result<(u32, vl::Site), ListingError> {
+        let evidence = entry.evidence;
+        self.fresh_entry(
+            context,
+            entry,
+            ticket,
+            ledger.as_deref_mut().map(|ledger| (ledger, tickets.len())),
+        )?;
+        let (route, finished) = context.route(entry, self.has_trial());
+        if finished || context.changed(evidence) {
+            self.idle_change();
+        }
+        if self.single_trial() {
+            let retirement = self.retire_changed_file(evidence.server, None);
+            if route.is_ok() {
+                retirement?;
+            }
+        }
+        if let Some(ledger) = ledger {
+            ledger.finished |= finished;
+            ledger.push(
+                ticket,
+                Evidence::Entry(EntryProof {
+                    context,
+                    entry,
+                    route,
+                }),
+            );
+        }
+        tickets.push(ticket.clone());
+        route
     }
 
     fn claim_crossing(
@@ -433,15 +515,29 @@ pub(crate) enum CrossingOperation {
     Link,
 }
 
+impl Ledger {
+    pub(super) fn single(&self) -> bool {
+        self.names.get(VolumeSlot::Second).is_empty()
+    }
+
+    fn follows(&self, status: Status) -> bool {
+        !self.single() && needs_mount_text(status)
+    }
+}
+
 impl CrossingOperation {
-    pub(super) fn status_decision(self, status: StatusReply) -> Result<(), ListingError> {
+    pub(super) fn status_decision(
+        self,
+        status: StatusReply,
+        single: bool,
+    ) -> Result<(), ListingError> {
         match self {
             Self::Status => check_attributes(status.status),
             Self::Information(kind) if status.status.kind() == kind => {
                 check_attributes(status.status)
             }
             Self::OpenDirectory => {
-                require_kind(status, ObjectKind::Directory)?;
+                require_kind(status, ObjectKind::Directory, single)?;
                 FetchPlan::from_status(status, 0)
                     .map(|_| ())
                     .map_err(ListingError::Plan)
@@ -499,17 +595,17 @@ impl CrossingOperation {
     }
 }
 
-/// Replay needs the same directory. On a new path the observed kind
-/// decides which error to return before checking the directory size.
+/// Replay needs the same directory. New paths use the mount's kind and size order.
 pub(super) fn directory_plan(
     record: StatusRecord,
     replay: bool,
+    single: bool,
 ) -> Result<(StatusReply, FetchPlan), ListingError> {
     let status = known_status(record, replay)?;
     if replay && status.status.kind() != ObjectKind::Directory {
         return Err(ListingError::VolumeMismatch);
     }
-    require_kind(status, ObjectKind::Directory)?;
+    require_kind(status, ObjectKind::Directory, single)?;
     let plan = FetchPlan::from_status(status, 0).map_err(ListingError::Plan)?;
     Ok((status, plan))
 }
@@ -604,6 +700,12 @@ impl<D: Datagram> Owner<'_, D> {
         ledger.kind = Some(input.operation);
         let mut locations = [None; 2];
         let binding = (|| {
+            if self.single_trial() {
+                if let CrossingOperation::Read { length, .. } = input.operation {
+                    check_range(length)?;
+                }
+                fs::FetchStatus::new(input.file)?;
+            }
             self.begin_listing(request)?;
             self.begin_routes(request.deadline)?;
             ledger.trial = self.has_trial();
@@ -769,7 +871,7 @@ impl VolumeRead<'_> {
     ) -> Result<(FileId, Status, Option<Edge>), ListingError> {
         super::check_path(&[name])?;
         let child = self.crossing_lookup(owner, parent, name, None)?;
-        if !needs_mount_text(child.status) {
+        if !self.ledger()?.follows(child.status) {
             check_attributes(child.status)?;
             return Ok((child.fid, child.status, None));
         }
@@ -806,7 +908,7 @@ impl VolumeRead<'_> {
         (binding, fixed): (Location, Ipv4Addr),
         depth: usize,
     ) -> Result<(Status, Edge), ListingError> {
-        if !needs_mount_text(child.status) {
+        if !self.ledger()?.follows(child.status) {
             return Err(ListingError::VolumeMismatch);
         }
         let plan = FetchPlan::for_mount_text(child).map_err(ListingError::Plan)?;

@@ -213,7 +213,7 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         Self::start_mount(owner, config, Some(second), mint, random, cancel)
     }
 
-    /// Starts the fixed-name route trial. Supply the configured names in
+    /// Starts the fixed-name route trial. Supply one or two configured names in
     /// binding order, a process-unique owner number and a canonical cell ID.
     ///
     /// # Errors
@@ -229,15 +229,10 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         random: &'a dyn Rng,
         cancel: WatchRef,
     ) -> Result<Self, VfsError> {
-        let [first, second] = names else {
-            return Err(VfsError::OutOfRange);
-        };
-        if first.as_bytes() != config.volume {
-            return Err(VfsError::OutOfRange);
-        }
         owner.bind_routes(&config, names, identity)?;
-        let runner =
-            Self::start_mount(owner, config, Some(second.as_bytes()), mint, random, cancel)?;
+        // A present slice selects the ledger. No valid second name is empty.
+        let second = names.get(1).map_or(&[][..], |name| name.as_bytes());
+        let runner = Self::start_mount(owner, config, Some(second), mint, random, cancel)?;
         runner.owner.install_routes()?;
         Ok(runner)
     }
@@ -753,7 +748,10 @@ impl<D: Datagram> fmt::Debug for MountRunner<'_, '_, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MountRunner")
             .field("binding", &self.config.binding)
-            .field("two_volumes", &self.second_volume.is_some())
+            .field(
+                "two_volumes",
+                &self.second_volume.is_some_and(|name| !name.is_empty()),
+            )
             .field("stopped", &self.stop)
             .finish_non_exhaustive()
     }

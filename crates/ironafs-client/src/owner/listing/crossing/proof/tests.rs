@@ -613,7 +613,10 @@ fn claim_status(
     owner.check_crossing(
         check,
         (deadline, &mut false),
-        (b"vol.only1", b"vol.only2"),
+        (
+            b"vol.only1",
+            if owner.single_trial() { &[] } else { SECOND },
+        ),
         fixture::FILE,
         &CrossingClaim {
             decision: CrossingDecision {

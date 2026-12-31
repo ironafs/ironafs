@@ -32,6 +32,33 @@ fn service(
         &'a ironafs_config::CellName,
     ),
 ) {
+    service_for(NAMES, test);
+}
+
+fn both_counts(
+    test: impl for<'a> Fn(
+        &mut Owner<'a, Script>,
+        &Arc<Time>,
+        &Frames,
+        &Account,
+        &'a ironafs_config::CellName,
+    ),
+) {
+    for names in [&NAMES[..1], NAMES] {
+        service_for(names, &test);
+    }
+}
+
+fn service_for(
+    names: &'static [&'static str],
+    test: impl for<'a> FnOnce(
+        &mut Owner<'a, Script>,
+        &Arc<Time>,
+        &Frames,
+        &Account,
+        &'a ironafs_config::CellName,
+    ),
+) {
     let (time, draw, name, io) = (
         Arc::new(Time::new()),
         Draw::new(),
@@ -53,15 +80,22 @@ fn service(
         owner.bind_routes(&many, NAMES, (17, 11)),
         Err(VfsError::OutOfRange)
     );
-    owner.bind_routes(&cfg, NAMES, (17, 11)).unwrap();
-    for (call, entry) in [1, 3].into_iter().zip(crossing_entries(&frames)) {
+    owner.bind_routes(&cfg, names, (17, 11)).unwrap();
+    for (call, entry) in [1, 3]
+        .into_iter()
+        .zip(crossing_entries(&frames))
+        .take(names.len())
+    {
         queue_location(&io, &frames, &entry, call);
     }
-    for call in [1, 2] {
+    for call in [1, 2].into_iter().take(names.len()) {
         queue_body(&io, call, endpoint(2), &frames.replies[2]);
     }
     owner
-        .start_crossing(&inputs(&time, &frames, Arc::new(Flag::default())), SECOND)
+        .start_crossing(
+            &inputs(&time, &frames, Arc::new(Flag::default())),
+            names.get(1).map_or(&[], |name| name.as_bytes()),
+        )
         .unwrap();
     owner.install_routes().unwrap();
     test(&mut owner, &time, &frames, &account, &other);
@@ -75,20 +109,30 @@ fn status(
     foreign: bool,
 ) -> (CrossingCheck, Result<(), ListingError>) {
     owner.io.would_block();
+    let first = first_entry(owner);
     if call == 3 {
-        queue_body(&owner.io, 5, endpoint(0), &crossing_entries(frames)[0]);
+        queue_body(&owner.io, first, endpoint(0), &crossing_entries(frames)[0]);
         let mut address = frames.replies[1].clone();
         if foreign {
             address[56..60].copy_from_slice(&[192, 0, 2, 18]);
         }
-        queue_body(&owner.io, 6, endpoint(0), &address);
+        queue_body(&owner.io, first + 1, endpoint(0), &address);
     }
     if !foreign {
-        queue_body(&owner.io, call, endpoint(2), &frames.replies[2]);
+        queue_body(
+            &owner.io,
+            call - u32::from(owner.single_trial()),
+            endpoint(2),
+            &frames.replies[2],
+        );
     }
     let outcome = prepare_status(owner, time, frames, VOLUME);
     assert_eq!(outcome.answer.is_err(), foreign);
     (outcome.check.unwrap(), outcome.answer)
+}
+
+fn first_entry(owner: &Owner<'_, Script>) -> u32 {
+    if owner.single_trial() { 3 } else { 5 }
 }
 
 fn prepare_status(
@@ -101,7 +145,7 @@ fn prepare_status(
     owner.prepare_crossing(
         &inputs(time, frames, Arc::new(Flag::default())),
         CrossingInput {
-            second: SECOND,
+            second: if owner.single_trial() { &[] } else { SECOND },
             binding_root: root,
             file: root,
             operation: STATUS,
@@ -493,9 +537,8 @@ fn entering_closing_alone_releases_both_slot_and_candidate() {
                 .store
                 .as_mut()
                 .unwrap()
-                .request()
-                .unwrap()
                 .stage()
+                .unwrap()
         );
         assert_eq!(account.reserved(), base + FRESH + 480);
         owner.enter_closing();
@@ -572,7 +615,7 @@ fn first_attempt_has_the_same_margin_without_retiring_unsent_work() {
 
 #[test]
 fn crossed_repeat_retires_the_unanswered_file_call() {
-    service(|owner, time, frames, account, _| {
+    both_counts(|owner, time, frames, account, _| {
         let base = account.reserved();
         drop(status(owner, time, frames, 3, false));
         owner.finish_routes();
@@ -600,13 +643,18 @@ fn crossed_repeat_retires_the_unanswered_file_call() {
 
 #[test]
 fn file_admission_failure_discards_unpaired_address_and_stage() {
-    service(|owner, time, frames, account, _| {
+    both_counts(|owner, time, frames, account, _| {
         owner.close(Close::Connection(owner.file_connection.unwrap().0));
         let base = account.reserved();
         // Only the two location calls have ids left.
         owner.sequence = u64::MAX - 2;
         owner.io.would_block();
-        queue_location(&owner.io, frames, &crossing_entries(frames)[0], 5);
+        queue_location(
+            &owner.io,
+            frames,
+            &crossing_entries(frames)[0],
+            first_entry(owner),
+        );
         let result = prepare_status(owner, time, frames, VOLUME);
         assert_eq!(
             result.answer,
@@ -623,11 +671,16 @@ fn file_admission_failure_discards_unpaired_address_and_stage() {
 #[test]
 fn malformed_location_retires_before_freshness() {
     for address in [false, true] {
-        service(|owner, time, frames, _, _| {
+        both_counts(|owner, time, frames, _, _| {
             let link = owner.location_connection.unwrap();
             owner.io.would_block();
             if address {
-                queue_body(&owner.io, 5, endpoint(0), &crossing_entries(frames)[0]);
+                queue_body(
+                    &owner.io,
+                    first_entry(owner),
+                    endpoint(0),
+                    &crossing_entries(frames)[0],
+                );
             }
             let clock = time.clone();
             // Eight samples from receipt through settlement. Reach D on
@@ -636,7 +689,12 @@ fn malformed_location_retires_before_freshness() {
                 clock.samples([Some(Duration::ZERO); 8]);
                 clock.samples([Some(Duration::from_secs(120))]);
             });
-            queue_body(&owner.io, if address { 6 } else { 5 }, endpoint(0), &[0; 4]);
+            queue_body(
+                &owner.io,
+                first_entry(owner) + u32::from(address),
+                endpoint(0),
+                &[0; 4],
+            );
             let result = prepare_status(owner, time, frames, VOLUME);
             assert!(!owner.machine.is_open(link), "address {address}");
             assert!(matches!(result.answer, Err(ListingError::Protocol(_))));
@@ -704,7 +762,23 @@ fn verify_requires_a_choice_for_each_fresh_qualification() {
 
 #[test]
 fn stopped_binding_rolls_back_identity() {
-    let (time, draw, name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
+    for names in [&NAMES[..1], NAMES] {
+        check_binding(names, true);
+    }
+}
+
+#[test]
+fn failed_preparation_still_claims_the_deadline_and_unbinds() {
+    check_binding(&NAMES[..1], false);
+}
+
+fn check_binding(names: &'static [&'static str], stop: bool) {
+    let (time, draw, name, io) = (
+        Arc::new(Time::new()),
+        Draw::new(),
+        cell(),
+        fixture::driver(),
+    );
     let account = Account::new(ROOM);
     let mut owner = fixture::crossing::trial_owner(
         owner_with_budget(&time, &draw, &name, io.clone(), 300_000),
@@ -716,14 +790,37 @@ fn stopped_binding_rolls_back_identity() {
     owner.idle.as_mut().unwrap().watch = watch.clone();
     let frames = Frames::new(0);
     let cfg = config(&frames);
-    watch.arm();
-    assert_eq!(
-        owner.bind_routes(&cfg, NAMES, (17, 11)),
-        Err(VfsError::Stale)
-    );
+    if stop {
+        watch.arm();
+        assert_eq!(
+            owner.bind_routes(&cfg, names, (17, 11)),
+            Err(VfsError::Stale)
+        );
+        assert_eq!(io.reads(), 0);
+        assert_eq!(io.writes().len(), 0);
+    } else {
+        let base = account.reserved();
+        let clock = time.clone();
+        // Eight samples through settlement and one on malformed-link retirement.
+        io.after_queued_reads(move || {
+            clock.samples([Some(Duration::ZERO); 9]);
+            clock.samples([Some(Duration::from_secs(20))]);
+        });
+        queue_body(&io, 1, endpoint(0), &[0; 4]);
+        let error = MountRunner::start_routes(
+            &mut owner,
+            cfg,
+            names,
+            (17, 11),
+            Mint::new(),
+            &SeededRng::new(42),
+            Arc::new(Flag::default()),
+        )
+        .unwrap_err();
+        assert_eq!(error, VfsError::TimedOut);
+        assert_eq!(account.reserved(), base);
+    }
     assert!(owner.route_identity.is_none() && owner.trial.is_none());
-    assert_eq!(io.reads(), 0);
-    assert_eq!(io.writes().len(), 0);
 }
 
 #[test]
@@ -908,5 +1005,118 @@ fn closed_store_refuses_another_request() {
         assert!(outcome.check.is_none());
         owner.finish_routes();
         assert_eq!(account.reserved(), base);
+    });
+}
+
+#[test]
+fn single_retires_a_changed_server_or_address_even_on_refusal() {
+    for (server, single) in [(true, true), (true, false), (false, true), (false, false)] {
+        let names = if single { &NAMES[..1] } else { NAMES };
+        service_for(names, |owner, time, frames, _, _| {
+            let file = owner.file_connection.unwrap().0;
+            let mut entry = crossing_entries(frames)[0].clone();
+            owner.io.would_block();
+            let first = first_entry(owner);
+            if server {
+                patch(&mut entry, 264, 0x1234_5678);
+                patch(&mut entry, 992, VOLUME + 3);
+            } else {
+                let mut address = frames.replies[1].clone();
+                address[56..60].copy_from_slice(&[192, 0, 2, 18]);
+                queue_body(&owner.io, first, endpoint(0), &entry);
+                entry = address;
+            }
+            queue_body(&owner.io, first + u32::from(!server), endpoint(0), &entry);
+            let outcome = prepare_status(owner, time, frames, VOLUME);
+            assert!(outcome.check.is_some() && outcome.answer.is_err());
+            assert_eq!(owner.machine.is_open(file), !single, "server {server}");
+            let check = outcome.check.unwrap();
+            assert_eq!(check.tickets.len(), if server { 1 } else { 2 });
+            let root = check.binding_root;
+            assert_eq!(
+                claim_status(owner, check, root, STATUS, outcome.answer),
+                Ok(())
+            );
+        });
+    }
+}
+
+#[test]
+fn single_plans_range_and_id_before_qualification() {
+    service_for(&NAMES[..1], |owner, time, frames, account, _| {
+        let base = account.reserved();
+        let writes = owner.io.writes().len();
+        let root = volume_root(VolumeId(VOLUME));
+        for length in [1_048_577, 0] {
+            let outcome = owner.prepare_crossing(
+                &inputs(time, frames, Arc::new(Flag::default())),
+                CrossingInput {
+                    second: &[],
+                    binding_root: root,
+                    file: if length == 0 {
+                        volume_root(VolumeId(0))
+                    } else {
+                        root
+                    },
+                    operation: CrossingOperation::Read { offset: 0, length },
+                    replay: vec![],
+                    opening: false,
+                    handle: None,
+                },
+                |_, _| Ok(()),
+            );
+            assert!(outcome.answer.is_err() && outcome.check.is_none());
+            assert_eq!(owner.io.writes().len(), writes);
+            assert_eq!(account.reserved(), base);
+        }
+    });
+}
+
+#[test]
+fn single_drops_old_choices_and_rejects_a_missing_one() {
+    service_for(&NAMES[..1], |owner, time, frames, _, _| {
+        drop(status(owner, time, frames, 3, false));
+        owner.finish_routes();
+        let (mut check, _) = status(owner, time, frames, 4, false);
+        assert_eq!(check.ledger.routes.len(), 1);
+        assert_eq!(check.tickets.len(), 1);
+        check.ledger.routes.clear();
+        let now = time.sample().unwrap();
+        assert_eq!(
+            owner.recheck_routes(&check.ledger, now),
+            Err(PublishError::Stale)
+        );
+    });
+}
+
+#[test]
+fn single_checks_parent_before_spending_another_call_id() {
+    service_for(&NAMES[..1], |owner, time, frames, _, _| {
+        let (check, _) = status(owner, time, frames, 3, false);
+        let sequence = owner.sequence;
+        let file = owner.file_connection.unwrap().0;
+        owner.io.read(fixture::suspect());
+        queue_body(&owner.io, 3, endpoint(2), b"done");
+        let result = owner.fetch_with_link(
+            script::call(file, check.deadline, None),
+            crate::owner::calls::ListingFence::RetryChecked(&check.tickets),
+            |_| true,
+        );
+        assert!(matches!(result, Err(crate::CallError::Stale)));
+        assert_eq!(owner.sequence, sequence + 1);
+    });
+}
+
+#[test]
+fn single_does_not_retry_a_cancelled_status() {
+    use ironafs_rx::machine::{Failure, Outcome};
+    service_for(&NAMES[..1], |owner, time, frames, _, _| {
+        borrowed_call(owner, time, frames);
+        owner.turn();
+        let active = owner.active.as_mut().unwrap();
+        assert!(active.ticket.is_some());
+        active.record_refusal(crate::CallError::Stale, false);
+        active.outcome = Some(Outcome::Failed(Failure::Cancelled, true));
+        assert!(matches!(owner.take(), Some(Err(crate::CallError::Stale))));
     });
 }

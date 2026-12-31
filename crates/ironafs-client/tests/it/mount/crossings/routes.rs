@@ -7,6 +7,8 @@ use ironafs_budget::Account;
 use super::super::idle::root_attributes as attributes;
 use crossing::{FRESH, NAMES, ROOM};
 
+mod single;
+
 fn owner<'a>(rig: &'a Rig, account: &'a Account) -> Owner<'a, Script> {
     crossing::trial_owner(rig.owner(), &rig.time, account, &UnexpectedCutoff)
 }
@@ -20,17 +22,36 @@ fn config(rig: &Rig) -> MountConfig<'_> {
 }
 
 fn trial<'a, 'r>(rig: &'r Rig, owner: &'a mut Owner<'r, Script>) -> Runner<'a, 'r> {
-    qualified_start(rig);
+    trial_for(rig, owner, false)
+}
+
+fn trial_for<'a, 'r>(
+    rig: &'r Rig,
+    owner: &'a mut Owner<'r, Script>,
+    single: bool,
+) -> Runner<'a, 'r> {
+    if single {
+        rig.queue(&[&rig.frames.replies[2]]);
+    } else {
+        qualified_start(rig);
+    }
+    configured(rig, owner, if single { &NAMES[..1] } else { NAMES }).unwrap()
+}
+
+fn configured<'a, 'r>(
+    rig: &'r Rig,
+    owner: &'a mut Owner<'r, Script>,
+    names: &'static [&'static str],
+) -> Result<Runner<'a, 'r>, VfsError> {
     MountRunner::start_routes(
         owner,
         config(rig),
-        NAMES,
+        names,
         (17, 11),
         Mint::new(),
         &rig.cap_draw,
         Arc::new(Flag::default()),
     )
-    .unwrap()
 }
 
 fn warm(rig: &Rig) {
@@ -66,14 +87,20 @@ fn cold_then_borrow_then_drop_before_end() {
 
 #[test]
 fn geometry_and_reader_precede_io() {
-    for bad in 0..11 {
+    for bad in 0..14 {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut owner = owner(&rig, &account);
         let mut cfg = config(&rig);
         let mut names = NAMES;
         match bad {
-            0 => names = &NAMES[..1],
+            0 => names = &[],
+            11 => names = &["vol.only1", "vol.only2", "vol.only3"],
+            12 => {
+                cfg.volume = b"bad/name";
+                names = &["bad/name"];
+            }
+            13 => names = &["vol.only2"],
             1 => cfg.file_addresses = &FILE_ADDRESSES,
             2 => cfg.context = ContextId(2),
             3 => cfg.generation = CredentialGeneration(2),
@@ -243,10 +270,25 @@ fn repeat_rechecks_route_margin() {
 
 #[test]
 fn old_starts_keep_their_traces() {
-    for two in [false, true] {
+    use ironafs_time::ClockKind::{Awake, Boot};
+    for (two, mode, samples, room, clock) in [
+        (false, "plain", 92, 0, Awake),
+        (true, "plain", 125, 0, Awake),
+        (false, "silent", 147, 1_719_296, Boot),
+        (true, "silent", 198, 1_719_296, Boot),
+        (false, "idle", 189, 1_620_992, Boot),
+        (true, "idle", 249, 1_620_992, Boot),
+    ] {
         let rig = Rig::new();
         let account = Account::new(ROOM);
-        let mut owner = owner(&rig, &account);
+        let mut owner = match mode {
+            "plain" => rig.owner(),
+            "silent" => rig
+                .limited_owner(&UnexpectedCutoff)
+                .with_safety(&account)
+                .unwrap(),
+            _ => owner(&rig, &account),
+        };
         let base = account.reserved();
         rig.time
             .samples(std::iter::repeat_n(Some(Duration::from_nanos(1)), 1024));
@@ -280,20 +322,20 @@ fn old_starts_keep_their_traces() {
             .iter()
             .flatten()
             .fold(0u64, |n, b| n.wrapping_mul(257).wrapping_add(u64::from(*b)));
-        let expected = if two {
-            (3_338_408_565_613_412_823, 1_000_249)
-        } else {
-            (4_075_147_154_843_579_762, 1_000_189)
-        };
         assert_eq!(
-            (trace, rig.time.sample().unwrap().boot.as_nanos()),
-            expected
+            trace,
+            if two {
+                3_338_408_565_613_412_823
+            } else {
+                4_075_147_154_843_579_762
+            }
         );
         assert_eq!(
-            rig.time.last_wait_kind(),
-            Some(ironafs_time::ClockKind::Boot)
+            rig.time.sample().unwrap().boot.as_nanos(),
+            1_000_000_u64 + samples
         );
-        assert_eq!(base, 1_620_992);
+        assert_eq!(rig.time.last_wait_kind(), Some(clock));
+        assert_eq!(base, room);
         assert_eq!(account.reserved(), base);
     }
 }
@@ -464,11 +506,11 @@ fn break_defeats_file_only_and_abort_keeps_pair() {
 
 #[test]
 fn open_difference_finishes_one_handle_and_keeps_the_pair() {
-    for borrowed in [false, true] {
+    for (single, borrowed) in [(true, false), (true, true), (false, false), (false, true)] {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut owner = owner(&rig, &account);
-        let mut mount = trial(&rig, &mut owner);
+        let mut mount = trial_for(&rig, &mut owner, single);
         let old = rig.open_directory(&mut mount);
         rig.time.advance(Duration::from_secs(28));
         let mut changed = rig.frames.replies[0].clone();
@@ -510,6 +552,20 @@ fn model_768_names_from_measured_operations() {
     let account = Account::new(ROOM);
     let mut owner = owner(&rig, &account);
     let mut mount = trial(&rig, &mut owner);
+    model(&rig, &mut mount, false);
+}
+
+fn model(rig: &Rig, mount: &mut Runner<'_, '_>, plain: bool) {
+    let queue = |bodies: &[&[u8]]| {
+        if plain {
+            rig.queue(bodies);
+        } else {
+            rig.script.would_block();
+            for body in bodies {
+                rig.fs(body);
+            }
+        }
+    };
     let mut previous = rig.calls().len();
     let mut count = || {
         let n = rig.calls().len();
@@ -517,35 +573,59 @@ fn model_768_names_from_measured_operations() {
         previous = n;
         delta
     };
-    rig.add_file(&mut mount);
+    let node = rig.add_file(mount);
     let cold = count();
     let (status, data) = rig.directory(21);
-    rig.script.would_block();
-    for body in [&status, &data, &rig.file_status(4)] {
-        rig.fs(body);
-    }
-    entry(lookup(&rig, &mut mount, ROOT));
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    queue(&[&status, &data, &rig.file_status(4)]);
+    entry(lookup(rig, mount, ROOT));
+    finish(mount, HeldReply::Answer, ACCEPTED);
     let lookup = count();
-    warm(&rig);
-    let handle = rig.open_prepared_directory(&mut mount, ROOT);
+    queue(&[&status]);
+    let handle = rig.open_prepared_directory(mount, ROOT);
     let stat = count();
-    rig.script.would_block();
-    rig.fs(&status);
-    rig.fs(&data);
-    listing(rig.page(&mut mount, &handle, ROOT, Cookie::START));
+    queue(&[&status, &data]);
+    listing(rig.page(mount, &handle, ROOT, Cookie::START));
     let page = count();
     rig.script.would_block();
     rig.fs(&crate::vl_fs::one_reply());
     assert_eq!(mount.directory_kinds(1), Ok(vec![Some(NodeKind::File)]));
     finish(
-        &mut mount,
+        mount,
         HeldReply::Answer,
         SettledReply::Accepted { entries: 1 },
     );
     let kinds = count();
     let repeat = 1543 * lookup + 771 * stat + 7 * page + 24 * kinds;
-    assert_eq!((repeat + cold - lookup, repeat), (5440, 5438));
+    let listing = (repeat + cold - lookup, repeat);
+    assert_eq!(listing, if plain { (10080, 10080) } else { (5440, 5438) });
+    for size in [4_u32, 4_500_000] {
+        let file = rig.file_status(size);
+        let proof = data_body(b"x", &file);
+        queue(&[&file, &proof]);
+        let handle = rig.open_prepared_file(mount, node);
+        let open = count();
+        let read = |mount: &mut Runner<'_, '_>, offset| {
+            rig.read(mount, &handle, node, offset, 4096)
+                .outcome
+                .unwrap();
+            finish(mount, HeldReply::Answer, ACCEPTED);
+        };
+        queue(&[&file, &data_body(&vec![0; size.min(4096) as usize], &file)]);
+        read(mount, 0);
+        let data = count();
+        queue(&[&file, &proof]);
+        read(mount, u64::from(size));
+        let eof = count();
+        let files = if size == 4 { 64 } else { 1 };
+        let repeat = files * (2 * lookup + open + size.div_ceil(4096) as usize * data + eof);
+        let expected = match (plain, files) {
+            (true, 64) => (1408, 1408),
+            (true, _) => (4414, 4414),
+            (false, 64) => (770, 768),
+            (false, _) => (2210, 2208),
+        };
+        assert_eq!((repeat + cold - lookup, repeat), expected);
+    }
 }
 
 // Move the clock inside the selected hand-off, before the socket's post sample.

@@ -11,7 +11,7 @@ use ironafs_proto::{
 use super::super::super::{invalid_link_target, known_status, link_status, require_kind};
 use super::super::{
     CrossingClaim, CrossingOperation, PublishError, Server, address_route, check_attributes,
-    directory_plan, needs_mount_text, root_directory, selected_child,
+    directory_plan, root_directory, selected_child,
 };
 use super::{
     Contents, Edge, EdgeProof, Evidence, FetchPlan, FileId, FileObservation, Ledger, ListingError,
@@ -293,7 +293,7 @@ impl<'a> Claim<'a> {
         replay: bool,
     ) -> Checked<(Status, usize)> {
         let (holder, planning) = self.status(fid)?;
-        let (_, plan) = directory_plan(holder.record, replay)?;
+        let (_, plan) = directory_plan(holder.record, replay, self.ledger.single())?;
         Self::grant(holder, operation, false)?;
         let contents = self.fetch(fid, planning, plan)?;
         Self::agreed(contents)?;
@@ -347,7 +347,7 @@ impl<'a> Claim<'a> {
         let point = selected_child(selected, recorded.map(|edge| edge.point))?;
         let (point_status, planning) = self.status(point)?;
         let status = known_status(point_status.record, replay)?;
-        if !needs_mount_text(status.status) {
+        if !self.ledger.follows(status.status) {
             return if replay {
                 Err(ListingError::VolumeMismatch.into())
             } else if edge.text.is_none() && edge.root_attempt.is_none() && edge.completed.is_none()
@@ -410,14 +410,14 @@ impl<'a> Claim<'a> {
             | CrossingOperation::Search
             | CrossingOperation::Information(_)
             | CrossingOperation::OpenDirectory => {
-                operation.status_decision(status)?;
+                operation.status_decision(status, self.ledger.single())?;
                 if let Some(grant) = operation.status_grant(status.status.kind()) {
                     Self::grant(file, grant, true)?;
                 }
                 Ok(())
             }
             CrossingOperation::Read { offset, length } => {
-                require_kind(status, ObjectKind::File)?;
+                require_kind(status, ObjectKind::File, self.ledger.single())?;
                 let plans = FileAssembly::range_plans(status, offset, length)
                     .map_err(ListingError::Plan)?;
                 for plan in plans {

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The two fixed names share an owner and at most one live request.
+//! The fixed names share an owner and at most one live request.
 
 use ironafs_cache::routes::{
     Address, Entry, IdentityCheck, IdentityRefusal, LiveRoute, Replies, RequestMode, RouteError,
@@ -43,9 +43,39 @@ pub(super) struct Choice {
 
 pub(super) type Choices = [Option<Choice>; 2];
 
+pub(in crate::owner) enum Store<'a> {
+    One(Routes<'a, 'a, 1>),
+    Two(Routes<'a, 'a, 2>),
+}
+
+// Keep the slot count in the cache type. Dispatch only at its boundary so
+// that even a borrowed request uses the same decisions for either count.
+macro_rules! with_store {
+    ($store:expr, |$s:ident| $body:expr) => {
+        match $store {
+            Store::One($s) => $body,
+            Store::Two($s) => $body,
+        }
+    };
+}
+
+impl<'a> Store<'a> {
+    pub(in crate::owner) fn begin_request(
+        &mut self,
+        room: ironafs_budget::Reservation<'a>,
+        mode: RequestMode,
+    ) -> Result<(), ironafs_budget::Reservation<'a>> {
+        with_store!(self, |store| store.begin_request(room, mode))
+    }
+
+    pub(super) fn stage(&mut self) -> Result<bool, VfsError> {
+        with_store!(self, |store| Ok(store.request()?.stage()))
+    }
+}
+
 pub(in crate::owner) struct Trial<'a> {
     pub(in crate::owner) context: Context<'a>,
-    pub(in crate::owner) store: Option<Routes<'a, 'a, 2>>,
+    pub(in crate::owner) store: Option<Store<'a>>,
     names: &'a [&'a str],
     keys: [RouteKey<'a>; 2],
     owner: u64,
@@ -63,6 +93,10 @@ impl<D> Owner<'_, D> {
         self.trial.is_some()
     }
 
+    pub(in crate::owner) fn single_trial(&self) -> bool {
+        self.trial.as_ref().is_some_and(Trial::single)
+    }
+
     pub(crate) fn unbind_routes(&mut self) {
         self.close_routes();
         if self.trial.take().is_some() {
@@ -75,7 +109,9 @@ impl<D> Owner<'_, D> {
             if trial.deadline.take().is_some()
                 && let Some(store) = &mut trial.store
             {
-                drop(store.finish_request());
+                with_store!(store, |store| {
+                    drop(store.finish_request());
+                });
             }
             trial.pending = None;
             trial.choices = [None; 2];
@@ -85,7 +121,9 @@ impl<D> Owner<'_, D> {
 
     pub(in crate::owner) fn retire_route(&mut self, id: ironafs_rx::ConnId) {
         if let Some(store) = self.trial.as_mut().and_then(|trial| trial.store.as_mut()) {
-            store.retire_link(id.0);
+            with_store!(store, |store| {
+                store.retire_link(id.0);
+            });
         }
     }
 
@@ -94,7 +132,9 @@ impl<D> Owner<'_, D> {
             && let Some(store) = &mut trial.store
             && !trial.closed
         {
-            store.close();
+            with_store!(store, |store| {
+                store.close();
+            });
             trial.closed = true;
         }
     }
@@ -111,8 +151,21 @@ impl<'a, D: Datagram> Owner<'a, D> {
         names: &'a [&'a str],
         (owner, cell): (u64, u64),
     ) -> Result<(), VfsError> {
-        let ([address], [binding, second]) = (config.file_addresses, names) else {
+        let ([address], [binding, rest @ ..]) = (config.file_addresses, names) else {
             return Err(VfsError::OutOfRange);
+        };
+        if binding.as_bytes() != config.volume {
+            return Err(VfsError::OutOfRange);
+        }
+        let second = match rest {
+            [] => {
+                let name = binding.as_bytes();
+                super::Lookup::new(name, name, super::vl::Version::ReadWrite)
+                    .map_err(|_| VfsError::OutOfRange)?;
+                ""
+            }
+            [second] if super::valid_pair(binding.as_bytes(), second.as_bytes()) => *second,
+            _ => return Err(VfsError::OutOfRange),
         };
         let context = self.permit().ok_or(VfsError::Stale)?;
         let limit = self.send_limit.as_ref().ok_or(VfsError::OutOfRange)?;
@@ -131,10 +184,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 .endpoints()
                 .iter()
                 .any(|&peer| peer.0.port() == 0 || self.check_endpoint(peer).is_err())
-            || binding == second
-            || names
-                .iter()
-                .any(|n| !ironafs_proto::fs::valid_mount_volume_name(n.as_bytes()))
         {
             return Err(VfsError::OutOfRange);
         }
@@ -149,7 +198,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             context,
             names,
             owner,
-            keys: [binding, second].map(|name| RouteKey { scope, name }),
+            keys: [*binding, second].map(|name| RouteKey { scope, name }),
             store: None,
             deadline: None,
             choices: [None; 2],
@@ -165,15 +214,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub(crate) fn install_routes(&mut self) -> Result<(), VfsError> {
         let live = self.live_route().map_err(|_| VfsError::Stale)?;
         let trial = self.trial.as_mut().ok_or(VfsError::Stale)?;
-        let file = live.file.ok_or(VfsError::Stale)?;
-        trial.store = Some(Routes::new(
-            self.account.ok_or(VfsError::Busy)?,
-            live.scope,
-            trial.names,
-            trial.owner,
-            file.peer,
-            file.link.expires,
-        )?);
+        let account = self.account.ok_or(VfsError::Busy)?;
+        trial.store = Some(if trial.single() {
+            Store::One(trial.new_routes(account, &live)?)
+        } else {
+            Store::Two(trial.new_routes(account, &live)?)
+        });
         Ok(())
     }
 
@@ -200,9 +246,12 @@ impl Trial<'_> {
         self.pending = None;
         if self.deadline.is_some()
             && let Some(store) = &mut self.store
-            && let Ok(mut request) = store.request()
         {
-            request.cancel_candidate();
+            with_store!(store, |store| {
+                if let Ok(mut request) = store.request() {
+                    request.cancel_candidate();
+                }
+            });
         }
     }
 
@@ -228,12 +277,10 @@ impl Trial<'_> {
     pub(in crate::owner) fn sent(&mut self, ticket: &Ticket) -> Result<(), VfsError> {
         if let Some(slot) = self.pending.take() {
             let call = ticket.location_call(self.owner).ok_or(VfsError::Stale)?;
-            self.serial = self
-                .store
-                .as_mut()
-                .ok_or(VfsError::Stale)?
+            let store = self.store.as_mut().ok_or(VfsError::Stale)?;
+            self.serial = with_store!(store, |store| store
                 .request()?
-                .first_send(*slot.get(&self.keys), &call)?;
+                .first_send(*slot.get(&self.keys), &call))?;
         }
         Ok(())
     }
@@ -242,21 +289,24 @@ impl Trial<'_> {
         let Some(deadline) = self.deadline else {
             return Ok(());
         };
-        let mut request = self.store.as_mut().ok_or(VfsError::Stale)?.request()?;
-        let end = request.check(live, deadline)?;
-        self.end = (end < deadline).then_some(end);
-        for choice in self.choices.iter().flatten() {
-            if let Source::Borrowed(Ok(pick)) = choice.source {
-                let key = *choice.context.slot.get(&self.keys);
-                let pair = request.pair(key, pick.serial, live, deadline)?;
-                let file = live.file.ok_or(VfsError::Stale)?;
-                pair.check_file(
-                    pick.location.root.volume,
-                    pick.location.site.server,
-                    file.peer,
-                )?;
+        let store = self.store.as_mut().ok_or(VfsError::Stale)?;
+        with_store!(store, |store| {
+            let mut request = store.request()?;
+            let end = request.check(live, deadline)?;
+            self.end = (end < deadline).then_some(end);
+            for choice in self.choices.iter().flatten() {
+                if let Source::Borrowed(Ok(pick)) = choice.source {
+                    let key = *choice.context.slot.get(&self.keys);
+                    let pair = request.pair(key, pick.serial, live, deadline)?;
+                    let file = live.file.ok_or(VfsError::Stale)?;
+                    pair.check_file(
+                        pick.location.root.volume,
+                        pick.location.site.server,
+                        file.peer,
+                    )?;
+                }
             }
-        }
+        });
         Ok(())
     }
 }
@@ -352,46 +402,44 @@ impl<D: Datagram> Owner<'_, D> {
             return Ok(None);
         };
         let key = *context.slot.get(&trial.keys);
-        let mut request = trial
-            .store
-            .as_mut()
-            .ok_or(ListingError::VolumeMismatch)?
-            .request()
-            .map_err(refused)?;
-        Ok(Some(match request.select(key, identity, live, deadline) {
-            Err(RouteError::Request(e)) => return Err(refused(e).into()),
-            Err(RouteError::Identity(reason)) => Source::Borrowed(Err(reason)),
-            Ok(None) => return Ok(None),
-            Ok(Some(serial)) => {
-                let pair = request.pair(key, serial, live, deadline).map_err(refused)?;
-                let (volume, ro, server) = pair
-                    .values()
-                    .complete()
-                    .ok_or(ListingError::VolumeMismatch)?;
-                let core::net::IpAddr::V4(address) = pair.site().1.ip() else {
-                    return Err(ListingError::VolumeMismatch);
-                };
-                Source::Borrowed(Ok(Pick {
-                    serial,
-                    evidence: LocationEvidence {
-                        read_write_id: Some(volume),
-                        read_only_id: Some(ro),
-                        server: Some(server),
-                    },
-                    location: Location {
-                        root: volume_root(volume),
-                        address,
-                        // Only fresh proof interprets an entry's layout flags.
-                        flags: 0,
-                        site: Site {
-                            row: pair.row(),
-                            server,
-                            flags: 0x14,
+        let store = trial.store.as_mut().ok_or(ListingError::VolumeMismatch)?;
+        with_store!(store, |store| {
+            let mut request = store.request().map_err(refused)?;
+            Ok(Some(match request.select(key, identity, live, deadline) {
+                Err(RouteError::Request(e)) => return Err(refused(e).into()),
+                Err(RouteError::Identity(reason)) => Source::Borrowed(Err(reason)),
+                Ok(None) => return Ok(None),
+                Ok(Some(serial)) => {
+                    let pair = request.pair(key, serial, live, deadline).map_err(refused)?;
+                    let (volume, ro, server) = pair
+                        .values()
+                        .complete()
+                        .ok_or(ListingError::VolumeMismatch)?;
+                    let core::net::IpAddr::V4(address) = pair.site().1.ip() else {
+                        return Err(ListingError::VolumeMismatch);
+                    };
+                    Source::Borrowed(Ok(Pick {
+                        serial,
+                        evidence: LocationEvidence {
+                            read_write_id: Some(volume),
+                            read_only_id: Some(ro),
+                            server: Some(server),
                         },
-                    },
-                }))
-            }
-        }))
+                        location: Location {
+                            root: volume_root(volume),
+                            address,
+                            // Only fresh proof interprets an entry's layout flags.
+                            flags: 0,
+                            site: Site {
+                                row: pair.row(),
+                                server,
+                                flags: 0x14,
+                            },
+                        },
+                    }))
+                }
+            }))
+        })
     }
 
     pub(super) fn select_route(
@@ -415,13 +463,8 @@ impl<D: Datagram> Owner<'_, D> {
             return Ok(None);
         }
         let Some(Source::Borrowed(result)) = source else {
-            let mut request = trial
-                .store
-                .as_mut()
-                .ok_or(ListingError::VolumeMismatch)?
-                .request()
-                .map_err(refused)?;
-            let _ = request.stage();
+            let store = trial.store.as_mut().ok_or(ListingError::VolumeMismatch)?;
+            let _ = store.stage().map_err(refused)?;
             trial.pending = Some(context.slot);
             trial.serial = None;
             return Ok(None);
@@ -524,13 +567,11 @@ impl<D: Datagram> Owner<'_, D> {
             file: live.file,
             check: context.identity()?,
         };
-        match trial
-            .store
-            .as_mut()
-            .ok_or(ListingError::VolumeMismatch)?
+        let store = trial.store.as_mut().ok_or(ListingError::VolumeMismatch)?;
+        match with_store!(store, |store| store
             .request()
             .map_err(refused)?
-            .admit(&replies, &live, deadline)
+            .admit(&replies, &live, deadline))
         {
             Ok(_) if location.is_some() => Ok(()),
             Err(RouteError::Request(VfsError::Offline)) if location.is_none() => Ok(()),
@@ -583,6 +624,26 @@ impl<D: Datagram> Owner<'_, D> {
 }
 
 impl<'a> Trial<'a> {
+    fn single(&self) -> bool {
+        self.names.len() == 1
+    }
+
+    fn new_routes<const N: usize>(
+        &self,
+        account: &'a ironafs_budget::Account,
+        live: &LiveRoute,
+    ) -> Result<Routes<'a, 'a, N>, VfsError> {
+        let file = live.file.ok_or(VfsError::Stale)?;
+        Routes::new(
+            account,
+            live.scope,
+            self.names,
+            self.owner,
+            file.peer,
+            file.link.expires,
+        )
+    }
+
     fn observation(
         &self,
         context: EntryContext,
@@ -610,13 +671,16 @@ impl<'a> Trial<'a> {
         deadline: BootDeadline,
     ) -> Result<Result<(), RouteError>, ListingError> {
         let observation = self.observation(context, entry, ticket)?;
-        Ok(self
-            .store
-            .as_mut()
-            .ok_or(ListingError::VolumeMismatch)?
+        let store = self.store.as_mut().ok_or(ListingError::VolumeMismatch)?;
+        Ok(with_store!(store, |store| store
             .request()
             .map_err(refused)?
-            .check_entry(&observation, context.identity()?, live, deadline))
+            .check_entry(
+                &observation,
+                context.identity()?,
+                live,
+                deadline
+            )))
     }
 }
 

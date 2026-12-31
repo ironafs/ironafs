@@ -231,7 +231,7 @@ fn access_status_decision(
 ) -> Result<StatusReply, ListingError> {
     require_extent(record)?;
     let status = known_status(record, false)?;
-    operation.status_decision(status)?;
+    operation.status_decision(status, false)?;
     Ok(status)
 }
 
@@ -678,14 +678,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         compare: impl FnOnce(LocationEvidence) -> Result<(), ListingError>,
     ) -> Result<UncheckedRead<(Vec<u8>, Status)>, LocatedError> {
         self.pending_read = None;
-        if length > MAX_READ_RANGE {
-            return Err(ListingError::Plan(Error {
-                procedure: Procedure::FetchData64,
-                kind: ErrorKind::RangeNotSupported,
-                field: "range length",
-            })
-            .into());
-        }
+        crossing::check_range(length)?;
         FetchStatus::new(fid)?;
         self.with_volume_check(request, Some(fid.volume), mount, compare, |owner, read| {
             read.file(owner, fid, FileRead::Range { offset, length })
@@ -841,13 +834,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             if changed || comparison == Err(ListingError::VolumeMismatch) {
                 self.idle_change();
             }
-            let retirement = self
-                .file_connection
-                .filter(|(_, previous)| evidence.server.is_some_and(|server| server != *previous))
-                .map_or(Ok(()), |(id, _)| {
-                    self.retire(id)
-                        .map_err(|cause| ListingError::Close(Server::File, cause))
-                });
+            let retirement = self.retire_changed_file(evidence.server, None);
             if !mount {
                 retirement?;
             }
@@ -1006,15 +993,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             field: "unusable site address",
         }))?;
         let peer = self.server_peer(Server::File, address);
-        if let Some((id, _)) = self.file_connection
-            && self
-                .links
-                .get(&id)
-                .is_some_and(|link| link.wire.peer != peer)
-        {
-            self.retire(id)
-                .map_err(|cause| ListingError::Close(Server::File, cause))?;
-        }
+        self.retire_changed_file(None, Some(peer))?;
         if !request.file_addresses.contains(&address) {
             return Err(ListingError::Address(Error {
                 procedure: Procedure::GetAddrs,
@@ -1053,7 +1032,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             addresses
                 .decode(&result.reply.bytes)
                 .map_err(|error| match fence {
-                    ListingFence::Checked(_) | ListingFence::FirstRoot(_) => {
+                    ListingFence::Checked(_) | ListingFence::RetryChecked(_) => {
                         ListingError::Protocol(error)
                     }
                     ListingFence::Legacy(_) => ListingError::Address(error),
@@ -1090,7 +1069,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         (planning, fits): (Option<&Ticket>, impl FnMut(&[u8]) -> bool),
         fence: ListingFence<'_>,
     ) -> Result<(ResultReply, Connection<'a>), ListingError> {
-        if let ListingFence::Checked(earlier) | ListingFence::FirstRoot(earlier) = fence {
+        if let ListingFence::Checked(earlier) | ListingFence::RetryChecked(earlier) = fence {
             self.claim_deadline(request.deadline)
                 .map_err(ListingError::Publish)?;
             self.crossing_fence(earlier, request.cancel.as_ref())?;
@@ -1199,7 +1178,8 @@ impl VolumeRead<'_> {
         if self.crossing.is_none() && status.status.kind() == ObjectKind::Directory {
             self.mount_data_plan(status)?;
         }
-        if let Err(error) = require_kind(status, ObjectKind::File) {
+        let single = self.crossing.as_ref().is_some_and(crossing::Ledger::single);
+        if let Err(error) = require_kind(status, ObjectKind::File, single) {
             return self.hold_answer(PublicationEnd::Status, None, Err(error));
         }
         if let FileRead::Whole { limit } = read
@@ -1385,7 +1365,7 @@ impl VolumeRead<'_> {
                 return Err(ListingError::VolumeMismatch);
             }
             let status = known_status(record, false)?;
-            operation.status_decision(status)?;
+            operation.status_decision(status, ledger.single())?;
             if let Some(grant) = operation.status_grant(status.status.kind()) {
                 self.observe_grant(grant, true)?;
             }
@@ -1497,8 +1477,8 @@ impl VolumeRead<'_> {
                 FetchStatus::REPLY_CAP as usize,
             ),
             (None, |bytes: &[u8]| decode(bytes).is_ok()),
-            if self.mode == ReadMode::Startup(VolumeSlot::Binding) {
-                ListingFence::FirstRoot(&self.tickets)
+            if self.mode == ReadMode::Startup(VolumeSlot::Binding) || owner.single_trial() {
+                ListingFence::RetryChecked(&self.tickets)
             } else {
                 self.call_fence()
             },
@@ -1693,7 +1673,8 @@ impl VolumeRead<'_> {
     ) -> Result<(Directory, ListingGrant, StatusReply), ListingError> {
         let (record, planning, link) = self.status_record(owner, fid)?;
         if let Some(ledger) = &self.crossing {
-            let (status, plan) = crossing::directory_plan(record, ledger.replaying_edge())?;
+            let (status, plan) =
+                crossing::directory_plan(record, ledger.replaying_edge(), ledger.single())?;
             self.observe_grant(operation, false)?;
             return self.directory_contents(owner, status, plan, &planning, operation, legacy_root);
         }
@@ -1878,8 +1859,17 @@ fn known_status(record: StatusRecord, replay: bool) -> Result<StatusReply, Listi
     }
 }
 
-fn require_kind(status: StatusReply, expected: ObjectKind) -> Result<(), ListingError> {
+fn require_kind(
+    status: StatusReply,
+    expected: ObjectKind,
+    single: bool,
+) -> Result<(), ListingError> {
     use ObjectKind::{Directory, File, Link};
+
+    // Single-name plans check the actual object's size even on a kind mismatch.
+    if single && status.status.kind() != expected && status.status.kind() != Link {
+        FetchPlan::from_status(status, 0).map_err(ListingError::Plan)?;
+    }
 
     match (status.status.kind(), expected) {
         (Directory, File) => Err(ListingError::FileExpected),

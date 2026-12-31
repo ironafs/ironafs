@@ -2114,8 +2114,8 @@ test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_l
 
 guard: file read claim checks kind before planning a range
 file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
-anchor: require_kind(status, ObjectKind::File)?;
-change: if status.status.kind() != ObjectKind::Link { require_kind(status, ObjectKind::File)?; }
+anchor: require_kind(status, ObjectKind::File, self.ledger.single())?;
+change: if status.status.kind() != ObjectKind::Link { require_kind(status, ObjectKind::File, self.ledger.single())?; }
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
 
@@ -2212,8 +2212,8 @@ test: owner::listing::crossing::proof::tests::attribute_status_claim_refuses_no_
 
 guard: a replayed point cannot turn into an ordinary file
 file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
-anchor: if !needs_mount_text(status.status) {
-change: if !replay && !needs_mount_text(status.status) {
+anchor: if !self.ledger.follows(status.status) {
+change: if !replay && !self.ledger.follows(status.status) {
 package: ironafs-client
 test: mount::crossings::lookup_absence_and_replay_of_a_replaced_mount_point_stop_at_different_calls
 
@@ -2254,8 +2254,8 @@ test: mount::crossings::self_crossing_has_its_own_node_and_cannot_repeat_the_sam
 
 guard: a file request refuses directory status before file assembly
 file: crates/ironafs-client/src/owner/listing.rs
-anchor: if let Err(error) = require_kind(status, ObjectKind::File) {
-change: if let Err(error) = require_kind(status, ObjectKind::File) && status.status.kind() != ObjectKind::Directory {
+anchor: if let Err(error) = require_kind(status, ObjectKind::File, single) {
+change: if let Err(error) = require_kind(status, ObjectKind::File, single) && status.status.kind() != ObjectKind::Directory {
 package: ironafs-client
 test: listing::path::path_refusals_send_only_the_calls_needed_to_decide
 
@@ -2312,8 +2312,8 @@ test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
 
 guard: a miss stages only with room
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: let _ = request.stage();
-change: let _ = &mut request;
+anchor: let _ = store.stage().map_err(refused)?;
+change: let _ = store;
 package: ironafs-client
 test: mount::crossings::routes::cold_then_borrow_then_drop_before_end
 
@@ -2955,3 +2955,250 @@ anchor: store.close();
 change: let _ = store;
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::closed_store_refuses_another_request
+
+# Single-name route trial.
+
+guard: use the single lookup grammar even with spaces and colons
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: super::Lookup::new(name, name, super::vl::Version::ReadWrite)
+change: if !ironafs_proto::fs::valid_mount_volume_name(name) { return Err(VfsError::OutOfRange); } super::Lookup::new(name, name, super::vl::Version::ReadWrite)
+package: ironafs-client
+test: mount::crossings::routes::single::configured_name_keeps_spaces_and_colons
+
+guard: validate the actual single name before any I/O
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let name = binding.as_bytes();
+change: let name = b"valid";
+package: ironafs-client
+test: mount::crossings::routes::geometry_and_reader_precede_io
+
+guard: bind the configured name first
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if binding.as_bytes() != config.volume {
+change: if false {
+package: ironafs-client
+test: mount::crossings::routes::geometry_and_reader_precede_io
+
+guard: reject a third configured name before any I/O
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: [second] if super::valid_pair
+change: [second, ..] if super::valid_pair
+package: ironafs-client
+test: mount::crossings::routes::geometry_and_reader_precede_io
+
+guard: one name installs one slot
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: Store::One(trial.new_routes(account, &live)?)
+change: Store::Two(trial.new_routes(account, &live)?)
+package: ironafs-client
+test: mount::crossings::routes::single::configured_name_keeps_spaces_and_colons
+
+guard: keep a single trial on the ledger for startup and service
+file: crates/ironafs-client/src/mount.rs
+anchor: Self::start_mount(owner, config, Some(second), mint, random, cancel)?;
+change: Self::start_mount(owner, config, (!second.is_empty()).then_some(second), mint, random, cancel)?;
+package: ironafs-client
+test: mount::crossings::routes::single::configured_name_keeps_spaces_and_colons
+
+guard: prepare only the binding root for one name
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let target = (!single).then_some(second);
+change: let target = Some(second);
+package: ironafs-client
+test: mount::crossings::routes::single::startup_claim_precedes_kind
+
+guard: claim the deadline after single startup preparation fails
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if single && prepared.is_err() {
+change: if false {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::failed_preparation_still_claims_the_deadline_and_unbinds
+
+guard: claim single startup before deciding the root kind
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.claim_crossing(request, &tickets)?;
+change: if single { root_directory(root, false)?; } self.claim_crossing(request, &tickets)?;
+package: ironafs-client
+test: mount::crossings::routes::single::startup_claim_precedes_kind
+
+guard: refuse a single file root even with a clean drain
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if single {
+change: if false {
+package: ironafs-client
+test: mount::crossings::routes::single::startup_claim_precedes_kind
+
+guard: discard the trial binding when startup fails
+file: crates/ironafs-client/src/mount.rs
+anchor: .inspect_err(|_| owner.unbind_routes())?;
+change: .inspect_err(|_| ())?;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::failed_preparation_still_claims_the_deadline_and_unbinds
+
+guard: file OPEN requires accepted lookup authority even at the binding root
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: let identity = tables.open_identity(node, kind)?;
+change: let identity = tables.identity(node)?;
+package: ironafs-client
+test: mount::crossings::routes::single::opening_needs_lookup_and_complete_values_even_on_bypass
+
+guard: carry opening into entry qualification for both open operations
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: Self::Caller(_, opened) => (opened.is_some(), None),
+change: Self::Caller(_, _) => (false, None),
+package: ironafs-client
+test: mount::crossings::routes::single::opening_needs_lookup_and_complete_values_even_on_bypass
+
+guard: opening requires the read-only value before address resolution
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: require_open_values: self.opening || self.handle.is_some(),
+change: require_open_values: self.handle.is_some(),
+package: ironafs-client
+test: mount::crossings::routes::single::opening_needs_lookup_and_complete_values_even_on_bypass
+
+guard: plan the single read range before the receipt
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: check_range(length)?;
+change: let _ = length;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_plans_range_and_id_before_qualification
+
+guard: validate the single object before beginning qualification
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: fs::FetchStatus::new(input.file)?;
+change: let _ = input.file;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_plans_range_and_id_before_qualification
+
+guard: retire an exclusively held file server even on entry refusal
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let retirement = self.retire_changed_file(evidence.server, None);
+change: let retirement = self.retire_changed_file(None, None);
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_retires_a_changed_server_or_address_even_on_refusal
+
+guard: retire an exclusively held file address even on address refusal
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.retire_changed_file(None, resolved)?;
+change: self.retire_changed_file(None, None)?;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_retires_a_changed_server_or_address_even_on_refusal
+
+guard: one name never follows a no-execute link
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: !self.single() && needs_mount_text(status)
+change: needs_mount_text(status)
+package: ironafs-client
+test: mount::crossings::routes::single::lookup_never_fetches_mount_text
+
+guard: claim the same no-text refusal for one name
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: if !self.ledger.follows(status.status) {
+change: if !super::super::needs_mount_text(status.status) {
+package: ironafs-client
+test: mount::crossings::routes::single::lookup_never_fetches_mount_text
+
+guard: check the size of a wrong-kind object before the single kind refusal
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: if single && status.status.kind() != expected && status.status.kind() != Link {
+change: if false {
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: apply single file size order during OPEN and READ
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: let single = self.crossing.as_ref().is_some_and(crossing::Ledger::single);
+change: let single = false;
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: replay file size order before the wrong-kind refusal
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: ObjectKind::File, self.ledger.single()
+change: ObjectKind::File, false
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: apply single size order to directory OPEN
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: operation.status_decision(status, ledger.single())?;
+change: operation.status_decision(status, false)?;
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: replay the size refusal at directory OPEN
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: operation.status_decision(status, self.ledger.single())?;
+change: operation.status_decision(status, false)?;
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: apply single size order to a directory holder
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: crossing::directory_plan(record, ledger.replaying_edge(), ledger.single())?
+change: crossing::directory_plan(record, ledger.replaying_edge(), false)?
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: replay the single directory holder size refusal
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: directory_plan(holder.record, replay, self.ledger.single())?
+change: directory_plan(holder.record, replay, false)?
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: allow the single status to retry its own crossing
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: || owner.single_trial() {
+change: {
+package: ironafs-client
+test: mount::crossings::routes::single::retry_own_crossing_once_but_never_a_crossed_parent
+
+guard: crossing the parent bars a retry before the next id
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.crossing_fence(earlier, call.cancel.as_ref())
+change: self.crossing_fence(&[], call.cancel.as_ref())
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_checks_parent_before_spending_another_call_id
+
+guard: a cancelled single status is not a crossed success
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && (!self.single_trial() || matches!(outcome, Outcome::Completed(_)))
+change: && true
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_does_not_retry_a_cancelled_status
+
+guard: a crossed malformed status cannot repeat
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && !bad_discard
+change: && true
+package: ironafs-client
+test: mount::crossings::routes::single::crossed_status_needs_a_decodable_reply_and_has_only_one_retry
+
+guard: a second crossing cannot trigger a third status
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && !call.retried
+change: && true
+package: ironafs-client
+test: mount::crossings::routes::single::crossed_status_needs_a_decodable_reply_and_has_only_one_retry
+
+guard: retain a single OPEN attribute error for the last check
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: if local_failure || matches!(outcome, Err(VfsError::Busy)) {
+change: if local_failure || matches!(outcome, Err(VfsError::Busy | VfsError::Protocol)) {
+package: ironafs-client
+test: mount::crossings::routes::single::invalid_time_still_holds_the_open_proof_through_claim
+
+guard: finish clears the previous single choice
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: trial.choices = [None; 2];
+change: let _ = trial.choices;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_drops_old_choices_and_rejects_a_missing_one
+
+guard: a missing sole choice is not a fresh bypass
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: !trial.choices.iter().flatten().eq(&ledger.routes)
+change: !ledger.routes.is_empty() && !trial.choices.iter().flatten().eq(&ledger.routes)
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_drops_old_choices_and_rejects_a_missing_one

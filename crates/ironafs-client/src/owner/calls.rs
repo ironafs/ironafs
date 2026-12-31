@@ -199,14 +199,14 @@ pub(super) enum PublicationEnd {
 pub(super) enum ListingFence<'a> {
     Legacy(&'a [Ticket]),
     Checked(&'a [Ticket]),
-    /// The startup binding root can repeat after a first-contact reset.
-    FirstRoot(&'a [Ticket]),
+    /// The binding root and single-name trial statuses can repeat behind the prefix fence.
+    RetryChecked(&'a [Ticket]),
 }
 
 impl<'a> ListingFence<'a> {
     fn earlier(self) -> &'a [Ticket] {
         match self {
-            Self::Legacy(tickets) | Self::Checked(tickets) | Self::FirstRoot(tickets) => tickets,
+            Self::Legacy(tickets) | Self::Checked(tickets) | Self::RetryChecked(tickets) => tickets,
         }
     }
 }
@@ -403,15 +403,18 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let verdict = self.verdict(&call, &outcome, fence.earlier());
         let bad_discard = verdict.is_err()
             && matches!(&outcome, Outcome::Completed(reply) if !fits(&reply.bytes));
-        if matches!(fence, ListingFence::Legacy(_) | ListingFence::FirstRoot(_))
-            && !self.route_vetoed(call.id)
+        if matches!(
+            fence,
+            ListingFence::Legacy(_) | ListingFence::RetryChecked(_)
+        ) && !self.route_vetoed(call.id)
+            && (!self.single_trial() || matches!(outcome, Outcome::Completed(_)))
             && !bad_discard
             && matches!(verdict, Err(CallError::Stale))
             && call.planning.is_none()
             && !call.retried
             && call.ticket.is_some()
         {
-            if let ListingFence::FirstRoot(earlier) = fence
+            if let ListingFence::RetryChecked(earlier) = fence
                 && let Err(error) = self.crossing_fence(earlier, call.cancel.as_ref())
             {
                 return Some(Err(match error {
