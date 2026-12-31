@@ -276,6 +276,13 @@ impl Place<'_> {
 /// A single active request can qualify one name at a time.
 #[derive(Debug)]
 pub struct Routes<'a, 'names, const N: usize> {
+    // Drop kept storage before the active request's receipts.
+    store: RouteStore<'a, 'names, N>,
+    active: Option<ActiveRequest<'a>>,
+}
+
+#[derive(Debug)]
+struct RouteStore<'a, 'names, const N: usize> {
     places: [Place<'a>; N],
     account: &'a Account,
     scope: RouteScope,
@@ -322,53 +329,119 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
             return Err(VfsError::OutOfRange);
         }
         Ok(Self {
-            places: core::array::from_fn(|_| Place::default()),
-            account,
-            scope,
-            names,
-            peer,
-            sending_mark,
-            owner,
-            file_period: None,
-            retired_file: None,
-            serial: 0,
-            closing: false,
+            store: RouteStore {
+                places: core::array::from_fn(|_| Place::default()),
+                account,
+                scope,
+                names,
+                peer,
+                sending_mark,
+                owner,
+                file_period: None,
+                retired_file: None,
+                serial: 0,
+                closing: false,
+            },
+            active: None,
         })
     }
 
-    /// Opens one request after the owner funds its fresh room in this account.
-    /// Use startup mode until startup qualification is complete. Hold the
-    /// fresh receipt and safety room throughout. Request drop releases
-    /// staging and every borrow.
-    pub fn request<'r>(
-        &'r mut self,
-        _fresh: &'r Reservation<'a>,
+    /// Begins one request with its fresh receipt. Fund fresh and safety room
+    /// in this store's account before calling. Use startup mode until startup
+    /// qualification is complete.
+    /// Closing still permits a request record for checks and settlement.
+    ///
+    /// # Errors
+    /// If a request is already active, defeat it, cancel its candidate and
+    /// clear its borrows. Return the incoming receipt. The owner must stop
+    /// work on the defeated request and finish it to recover its receipt.
+    pub fn begin_request(
+        &mut self,
+        fresh: Reservation<'a>,
         mode: RequestMode,
-    ) -> Request<'r, 'a, 'names, N> {
-        for place in &mut self.places {
-            place.borrow = None;
+    ) -> Result<(), Reservation<'a>> {
+        if let Some(active) = self.active.as_mut() {
+            active.defeat();
+            self.store.clear_borrows();
+            return Err(fresh);
         }
-        Request {
-            routes: self,
+        self.active = Some(ActiveRequest {
             mode,
             staging: None,
             pending: None,
             end: None,
             defeated: false,
+            fresh,
+        });
+        Ok(())
+    }
+
+    /// Gives a short-lived view of the active request. Its state persists
+    /// between views until the owner finishes the request.
+    ///
+    /// # Errors
+    /// Stale if there is no active request.
+    pub fn request(&mut self) -> Result<Request<'_, 'a, 'names, N>, VfsError> {
+        let active = self.active.as_mut().ok_or(VfsError::Stale)?;
+        Ok(Request {
+            routes: &mut self.store,
+            active,
+        })
+    }
+
+    /// Clears staging and all borrows and returns the active fresh receipt,
+    /// if any. Call after settling or discarding the reply. Free the owner's
+    /// fresh storage before dropping the receipt.
+    pub fn finish_request(&mut self) -> Option<Reservation<'a>> {
+        let mut active = self.active.take()?;
+        active.cancel_candidate();
+        self.store.clear_borrows();
+        Some(active.fresh)
+    }
+
+    /// Latches Closing and cancels active staging before freeing retained
+    /// pairs. Use this operation on stop as well.
+    pub fn close(&mut self) {
+        self.store.close(self.active.as_mut());
+    }
+
+    /// Ends pairs on a retired connection. Defeats affected active work
+    /// before freeing. Retire the live link first, after write for deferred
+    /// kinds. A matched abort leaves the link and pairs alone. Never publish
+    /// that connection as live again.
+    pub fn retire_link(&mut self, connection: u64) {
+        self.store.retire_link(connection, self.active.as_mut());
+    }
+}
+
+impl<const N: usize> RouteStore<'_, '_, N> {
+    fn clear_borrows(&mut self) {
+        for place in &mut self.places {
+            place.borrow = None;
         }
     }
 
-    /// Sets Closing before freeing every pair.
-    pub fn close(&mut self) {
+    fn close(&mut self, active: Option<&mut ActiveRequest<'_>>) {
         self.closing = true;
+        if let Some(active) = active {
+            active.defeat();
+        }
         for place in &mut self.places {
             place.kept = None;
         }
     }
 
-    /// Frees pairs on a retired connection. The owner retires the link first
-    /// and must never publish that connection as live again.
-    pub fn retire_link(&mut self, connection: u64) {
+    fn retire_link(&mut self, connection: u64, active: Option<&mut ActiveRequest<'_>>) {
+        if let Some(active) = active
+            && (self.places.iter().any(|place| {
+                place.borrow.is_some()
+                    && place.pair().is_some_and(|pair| pair.uses_link(connection))
+            }) || active
+                .pending
+                .is_some_and(|sent| sent.call.ticket.link.connection == connection))
+        {
+            active.defeat();
+        }
         if self.file_period.is_some_and(|(file, _)| file == connection) {
             self.file_period = None;
             self.retired_file = Some(connection);
@@ -387,16 +460,35 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
     }
 }
 
-/// The active request's route borrows and optional staging receipt. A
-/// borrow never carries a copy of the pair.
+/// A temporary view of the active route request. The owner can borrow it
+/// again between calls and ends the request with [`Routes::finish_request`].
 #[derive(Debug)]
 pub struct Request<'r, 'a, 'names, const N: usize> {
-    routes: &'r mut Routes<'a, 'names, N>,
+    routes: &'r mut RouteStore<'a, 'names, N>,
+    active: &'r mut ActiveRequest<'a>,
+}
+
+#[derive(Debug)]
+struct ActiveRequest<'a> {
     mode: RequestMode,
     staging: Option<Reservation<'a>>,
     pending: Option<Pending>,
     end: Option<BootDeadline>,
     defeated: bool,
+    fresh: Reservation<'a>,
+}
+
+impl ActiveRequest<'_> {
+    fn defeat(&mut self) -> VfsError {
+        self.defeated = true;
+        self.cancel_candidate();
+        VfsError::Stale
+    }
+
+    fn cancel_candidate(&mut self) {
+        self.pending = None;
+        self.staging = None;
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -411,16 +503,16 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
     /// refusal. Startup never stages or keeps a pair.
     #[must_use]
     pub fn stage(&mut self) -> bool {
-        if self.mode == RequestMode::Startup
+        if self.active.mode == RequestMode::Startup
             || self.routes.closing
-            || self.defeated
-            || self.staging.is_some()
-            || self.pending.is_some()
+            || self.active.defeated
+            || self.active.staging.is_some()
+            || self.active.pending.is_some()
         {
             return false;
         }
-        self.staging = self.routes.account.reserve(SLOT_BYTES).ok();
-        self.staging.is_some()
+        self.active.staging = self.routes.account.reserve(SLOT_BYTES).ok();
+        self.active.staging.is_some()
     }
 
     /// Records every successful entry hand-off, including fresh fallback
@@ -441,18 +533,18 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             return Err(VfsError::Interrupted);
         }
         let Some(name) = self.routes.index(key) else {
-            return Err(self.defeat());
+            return Err(self.active.defeat());
         };
-        if self.defeated || entry.first_sent.is_none() {
-            return Err(self.defeat());
+        if self.active.defeated || entry.first_sent.is_none() {
+            return Err(self.active.defeat());
         }
-        if let Some(sent) = self.pending {
+        if let Some(sent) = self.active.pending {
             if sent.name != name || sent.call != *entry {
-                return Err(self.defeat());
+                return Err(self.active.defeat());
             }
             return Ok(sent.serial);
         }
-        let serial = if self.staging.is_some() {
+        let serial = if self.active.staging.is_some() {
             self.routes.serial.checked_add(1).map(|serial| {
                 self.routes.serial = serial;
                 RouteSerial(serial)
@@ -461,9 +553,9 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             None
         };
         if serial.is_none() {
-            self.staging = None;
+            self.active.staging = None;
         }
-        self.pending = Some(Pending {
+        self.active.pending = Some(Pending {
             serial,
             name,
             call: *entry,
@@ -471,17 +563,10 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         Ok(serial)
     }
 
-    fn defeat(&mut self) -> VfsError {
-        self.defeated = true;
-        self.cancel_candidate();
-        VfsError::Stale
-    }
-
     /// Cancels the entire qualification. Call when discarding the entry
     /// and address work. Continue to check a fresh hand-off until it settles.
     pub fn cancel_candidate(&mut self) {
-        self.pending = None;
-        self.staging = None;
+        self.active.cancel_candidate();
     }
 
     /// Checks current authority and the settled entry ticket before deciding
@@ -504,13 +589,13 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
     }
 
     fn settled_index(&mut self, entry: &Entry<'_>) -> Result<usize, RouteError> {
-        if let Some(sent) = self.pending
+        if let Some(sent) = self.active.pending
             && self.routes.index(entry.key) == Some(sent.name)
             && entry.call == sent.call
         {
             return Ok(sent.name);
         }
-        Err(RouteError::Request(self.defeat()))
+        Err(RouteError::Request(self.active.defeat()))
     }
 
     /// Settles the qualification after checking both replies and their
@@ -544,11 +629,11 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         allocate: impl FnOnce(&'a Account, usize) -> Result<(Vec<Pair>, Allocation<'a>), ReserveError>,
     ) -> Result<bool, RouteError> {
         let checked = self.check(live, deadline);
-        let staging = self.staging.take();
+        let staging = self.active.staging.take();
         let index = checked
             .map_err(RouteError::Request)
             .and_then(|_| self.settled_index(&replies.entry));
-        let pending = self.pending.take();
+        let pending = self.active.pending.take();
         let index = index?;
         self.compare_entry(
             index,
@@ -654,7 +739,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             || !address.call.matches(live)
             || !ordered
         {
-            return Err(RouteError::Request(self.defeat()));
+            return Err(RouteError::Request(self.active.defeat()));
         }
         if address.peer != self.routes.peer {
             return Err(RouteError::Request(VfsError::Offline));
@@ -743,7 +828,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             }
         }
         let (now, _) = checked.map_err(RouteError::Request)?;
-        if self.mode == RequestMode::Startup {
+        if self.active.mode == RequestMode::Startup {
             return Ok(None);
         }
         let Some(index) = self.routes.index(key) else {
@@ -767,7 +852,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             return if decision == Err(RouteError::Identity(refusal)) {
                 Err(RouteError::Identity(refusal))
             } else {
-                Err(RouteError::Request(self.defeat()))
+                Err(RouteError::Request(self.active.defeat()))
             };
         }
         let refusal = match decision {
@@ -780,7 +865,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             return Ok(None);
         };
         place.borrow = Some(Borrow { serial, refusal });
-        Self::cap(&mut self.end, end);
+        Self::cap(&mut self.active.end, end);
         decision.map(|()| Some(serial))
     }
 
@@ -811,8 +896,8 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
     ) -> Result<(BootInstant, BootDeadline), VfsError> {
         self.observe(live);
         let now = live.sample.ok_or(VfsError::TimedOut)?.boot;
-        if self.end.is_some_and(|end| end.has_passed(now)) {
-            self.defeat();
+        if self.active.end.is_some_and(|end| end.has_passed(now)) {
+            self.active.defeat();
         }
         if deadline.has_passed(now) {
             return Err(VfsError::TimedOut);
@@ -820,10 +905,13 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         if self.routes.closing {
             return Err(VfsError::Interrupted);
         }
-        if self.defeated {
+        if self.active.defeated {
             return Err(VfsError::Stale);
         }
-        Ok((now, self.end.map_or(deadline, |end| deadline.min(end))))
+        Ok((
+            now,
+            self.active.end.map_or(deadline, |end| deadline.min(end)),
+        ))
     }
 
     fn cap(bound: &mut Option<BootDeadline>, end: BootDeadline) {
@@ -856,44 +944,22 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             .ok_or(VfsError::Stale)
     }
 
-    /// Gives up staging and ends all retention on Closing.
-    pub fn close(&mut self) {
-        self.defeat();
-        self.routes.close();
-    }
-
-    /// Fences dependent work before freeing on stop.
-    pub fn stop(&mut self) {
-        self.close();
-    }
-
-    /// Ends pairs on a retired location or file link. The owner first
-    /// retires the live link, after write for deferred kinds. A matched
-    /// abort leaves the link and pairs alone.
-    pub fn retire_link(&mut self, connection: u64) {
-        if self.routes.places.iter().any(|place| {
-            place.borrow.is_some() && place.pair().is_some_and(|pair| pair.uses_link(connection))
-        }) || self
-            .pending
-            .is_some_and(|sent| sent.call.ticket.link.connection == connection)
-        {
-            self.defeat();
-        }
-        self.routes.retire_link(connection);
-    }
-
     fn observe(&mut self, live: &LiveRoute) {
         if live.scope != self.routes.scope || live.owner != self.routes.owner {
-            self.close();
+            self.routes.close(Some(self.active));
             return;
         }
-        if self.pending.is_some_and(|sent| !sent.call.matches(live)) {
-            self.defeat();
+        if self
+            .active
+            .pending
+            .is_some_and(|sent| !sent.call.matches(live))
+        {
+            self.active.defeat();
         }
         if let Some((prior, period)) = self.routes.file_period
             && period != live.fence.period
         {
-            self.retire_link(prior);
+            self.routes.retire_link(prior, Some(self.active));
         }
         if let Some(file) = live.file
             && Some(file.link.identity.connection) != self.routes.retired_file
@@ -912,21 +978,12 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
                 if place.ended || place.pair().is_none_or(|pair| pair.serial != borrow.serial) {
                     defeated = true;
                 } else if let Some(end) = end {
-                    Self::cap(&mut self.end, end);
+                    Self::cap(&mut self.active.end, end);
                 }
             }
         }
         if defeated {
-            self.defeat();
-        }
-    }
-}
-
-impl<const N: usize> Drop for Request<'_, '_, '_, N> {
-    fn drop(&mut self) {
-        self.cancel_candidate();
-        for place in &mut self.routes.places {
-            place.borrow = None;
+            self.active.defeat();
         }
     }
 }

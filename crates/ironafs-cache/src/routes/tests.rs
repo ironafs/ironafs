@@ -3,6 +3,7 @@
 
 //! Kept-route decisions under caller-supplied samples and checked replies.
 
+mod lifecycle;
 mod qualification;
 
 use super::*;
@@ -140,6 +141,25 @@ fn routes(account: &Account, mark: u64) -> Routes<'_, 'static, 2> {
 }
 
 #[track_caller]
+fn start_request<'r, 'a, 'names, const N: usize>(
+    routes: &'r mut Routes<'a, 'names, N>,
+    fresh: Reservation<'a>,
+    mode: RequestMode,
+) -> Request<'r, 'a, 'names, N> {
+    routes.begin_request(fresh, mode).unwrap();
+    routes.request().unwrap()
+}
+
+#[track_caller]
+fn restart_request<'r, 'a, 'names, const N: usize>(
+    routes: &'r mut Routes<'a, 'names, N>,
+    mode: RequestMode,
+) -> Request<'r, 'a, 'names, N> {
+    let fresh = routes.finish_request().unwrap();
+    start_request(routes, fresh, mode)
+}
+
+#[track_caller]
 fn install<const N: usize>(
     request: &mut Request<'_, '_, '_, N>,
     input: &Replies<'_>,
@@ -218,7 +238,7 @@ fn startup_empty_and_each_key_field_checked() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let now = live(5 * SECOND);
     let identity = IdentityCheck::new(false);
     let end = deadline(u64::MAX);
@@ -293,7 +313,7 @@ fn immutable_stamps_and_sending_mark() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 29 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let input = replies(ROOT, 1, SECOND);
     let now = live(5 * SECOND);
     let serial = install(&mut request, &input, &now).unwrap().unwrap();
@@ -334,13 +354,13 @@ fn three_second_margin_and_no_hit_renewal() {
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
     let serial = {
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         install(&mut request, &replies(ROOT, 1, SECOND), &live(4 * SECOND))
             .unwrap()
             .unwrap()
     };
     assert_eq!(
-        routes.request(&fresh, RequestMode::Serving).select(
+        restart_request(&mut routes, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &live(28 * SECOND - 1),
@@ -349,7 +369,7 @@ fn three_second_margin_and_no_hit_renewal() {
         Ok(Some(serial))
     );
     assert_eq!(
-        routes.request(&fresh, RequestMode::Serving).select(
+        restart_request(&mut routes, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &live(28 * SECOND),
@@ -358,7 +378,7 @@ fn three_second_margin_and_no_hit_renewal() {
         Ok(Some(serial))
     );
     assert_eq!(
-        routes.request(&fresh, RequestMode::Serving).select(
+        restart_request(&mut routes, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &live(28 * SECOND + 1),
@@ -367,7 +387,7 @@ fn three_second_margin_and_no_hit_renewal() {
         Ok(None)
     );
     assert_eq!(
-        routes.request(&fresh, RequestMode::Serving).select(
+        restart_request(&mut routes, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &live(31 * SECOND),
@@ -376,7 +396,7 @@ fn three_second_margin_and_no_hit_renewal() {
         Ok(None)
     );
     assert_eq!(
-        routes.request(&fresh, RequestMode::Serving).select(
+        restart_request(&mut routes, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &live(31 * SECOND + 1),
@@ -395,9 +415,11 @@ fn checked_pair_admission_refusals() {
     let input = replies(ROOT, 1, SECOND);
     let addr = input.address.unwrap();
     let entry = input.entry;
+    let mut fresh = Some(fresh);
     let mut refuses = |broken: &Replies<'_>, expected, why| {
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh.take().unwrap(), RequestMode::Serving);
         assert_admission(&mut request, broken, &now, expected, why);
+        fresh = routes.finish_request();
     };
     let offline = Err(RouteError::Request(VfsError::Offline));
     let stale = Err(RouteError::Request(VfsError::Stale));
@@ -451,7 +473,7 @@ fn checked_pair_admission_refusals() {
     broken = replies(OTHER, 2, SECOND);
     broken.check.binding = None;
     refuses(&broken, offline, "binding site");
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh.unwrap(), RequestMode::Serving);
     assert_eq!(
         install(&mut request, &input, &LiveRoute { file: None, ..now }),
         Ok(None),
@@ -477,7 +499,7 @@ fn first_send_order_and_borrow_prevent_wrong_replacement() {
     let initial = replies(ROOT, 1, 3 * SECOND);
     let later = replies(ROOT, 2, 3 * SECOND);
     let serial = {
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let first = install(&mut request, &initial, &now).unwrap().unwrap();
         let next = install(&mut request, &later, &now).unwrap().unwrap();
         assert_ne!(next, first);
@@ -502,7 +524,7 @@ fn first_send_order_and_borrow_prevent_wrong_replacement() {
         );
         next
     };
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = restart_request(&mut routes, RequestMode::Serving);
     assert_eq!(
         request.select(
             key(ROOT),
@@ -630,7 +652,7 @@ fn assert_fence(changed: &LiveRoute, why: &str) {
     let now = live(5 * SECOND);
     let next = live(6 * SECOND);
     let mut routes = routes(&account, 100 * SECOND);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     install_and_borrow_root(&mut request, &now, deadline(u64::MAX));
     let error = if changed.sample.is_none() {
         VfsError::TimedOut
@@ -642,9 +664,9 @@ fn assert_fence(changed: &LiveRoute, why: &str) {
         Err(error),
         "{why}"
     );
-    drop(request);
+    let fresh = routes.finish_request().unwrap();
     assert_eq!(
-        routes.request(&fresh, RequestMode::Serving).select(
+        start_request(&mut routes, fresh, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &next,
@@ -662,7 +684,7 @@ fn two_names_use_the_earliest_borrow_without_count_fence() {
         let mut routes = routes(&account, 100 * SECOND);
         let fresh = account.reserve(64).unwrap();
         let now = live(5 * SECOND);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let first = install(&mut request, &replies(ROOT, 1, root_sent), &now)
             .unwrap()
             .unwrap();
@@ -722,7 +744,6 @@ fn stop_closing_and_link_retirement_fence_before_freeing() {
         Retire,
     }
     let account = Account::new(4096);
-    let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     for (why, ending) in [
         ("close", End::Close),
@@ -730,8 +751,9 @@ fn stop_closing_and_link_retirement_fence_before_freeing() {
         ("retire", End::Retire),
     ] {
         let mut routes = routes(&account, 100 * SECOND);
+        let fresh = account.reserve(64).unwrap();
         let base = account.reserved();
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let serial = install(&mut request, &replies(ROOT, 1, SECOND), &now)
             .unwrap()
             .unwrap();
@@ -747,11 +769,11 @@ fn stop_closing_and_link_retirement_fence_before_freeing() {
             VfsError::Interrupted
         };
         match ending {
-            End::Close => request.close(),
-            End::Stop => request.stop(),
-            End::Retire => request.retire_link(30),
+            End::Close | End::Stop => routes.close(),
+            End::Retire => routes.retire_link(30),
         }
         assert_eq!(account.reserved(), base, "{why}");
+        let mut request = routes.request().unwrap();
         assert_eq!(
             request.check(&now, deadline(120 * SECOND)),
             Err(expected),
@@ -816,12 +838,11 @@ fn byte_room_keeps_fresh_priority_and_releases_staging() {
     let mut routes = routes(&account, 100 * SECOND);
     let base = account.reserved();
     let fresh = account.reserve(account.ceiling() - base - 239).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     assert!(!request.stage());
-    drop(request);
-    drop(fresh);
+    drop(routes.finish_request().unwrap());
     let fresh = account.reserve(account.ceiling() - base - 240).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     assert!(request.stage());
     assert!(!request.stage());
     request.cancel_candidate();
@@ -839,8 +860,7 @@ fn byte_room_keeps_fresh_priority_and_releases_staging() {
     assert_eq!(request.admit(&input, &now, end), Ok(false), "slot room");
     assert_eq!(request.check(&now, end), Ok(end));
     assert_eq!(account.reserved(), account.ceiling() - 240);
-    drop(request);
-    drop(fresh);
+    drop(routes.finish_request().unwrap());
     drop(routes);
     drop(safety);
     assert_eq!(account.reserved(), 0);
@@ -854,7 +874,7 @@ fn failed_sample_between_replies_defeats_staged_candidate() {
     let fresh = account.reserve(64).unwrap();
     let base = account.reserved();
     let now = live(5 * SECOND);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let input = replies(ROOT, 1, SECOND);
     let first = stage_first_send(&mut request, &input.entry)
         .unwrap()
@@ -891,16 +911,16 @@ fn expiry_keeps_storage_until_selection() {
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
     let base = account.reserved();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     install_and_borrow_root(&mut request, &live(4 * SECOND), deadline(u64::MAX));
     assert_eq!(
         request.check(&live(31 * SECOND), deadline(120 * SECOND)),
         Err(VfsError::Stale)
     );
     assert_eq!(account.reserved(), base + 240);
-    drop(request);
+    let fresh = routes.finish_request().unwrap();
     assert_eq!(
-        routes.request(&fresh, RequestMode::Serving).select(
+        start_request(&mut routes, fresh, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &live(31 * SECOND),
@@ -917,7 +937,7 @@ fn borrowed_pair_checks_file_identity_and_survives_handle_difference() {
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let serial = install_and_borrow_root(&mut request, &now, deadline(u64::MAX));
     let pair = request
         .pair(key(ROOT), serial, &now, deadline(120 * SECOND))
@@ -943,9 +963,9 @@ fn borrowed_pair_checks_file_identity_and_survives_handle_difference() {
         .entry(pair.values()),
         Err(IdentityRefusal::Open)
     );
-    drop(request);
+    let fresh = routes.finish_request().unwrap();
     assert_eq!(
-        routes.request(&fresh, RequestMode::Serving).select(
+        start_request(&mut routes, fresh, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &now,
@@ -961,7 +981,7 @@ fn changing_mount_scope_stops_and_period_loss_requires_a_new_file_link() {
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     install_and_borrow_root(&mut request, &now, deadline(u64::MAX));
     let changed = LiveRoute {
         fence: Fence {
@@ -974,8 +994,8 @@ fn changing_mount_scope_stops_and_period_loss_requires_a_new_file_link() {
         request.check(&changed, deadline(120 * SECOND)),
         Err(VfsError::Stale)
     );
-    drop(request);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let fresh = routes.finish_request().unwrap();
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     assert_eq!(
         install(&mut request, &replies(ROOT, 1, 2 * SECOND), &changed),
         Ok(None)
@@ -1014,7 +1034,7 @@ fn network_change_blocks_the_next_hand_off_even_without_a_borrow() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let now = live(5 * SECOND);
     let input = replies(ROOT, 1, SECOND);
     stage_first_send(&mut request, &input.entry)
@@ -1035,7 +1055,7 @@ fn repeated_first_send_keeps_the_serial() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let input = replies(ROOT, 1, SECOND);
     let first = stage_first_send(&mut request, &input.entry)
         .unwrap()
@@ -1055,7 +1075,7 @@ fn boot_expiry_counts_sleep() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let now = live(5 * SECOND);
     install_and_borrow_root(&mut request, &now, deadline(u64::MAX));
     let mut suspended = stamp(31 * SECOND);
@@ -1076,7 +1096,7 @@ fn live_link_to_a_nonconfigured_peer_cannot_admit() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let wrong_peer = SocketAddr::new(PEER.ip(), 7001);
     let now = LiveRoute {
         file: Some(FileRouteLink {
@@ -1102,7 +1122,7 @@ fn selection_at_maximum_boot_sample_times_out_at_the_request_deadline() {
     let old = u64::MAX - 30 * SECOND;
     let now = live_with_max_permits(old + 2 * SECOND);
     install(
-        &mut routes.request(&fresh, RequestMode::Serving),
+        &mut start_request(&mut routes, fresh, RequestMode::Serving),
         &replies(ROOT, 1, old),
         &now,
     )
@@ -1113,7 +1133,7 @@ fn selection_at_maximum_boot_sample_times_out_at_the_request_deadline() {
         ..now
     };
     assert_eq!(
-        routes.request(&fresh, RequestMode::Serving).select(
+        restart_request(&mut routes, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &equality,
@@ -1133,7 +1153,7 @@ fn ipv6_peer_keeps_its_family_address_and_port() {
     let mut routes =
         Routes::<1>::new(&account, scope(), &[ROOT], 10, peer, deadline(100 * SECOND)).unwrap();
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let mut input = replies(ROOT, 1, SECOND);
     input.address.as_mut().unwrap().peer = peer;
     let now = LiveRoute {
@@ -1165,14 +1185,15 @@ fn deadline_wins_after_route_end_and_close() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let now = live(5 * SECOND);
     install_and_borrow_root(&mut request, &now, deadline(u64::MAX));
     assert_eq!(
         request.check(&live(32 * SECOND), deadline(32 * SECOND)),
         Err(VfsError::TimedOut)
     );
-    request.close();
+    routes.close();
+    let mut request = routes.request().unwrap();
     assert_eq!(
         request.check(&live(32 * SECOND), deadline(32 * SECOND)),
         Err(VfsError::TimedOut)
@@ -1186,7 +1207,7 @@ fn fresh_hand_off_is_fenced_without_candidate_room() {
     let fresh = account
         .reserve(account.ceiling() - account.reserved())
         .unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     assert!(!request.stage());
     let input = replies(ROOT, 1, SECOND);
     assert_eq!(request.first_send(key(ROOT), &input.entry.call), Ok(None));
@@ -1207,7 +1228,7 @@ fn each_permit_caps_selection_and_later_work_without_renewing() {
         let mut routes = routes(&account, 100 * SECOND);
         let fresh = account.reserve(64).unwrap();
         let now = live(5 * SECOND);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let serial = install(&mut request, &replies(ROOT, 1, SECOND), &now)
             .unwrap()
             .unwrap();
@@ -1254,8 +1275,8 @@ fn each_permit_caps_selection_and_later_work_without_renewing() {
             );
         }
 
-        drop(request);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let fresh = routes.finish_request().unwrap();
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         assert_eq!(
             request.select(key(ROOT), identity, &exact, original),
             Ok(Some(serial))
@@ -1276,7 +1297,7 @@ fn each_permit_caps_selection_and_later_work_without_renewing() {
         );
         assert_eq!(account.reserved(), 64 + 240, "file={is_file}, cancelled");
         assert!(
-            request.pending.is_none(),
+            request.active.pending.is_none(),
             "file={is_file}, hand-off cleared"
         );
         assert!(
@@ -1287,8 +1308,8 @@ fn each_permit_caps_selection_and_later_work_without_renewing() {
             "file={is_file}, pair access denied"
         );
 
-        drop(request);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let fresh = routes.finish_request().unwrap();
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         assert_eq!(
             request.select(key(ROOT), identity, &at_cap, original),
             Ok(Some(serial)),
@@ -1308,7 +1329,7 @@ fn each_permit_expiry_refuses_admission_selection_and_use() {
         let end = deadline(20 * SECOND);
         let mut routes = routes(&account, 100 * SECOND);
 
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         stage_first_send(&mut request, &input.entry)
             .unwrap()
             .unwrap();
@@ -1323,9 +1344,9 @@ fn each_permit_expiry_refuses_admission_selection_and_use() {
             "file={is_file}, admit"
         );
         assert_eq!(account.reserved(), 64);
-        drop(request);
+        let fresh = routes.finish_request().unwrap();
 
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         install(&mut request, &input, &now).unwrap().unwrap();
         assert_eq!(
             request.select(key(ROOT), IdentityCheck::new(false), &expired, end),
@@ -1351,7 +1372,7 @@ fn second_selection_and_claim_share_deadline_stop_and_stale_priority() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let now = live(5 * SECOND);
     let end = deadline(32 * SECOND);
     install_and_borrow_root(&mut request, &now, end);
@@ -1366,7 +1387,8 @@ fn second_selection_and_claim_share_deadline_stop_and_stale_priority() {
         second(&mut request, &live(31 * SECOND)),
         Err(RouteError::Request(VfsError::Stale))
     );
-    request.stop();
+    routes.close();
+    let mut request = routes.request().unwrap();
     assert_eq!(
         second(&mut request, &live(31 * SECOND)),
         Err(RouteError::Request(VfsError::Interrupted))
@@ -1398,24 +1420,24 @@ fn startup_settles_fresh_without_charging_or_exposing_pairs() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Startup);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Startup);
     let input = replies(ROOT, 1, SECOND);
     let now = live(5 * SECOND);
     let end = deadline(20 * SECOND);
     assert!(!request.stage());
     assert_eq!(request.first_send(key(ROOT), &input.entry.call), Ok(None));
     assert_eq!(request.admit(&input, &now, end), Ok(false));
-    drop(request);
+    let fresh = routes.finish_request().unwrap();
     assert_eq!(account.reserved(), 64);
     let serial = install(
-        &mut routes.request(&fresh, RequestMode::Serving),
+        &mut start_request(&mut routes, fresh, RequestMode::Serving),
         &input,
         &now,
     )
     .unwrap()
     .unwrap();
     assert_eq!(
-        routes.request(&fresh, RequestMode::Startup).select(
+        restart_request(&mut routes, RequestMode::Startup).select(
             key(ROOT),
             IdentityCheck::new(false),
             &now,
@@ -1424,7 +1446,7 @@ fn startup_settles_fresh_without_charging_or_exposing_pairs() {
         Ok(None)
     );
     assert_eq!(
-        routes.request(&fresh, RequestMode::Serving).select(
+        restart_request(&mut routes, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &now,
@@ -1506,9 +1528,9 @@ fn serial_exhaustion_keeps_the_fresh_hand_off_fences() {
     ] {
         let account = Account::new(4096);
         let mut routes = routes(&account, 100 * SECOND);
-        routes.serial = u64::MAX;
+        routes.store.serial = u64::MAX;
         let fresh = account.reserve(64).unwrap();
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         assert!(request.stage());
         let input = replies(ROOT, 1, SECOND);
         let now = live(5 * SECOND);
@@ -1534,11 +1556,11 @@ fn exhausted_serial_and_staging_refusal_settle_fresh_when_unchanged() {
         let account = Account::new(512);
         let mut routes = routes(&account, 100 * SECOND);
         if exhausted {
-            routes.serial = u64::MAX;
+            routes.store.serial = u64::MAX;
         }
         let bytes = if exhausted { 64 } else { 273 };
         let fresh = account.reserve(bytes).unwrap();
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let input = replies(ROOT, 1, SECOND);
         let now = live(5 * SECOND);
         let end = deadline(20 * SECOND);
@@ -1547,9 +1569,9 @@ fn exhausted_serial_and_staging_refusal_settle_fresh_when_unchanged() {
         assert_eq!(request.admit(&input, &now, end), Ok(false));
         assert_eq!(request.check(&now, end), Ok(end));
         assert_eq!(account.reserved(), bytes);
-        drop(request);
+        let _fresh = routes.finish_request().unwrap();
         if exhausted {
-            assert_eq!(routes.serial, u64::MAX);
+            assert_eq!(routes.store.serial, u64::MAX);
         }
     }
 }
@@ -1559,7 +1581,7 @@ fn altered_retransmission_does_not_replace_the_hand_off() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let input = replies(ROOT, 1, SECOND);
     let mut altered = input.entry.call;
     altered.first_sent = Some(stamp(SECOND + 1));
@@ -1584,9 +1606,9 @@ fn altered_retransmission_does_not_replace_the_hand_off() {
 fn equal_boot_stamp_with_reversed_serial_cannot_replace() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
-    routes.serial = 8;
+    routes.store.serial = 8;
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let now = live(5 * SECOND);
     let first = install(&mut request, &replies(ROOT, 1, SECOND), &now)
         .unwrap()
@@ -1595,7 +1617,7 @@ fn equal_boot_stamp_with_reversed_serial_cannot_replace() {
     stage_first_send(&mut request, &second.entry)
         .unwrap()
         .unwrap();
-    request.pending.as_mut().unwrap().serial = Some(RouteSerial(8));
+    request.active.pending.as_mut().unwrap().serial = Some(RouteSerial(8));
     assert_eq!(
         request.admit(&second, &now, deadline(20 * SECOND)),
         Ok(false)
@@ -1616,7 +1638,7 @@ fn ended_pair_from_old_doubt_epoch_does_not_block_newer_hand_off() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     install(
         &mut request,
         &replies(ROOT, 1, 30 * SECOND),
@@ -1689,7 +1711,7 @@ fn each_unknown_open_value_alone_refuses_admission() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let now = live(5 * SECOND);
     for (field, observed) in [
         (
@@ -1718,7 +1740,6 @@ fn each_unknown_open_value_alone_refuses_admission() {
 fn address_ticket_fields_are_checked_independently() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
-    let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let input = replies(ROOT, 1, SECOND);
     for field in [
@@ -1748,7 +1769,8 @@ fn address_ticket_fields_are_checked_independently() {
             "address endpoint" => address.call.ticket.endpoint += 1,
             _ => panic!("unknown test field {field}"),
         }
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let fresh = account.reserve(64).unwrap();
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         assert_admission(
             &mut request,
             &broken,
@@ -1756,13 +1778,13 @@ fn address_ticket_fields_are_checked_independently() {
             Err(RouteError::Request(VfsError::Stale)),
             field,
         );
+        drop(routes.finish_request());
     }
 }
 
 #[test]
 fn admission_rejects_file_mismatches() {
     let account = Account::new(4096);
-    let fresh = account.reserve(64).unwrap();
     for field in [
         "qualified UUID",
         "live peer",
@@ -1786,7 +1808,8 @@ fn admission_rejects_file_mismatches() {
             _ => panic!("unknown test field {field}"),
         }
         let mut routes = routes(&account, 100 * SECOND);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let fresh = account.reserve(64).unwrap();
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         assert_admission(&mut request, &input, &now, Ok(None), field);
     }
 }
@@ -1794,7 +1817,6 @@ fn admission_rejects_file_mismatches() {
 #[test]
 fn each_live_identity_field_and_awake_sample_fences_the_first_selection() {
     let account = Account::new(4096);
-    let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     for field in [
         "location connection",
@@ -1827,14 +1849,15 @@ fn each_live_identity_field_and_awake_sample_fences_the_first_selection() {
             _ => panic!("unknown test field {field}"),
         }
         let mut routes = routes(&account, 100 * SECOND);
+        let fresh = account.reserve(64).unwrap();
         install(
-            &mut routes.request(&fresh, RequestMode::Serving),
+            &mut start_request(&mut routes, fresh, RequestMode::Serving),
             &replies(ROOT, 1, SECOND),
             &now,
         )
         .unwrap()
         .unwrap();
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = restart_request(&mut routes, RequestMode::Serving);
         assert_eq!(
             request.select(
                 key(ROOT),
@@ -1854,7 +1877,7 @@ fn wrong_first_owner_stops_the_store() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let end = deadline(20 * SECOND);
     let now = live(5 * SECOND);
     assert_eq!(
@@ -1871,13 +1894,13 @@ fn matching_serial_needs_a_borrow_from_this_request() {
     let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let serial = install(
-        &mut routes.request(&fresh, RequestMode::Serving),
+        &mut start_request(&mut routes, fresh, RequestMode::Serving),
         &replies(ROOT, 1, SECOND),
         &now,
     )
     .unwrap()
     .unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = restart_request(&mut routes, RequestMode::Serving);
     assert_eq!(
         request
             .pair(key(ROOT), serial, &now, deadline(20 * SECOND))
@@ -1907,7 +1930,7 @@ fn hit_identity_refusal_preserves_the_deciding_pair_without_exposing_it() {
         let fresh = account.reserve(64).unwrap();
         let now = live(5 * SECOND);
         let end = deadline(50 * SECOND);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let serial = install(&mut request, &replies(ROOT, 1, SECOND), &now)
             .unwrap()
             .unwrap();
@@ -1929,8 +1952,8 @@ fn hit_identity_refusal_preserves_the_deciding_pair_without_exposing_it() {
             VfsError::Stale
         );
         assert_eq!(request.check(&now, end), Ok(deadline(31 * SECOND)));
-        drop(request);
-        let mut next = routes.request(&fresh, RequestMode::Serving);
+        let fresh = routes.finish_request().unwrap();
+        let mut next = start_request(&mut routes, fresh, RequestMode::Serving);
         assert_eq!(
             next.select(key(ROOT), IdentityCheck::new(false), &now, end),
             Ok(Some(serial))
@@ -1956,7 +1979,7 @@ fn second_hit_and_admission_compare_the_current_binding_borrow() {
         binding: Some(values(1)),
         ..IdentityCheck::new(false)
     };
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     install(&mut request, &replies(OTHER, 2, SECOND), &now)
         .unwrap()
         .unwrap();
@@ -1996,7 +2019,7 @@ fn admission_reports_earlier_recorded_and_binding_refusals() {
     let earlier = [values(3)];
     let recorded = [VolumeId(3)];
     let binding = RouteValues::checked(VolumeId(1), 101, Some(OTHER_SITE));
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     for (check, reason) in [
         (
             IdentityCheck {
@@ -2061,7 +2084,7 @@ fn period_loss_releases_old_pair_and_only_defeated_staging() {
         let fresh = account.reserve(64).unwrap();
         let now = live(5 * SECOND);
         let end = deadline(20 * SECOND);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         install(&mut request, &replies(ROOT, 1, SECOND), &now)
             .unwrap()
             .unwrap();
@@ -2098,9 +2121,9 @@ fn period_loss_releases_old_pair_and_only_defeated_staging() {
         assert_eq!(account.reserved(), if borrow { 64 } else { 64 + 240 });
         let result = expected.map(|_| false).map_err(RouteError::Request);
         assert_eq!(request.admit(&second, &changed, end), result);
-        drop(request);
+        let fresh = routes.finish_request().unwrap();
         assert_eq!(
-            routes.request(&fresh, RequestMode::Serving).select(
+            start_request(&mut routes, fresh, RequestMode::Serving).select(
                 key(ROOT),
                 IdentityCheck::new(false),
                 &changed,
@@ -2118,7 +2141,7 @@ fn location_retirement_defeats_staged_entry_and_reclaims_idle_pairs() {
     let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let end = deadline(20 * SECOND);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     install(&mut request, &replies(ROOT, 1, SECOND), &now)
         .unwrap()
         .unwrap();
@@ -2130,12 +2153,13 @@ fn location_retirement_defeats_staged_entry_and_reclaims_idle_pairs() {
             .unwrap()
             .is_some()
     );
-    request.retire_link(20);
+    routes.retire_link(20);
+    let mut request = routes.request().unwrap();
     assert_eq!(account.reserved(), 64);
     assert_eq!(request.check(&now, end), Err(VfsError::Stale));
-    drop(request);
+    let fresh = routes.finish_request().unwrap();
     assert_eq!(
-        routes.request(&fresh, RequestMode::Serving).select(
+        start_request(&mut routes, fresh, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &now,
@@ -2144,16 +2168,17 @@ fn location_retirement_defeats_staged_entry_and_reclaims_idle_pairs() {
         Ok(None)
     );
     install(
-        &mut routes.request(&fresh, RequestMode::Serving),
+        &mut restart_request(&mut routes, RequestMode::Serving),
         &replies(ROOT, 1, SECOND),
         &now,
     )
     .unwrap()
     .unwrap();
+    let fresh = routes.finish_request().unwrap();
     routes.retire_link(20);
     assert_eq!(account.reserved(), 64);
     assert_eq!(
-        routes.request(&fresh, RequestMode::Serving).select(
+        start_request(&mut routes, fresh, RequestMode::Serving).select(
             key(ROOT),
             IdentityCheck::new(false),
             &now,
@@ -2162,18 +2187,17 @@ fn location_retirement_defeats_staged_entry_and_reclaims_idle_pairs() {
         Ok(None)
     );
     install(
-        &mut routes.request(&fresh, RequestMode::Serving),
+        &mut restart_request(&mut routes, RequestMode::Serving),
         &replies(ROOT, 1, SECOND),
         &now,
     )
     .unwrap()
     .unwrap();
+    let fresh = routes.finish_request().unwrap();
     routes.close();
     assert_eq!(account.reserved(), 64);
     assert_eq!(
-        routes
-            .request(&fresh, RequestMode::Serving)
-            .check(&now, end),
+        start_request(&mut routes, fresh, RequestMode::Serving).check(&now, end),
         Err(VfsError::Interrupted)
     );
 }
@@ -2184,7 +2208,7 @@ fn slot_constructor_failures_leave_only_fresh_charge() {
         let account = Account::new(4096);
         let mut routes = routes(&account, 100 * SECOND);
         let fresh = account.reserve(64).unwrap();
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let input = replies(ROOT, 1, SECOND);
         let now = live(5 * SECOND);
         let end = deadline(20 * SECOND);
@@ -2225,7 +2249,7 @@ fn total_route_charge_includes_two_pairs_and_only_one_stage() {
     assert_eq!(account.reserved(), 0);
     let fresh = account.reserve(0).unwrap();
     let now = live(5 * SECOND);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     install(&mut request, &replies(ROOT, 1, SECOND), &now)
         .unwrap()
         .unwrap();
@@ -2237,7 +2261,7 @@ fn total_route_charge_includes_two_pairs_and_only_one_stage() {
     assert!(request.stage());
     assert_eq!(account.reserved(), 720);
     assert!(!request.stage());
-    drop(request);
+    drop(routes.finish_request().unwrap());
     assert_eq!(account.reserved(), 480);
     routes.close();
     assert_eq!(account.reserved(), 0);
@@ -2249,7 +2273,7 @@ fn different_settled_entry_defeats_the_recorded_hand_off() {
     let account = Account::new(4096);
     let mut routes = routes(&account, 100 * SECOND);
     let fresh = account.reserve(64).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let input = replies(ROOT, 1, SECOND);
     let mut settled = input;
     let mut wrong_call = input.entry.call;
@@ -2272,7 +2296,6 @@ fn different_settled_entry_defeats_the_recorded_hand_off() {
 #[test]
 fn admission_requires_the_recorded_hand_off() {
     let account = Account::new(4096);
-    let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let end = deadline(20 * SECOND);
     for kind in [
@@ -2282,7 +2305,8 @@ fn admission_requires_the_recorded_hand_off() {
         "other configured name",
     ] {
         let mut routes = routes(&account, 100 * SECOND);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let fresh = account.reserve(64).unwrap();
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let mut input = replies(ROOT, 1, SECOND);
         input.check.open = Some(values(3));
         if kind != "missing" {
@@ -2306,24 +2330,25 @@ fn admission_requires_the_recorded_hand_off() {
 #[test]
 fn period_change_without_file_retires_old_pair_before_admission() {
     let account = Account::new(4096);
-    let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let end = deadline(20 * SECOND);
     for (why, retire_first) in [("period change", false), ("idle retirement", true)] {
         let mut routes = routes(&account, 100 * SECOND);
+        let fresh = account.reserve(64).unwrap();
         install(
-            &mut routes.request(&fresh, RequestMode::Serving),
+            &mut start_request(&mut routes, fresh, RequestMode::Serving),
             &replies(ROOT, 1, SECOND),
             &now,
         )
         .unwrap()
         .unwrap();
+        let fresh = routes.finish_request().unwrap();
         if retire_first {
             routes.retire_link(30);
-            assert_eq!(routes.file_period, None, "{why}");
+            assert_eq!(routes.store.file_period, None, "{why}");
             assert_eq!(account.reserved(), 64, "{why}");
         }
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let mut input = replies(ROOT, 1, 2 * SECOND);
         let sent = stage_first_send(&mut request, &input.entry);
         if retire_first {
@@ -2358,13 +2383,13 @@ fn period_change_without_file_retires_old_pair_before_admission() {
 }
 
 #[test]
-fn forgotten_request_cannot_lend_its_borrow_to_the_next_request() {
+fn finished_request_cannot_lend_its_borrow_to_the_next_request() {
     let account = Account::new(4096);
     let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let end = deadline(50 * SECOND);
     let mut routes = routes(&account, 100 * SECOND);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let serial = install(&mut request, &replies(ROOT, 1, SECOND), &now)
         .unwrap()
         .unwrap();
@@ -2372,8 +2397,8 @@ fn forgotten_request_cannot_lend_its_borrow_to_the_next_request() {
         request.select(key(ROOT), IdentityCheck::new(false), &now, end),
         Ok(Some(serial))
     );
-    core::mem::forget(request);
-    let mut next = routes.request(&fresh, RequestMode::Serving);
+    let fresh = routes.finish_request().unwrap();
+    let mut next = start_request(&mut routes, fresh, RequestMode::Serving);
     assert_eq!(
         next.pair(key(ROOT), serial, &now, end).unwrap_err(),
         VfsError::Stale
@@ -2392,11 +2417,11 @@ fn forgotten_request_cannot_lend_its_borrow_to_the_next_request() {
 #[test]
 fn invalid_first_send_defeats_the_request_even_without_staging() {
     let account = Account::new(4096);
-    let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     for (name, stamp) in [("unconfigured", Some(stamp(SECOND))), (ROOT, None)] {
         let mut routes = routes(&account, 100 * SECOND);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let fresh = account.reserve(64).unwrap();
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let mut input = replies(ROOT, 1, SECOND);
         input.entry.call.first_sent = stamp;
         assert_eq!(
@@ -2415,7 +2440,6 @@ fn invalid_first_send_defeats_the_request_even_without_staging() {
 #[test]
 fn entry_decision_orders_known_differences_completeness_and_site_identity() {
     let account = Account::new(4096);
-    let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let end = deadline(20 * SECOND);
     let offline = Err(RouteError::Request(VfsError::Offline));
@@ -2491,7 +2515,8 @@ fn entry_decision_orders_known_differences_completeness_and_site_identity() {
     ];
     for (label, observed, site, require_open_values, open, expected) in cases {
         let mut routes = routes(&account, 100 * SECOND);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let fresh = account.reserve(64).unwrap();
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let mut input = replies(OTHER, 2, SECOND);
         input.entry.values = observed;
         input.entry.site = site.then_some(0);
@@ -2518,7 +2543,7 @@ fn optional_read_only_does_not_prevent_qualified_fresh_use() {
     let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let mut routes = routes(&account, 100 * SECOND);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let mut input = replies(OTHER, 2, SECOND);
     input.entry.values = RouteValues::checked(VolumeId(2), 0, Some(SITE));
     assert!(request.stage());
@@ -2546,7 +2571,7 @@ fn borrowed_serial_must_still_match_the_stored_pair_at_check() {
     let now = live(5 * SECOND);
     let end = deadline(20 * SECOND);
     let mut routes = routes(&account, 100 * SECOND);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let serial = install(&mut request, &replies(ROOT, 1, SECOND), &now)
         .unwrap()
         .unwrap();
@@ -2577,7 +2602,7 @@ fn one_volume_hit_checks_the_handles_read_write_id() {
     let now = live(5 * SECOND);
     let end = deadline(20 * SECOND);
     let mut routes = Routes::<1>::new(&account, scope(), &[ROOT], 10, PEER, end).unwrap();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     install(&mut request, &replies(ROOT, 1, SECOND), &now)
         .unwrap()
         .unwrap();
@@ -2600,7 +2625,7 @@ fn second_name_hit_checks_handle_and_binding_identities() {
     let mut routes = routes(&account, 100 * SECOND);
     let input = replies(OTHER, 2, SECOND);
     install(
-        &mut routes.request(&fresh, RequestMode::Serving),
+        &mut start_request(&mut routes, fresh, RequestMode::Serving),
         &input,
         &now,
     )
@@ -2626,7 +2651,7 @@ fn second_name_hit_checks_handle_and_binding_identities() {
             Err(RouteError::Identity(IdentityRefusal::Open)),
         ),
     ] {
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = restart_request(&mut routes, RequestMode::Serving);
         assert_eq!(
             request.select(key(OTHER), check, &now, end),
             expected,
@@ -2638,12 +2663,12 @@ fn second_name_hit_checks_handle_and_binding_identities() {
 #[test]
 fn fresh_only_settlement_still_needs_the_address_and_binding() {
     let account = Account::new(64);
-    let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let end = deadline(20 * SECOND);
     for no_address in [true, false] {
+        let fresh = account.reserve(64).unwrap();
         let mut routes = routes(&account, 100 * SECOND);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let mut input = replies(OTHER, 2, SECOND);
         assert!(!request.stage());
         assert_eq!(request.first_send(key(OTHER), &input.entry.call), Ok(None));
@@ -2666,7 +2691,7 @@ fn first_send_refuses_after_store_closing() {
     let fresh = account.reserve(64).unwrap();
     let mut routes = routes(&account, 100 * SECOND);
     routes.close();
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     assert_eq!(
         request.first_send(key(ROOT), &replies(ROOT, 1, SECOND).entry.call),
         Err(VfsError::Interrupted)

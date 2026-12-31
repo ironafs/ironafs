@@ -8,7 +8,6 @@ use super::*;
 #[test]
 fn claim_rechecks_the_original_refusal() {
     let account = Account::new(4096);
-    let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let end = deadline(20 * SECOND);
     let duplicate = IdentityCheck {
@@ -70,7 +69,8 @@ fn claim_rechecks_the_original_refusal() {
         ),
     ] {
         let mut routes = routes(&account, 100 * SECOND);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let fresh = account.reserve(64).unwrap();
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         install(&mut request, &replies(name, id, SECOND), &now)
             .unwrap()
             .unwrap();
@@ -98,7 +98,6 @@ fn claim_rechecks_the_original_refusal() {
 #[test]
 fn ended_borrow_defeats_and_cancels_the_staged_entry() {
     let account = Account::new(4096);
-    let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let short_file = with_permit_end(now, true, deadline(8 * SECOND));
     for (selected, cap, check_at, request_end, expected, observe_first) in [
@@ -109,7 +108,8 @@ fn ended_borrow_defeats_and_cancels_the_staged_entry() {
     ] {
         let end = deadline(request_end * SECOND);
         let mut routes = routes(&account, 100 * SECOND);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let fresh = account.reserve(64).unwrap();
+        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
         let serial = install(&mut request, &replies(ROOT, 1, SECOND), &now)
             .unwrap()
             .unwrap();
@@ -141,7 +141,7 @@ fn ended_borrow_defeats_and_cancels_the_staged_entry() {
             64 + 240,
             "sample at {check_at}s, borrow cap at {cap}s"
         );
-        assert!(request.pending.is_none(), "sample at {check_at}s");
+        assert!(request.active.pending.is_none(), "sample at {check_at}s");
     }
 }
 
@@ -151,7 +151,7 @@ fn entry_decision_checks_deadline_and_closing_first() {
     let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let mut routes = routes(&account, 100 * SECOND);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let input = replies(ROOT, 1, SECOND);
     let identity = IdentityCheck {
         open: Some(values(2)),
@@ -167,7 +167,8 @@ fn entry_decision_checks_deadline_and_closing_first() {
         Err(RouteError::Request(VfsError::TimedOut)),
         "deadline reached before identity comparison"
     );
-    request.close();
+    routes.close();
+    let mut request = routes.request().unwrap();
     assert_eq!(
         request.check_entry(
             &input.entry,
@@ -195,7 +196,7 @@ fn entry_decision_checks_ended_binding_before_an_open_difference() {
     let now = live(5 * SECOND);
     let end = deadline(50 * SECOND);
     let mut routes = routes(&account, 100 * SECOND);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     install_and_borrow_root(&mut request, &now, end);
     let input = replies(OTHER, 2, 6 * SECOND);
     let identity = IdentityCheck {
@@ -219,7 +220,7 @@ fn ended_binding_cannot_supply_the_entry_comparison() {
     let now = live(5 * SECOND);
     let end = deadline(20 * SECOND);
     let mut routes = routes(&account, 100 * SECOND);
-    let mut request = routes.request(&fresh, RequestMode::Serving);
+    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
     let serial = install(&mut request, &replies(ROOT, 1, SECOND), &now)
         .unwrap()
         .unwrap();
@@ -237,7 +238,6 @@ fn ended_binding_cannot_supply_the_entry_comparison() {
 #[test]
 fn each_location_ticket_identity_field_matches_the_unchanged_live_link() {
     let account = Account::new(4096);
-    let fresh = account.reserve(64).unwrap();
     let now = live(5 * SECOND);
     let mut routes = routes(&account, 100 * SECOND);
     for entry in [true, false] {
@@ -255,7 +255,8 @@ fn each_location_ticket_identity_field_matches_the_unchanged_live_link() {
                 "peer" => ticket.link.peer += 1,
                 _ => panic!("unknown test field {field}"),
             }
-            let mut request = routes.request(&fresh, RequestMode::Serving);
+            let fresh = account.reserve(64).unwrap();
+            let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
             assert_admission(
                 &mut request,
                 &input,
@@ -263,6 +264,7 @@ fn each_location_ticket_identity_field_matches_the_unchanged_live_link() {
                 Err(RouteError::Request(VfsError::Stale)),
                 format_args!("entry={entry}, {field}"),
             );
+            drop(routes.finish_request());
         }
     }
 }

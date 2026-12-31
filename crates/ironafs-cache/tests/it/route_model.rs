@@ -248,7 +248,7 @@ fn settle(
 fn exercise(
     step: Step,
     tick: u64,
-    request: &mut Request<'_, '_, '_, 1>,
+    routes: &mut Routes<'_, '_, 1>,
     model: &mut Model,
     state: &mut LiveRoute,
     evidence: &mut Option<Replies<'static>>,
@@ -259,7 +259,7 @@ fn exercise(
         Step::Stage => {
             let allowed =
                 model.qualification == Qualification::Idle && !model.defeated && !model.closing;
-            assert_eq!(request.stage(), allowed);
+            assert_eq!(routes.request().unwrap().stage(), allowed);
             if allowed {
                 model.qualification = Qualification::Staged;
             }
@@ -272,6 +272,7 @@ fn exercise(
                 state.sample,
             ) {
                 let input = replies(state, now, tick * 2 + 10);
+                let mut request = routes.request().unwrap();
                 assert_eq!(
                     request
                         .first_send(key, &input.entry.call)
@@ -289,7 +290,8 @@ fn exercise(
         }
         Step::Settle => {
             if let Some(input) = evidence.take() {
-                settle(request, model, state, &input, deadline);
+                let mut request = routes.request().unwrap();
+                settle(&mut request, model, state, &input, deadline);
             }
         }
         Step::Borrow => {
@@ -297,7 +299,9 @@ fn exercise(
                 .check(state.sample.is_some())
                 .map(|()| model.slot == Slot::Live);
             assert_eq!(
-                request
+                routes
+                    .request()
+                    .unwrap()
                     .select(key, IdentityCheck::new(false), state, deadline)
                     .map(|serial| serial.is_some()),
                 expected.map_err(RouteError::Request)
@@ -325,12 +329,12 @@ fn exercise(
             } else {
                 state.file = None;
             }
-            request.retire_link(if location { 10 } else { 20 });
+            routes.retire_link(if location { 10 } else { 20 });
             model.fence(location);
             model.slot = Slot::Empty;
         }
         Step::Closing => {
-            request.close();
+            routes.close();
             model.closing = true;
             model.slot = Slot::Empty;
             model.cancel();
@@ -343,7 +347,7 @@ fn exercise(
             }
         }
         Step::Cancel => {
-            request.cancel_candidate();
+            routes.request().unwrap().cancel_candidate();
             model.cancel();
             *evidence = None;
         }
@@ -357,10 +361,12 @@ fn check_trace(initial_pair: bool, steps: [Step; 4]) {
     let mut routes =
         Routes::<1>::new(&account, key.scope, &[NAME], OWNER, PEER, deadline(400)).unwrap();
     assert_eq!(account.reserved(), 0);
-    let fresh = account.reserve(FRESH).unwrap();
+    routes
+        .begin_request(account.reserve(FRESH).unwrap(), RequestMode::Serving)
+        .unwrap();
     if initial_pair {
         let input = replies(&state, stamp(1), 1);
-        let mut request = routes.request(&fresh, RequestMode::Serving);
+        let mut request = routes.request().unwrap();
         assert!(request.stage());
         assert!(
             request
@@ -369,9 +375,16 @@ fn check_trace(initial_pair: bool, steps: [Step; 4]) {
                 .is_some()
         );
         assert_eq!(request.admit(&input, &state, deadline(300)), Ok(true));
+        let fresh = routes.finish_request().unwrap();
+        routes.begin_request(fresh, RequestMode::Serving).unwrap();
     }
-    let mut request = routes.request(&fresh, RequestMode::Serving);
-    assert!(request.check(&state, deadline(300)).is_ok());
+    assert!(
+        routes
+            .request()
+            .unwrap()
+            .check(&state, deadline(300))
+            .is_ok()
+    );
     let mut model = Model {
         slot: if initial_pair {
             Slot::Live
@@ -388,32 +401,39 @@ fn check_trace(initial_pair: bool, steps: [Step; 4]) {
         exercise(
             step,
             tick,
-            &mut request,
+            &mut routes,
             &mut model,
             &mut state,
             &mut evidence,
         );
         assert_eq!(
-            request.check(&state, deadline(300)).map(|_| ()),
+            routes
+                .request()
+                .unwrap()
+                .check(&state, deadline(300))
+                .map(|_| ()),
             model.check(state.sample.is_some())
         );
         assert_eq!(account.reserved(), model.bytes());
         assert_eq!(account.faults(), 0);
     }
-    drop(request);
+    let fresh = routes.finish_request().unwrap();
+    assert_eq!(fresh.bytes(), FRESH);
+    assert!(matches!(routes.request(), Err(VfsError::Stale)));
     model.cancel();
     assert_eq!(account.reserved(), model.bytes());
     model.defeated = false;
     let expected = model
         .check(state.sample.is_some())
         .map(|()| model.slot == Slot::Live);
-    let mut next = routes.request(&fresh, RequestMode::Serving);
+    routes.begin_request(fresh, RequestMode::Serving).unwrap();
+    let mut next = routes.request().unwrap();
     assert_eq!(
         next.select(key, IdentityCheck::new(false), &state, deadline(300))
             .map(|serial| serial.is_some()),
         expected.map_err(RouteError::Request)
     );
-    drop(next);
+    let fresh = routes.finish_request().unwrap();
     drop(routes);
     drop(fresh);
     assert_eq!(account.reserved(), 0);
