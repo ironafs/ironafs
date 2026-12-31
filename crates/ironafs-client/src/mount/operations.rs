@@ -99,6 +99,10 @@ impl AnswerCheck {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the checked proof includes both route choices without allocation"
+)]
 pub(super) enum ReadFence {
     Legacy(ReadCheck),
     Crossing(CrossingCheck, CrossingDecision, ClaimAuthority, bool),

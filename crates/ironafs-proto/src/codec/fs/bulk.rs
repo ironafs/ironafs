@@ -75,6 +75,31 @@ impl<'a> InlineBulkStatus<'a> {
     /// An outer error means the reply cannot be used to keep the link.
     /// A decoded success-check refusal is returned inside `Ok`.
     pub fn decode(&self, bytes: &[u8]) -> Result<ListingKinds, Error> {
+        let mut kinds = Vec::new();
+        Ok(self
+            .walk(bytes, |kind| {
+                if kinds.is_empty() {
+                    kinds.reserve_exact(self.0.len());
+                }
+                kinds.push(kind);
+            })?
+            .map(|()| kinds))
+    }
+
+    /// Checks a discarded reply without allocating a kind vector.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same outer framing or record error as [`Self::decode`].
+    pub fn validate(&self, bytes: &[u8]) -> Result<(), Error> {
+        self.walk(bytes, |_| {}).map(|_| ())
+    }
+
+    fn walk(
+        &self,
+        bytes: &[u8],
+        mut accept: impl FnMut(Option<ObjectKind>),
+    ) -> Result<Result<(), Error>, Error> {
         if bytes.len() != self.reply_cap() {
             return Err(invalid("reply length"));
         }
@@ -105,16 +130,15 @@ impl<'a> InlineBulkStatus<'a> {
         if sync_tail.iter().any(|&octet| octet != 0) {
             return Ok(Err(invalid("volume sync success")));
         }
-        let mut kinds = Vec::with_capacity(self.0.len());
         for ((status, callback), &fid) in statuses.iter().zip(callbacks).zip(self.0) {
             let record = status_record(status, callback, *sync, fid, PROCEDURE)?;
             let kind = match kind_hint(status, callback, record) {
                 Ok(kind) => kind,
                 Err(refusal) => return Ok(Err(refusal)),
             };
-            kinds.push(kind);
+            accept(kind);
         }
-        Ok(Ok(kinds))
+        Ok(Ok(()))
     }
 }
 

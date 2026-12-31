@@ -315,11 +315,20 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let mut call = self.active.take()?;
         let outcome = call.outcome.take()?;
         let settlement = self.kind_settlement(&call, &outcome);
-        let decoded = match &outcome {
-            Outcome::Completed(reply) => Some(request.decode(&reply.bytes)),
-            _ => None,
+        let mut decoded = None;
+        let malformed = match &outcome {
+            Outcome::Completed(reply) if settlement.is_err() => {
+                request.validate(&reply.bytes).is_err()
+            }
+            Outcome::Completed(reply) => {
+                let result = request.decode(&reply.bytes);
+                let malformed = result.is_err();
+                decoded = Some(result);
+                malformed
+            }
+            _ => false,
         };
-        if call.must_retire(&outcome, decoded.as_ref().is_some_and(Result::is_err)) {
+        if call.must_retire(&outcome, malformed) {
             if settlement.is_err() {
                 // A local refusal already ends the page. No claim needs its link.
                 let _ = self.retire(call.link.wire.handle);

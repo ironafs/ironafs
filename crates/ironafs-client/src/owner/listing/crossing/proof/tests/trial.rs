@@ -253,17 +253,20 @@ fn proof_consumes_only_its_own_choices_and_first_sends() {
                 (check, answer) = status(owner, time, frames, 4, false);
                 assert_eq!(check.tickets.len(), 1);
                 match change {
-                    1 => check.ledger.routes[0].cursor = 1,
-                    2 => check.ledger.routes[0].context.slot = VolumeSlot::Second,
-                    3 => check.ledger.routes[0].context.opening = true,
+                    1 => check.ledger.routes[0].as_mut().unwrap().cursor = 1,
+                    2 => check.ledger.routes[0].as_mut().unwrap().context.slot = VolumeSlot::Second,
+                    3 => check.ledger.routes[0].as_mut().unwrap().context.opening = true,
                     4 => {
-                        check.ledger.routes[0].context.handle = Some(
+                        check.ledger.routes[0].as_mut().unwrap().context.handle = Some(
                             crate::mount_tables::handles::Locations::new(check.ledger.locations())
                                 .unwrap(),
                         );
                     }
-                    5 => check.ledger.routes[0].context.expected = Some(range_file()),
-                    6 => check.ledger.routes.push(check.ledger.routes[0]),
+                    5 => {
+                        check.ledger.routes[0].as_mut().unwrap().context.expected =
+                            Some(range_file());
+                    }
+                    6 => check.ledger.routes[1] = check.ledger.routes[0],
                     _ => check.tickets[0] = old_ticket,
                 }
                 let root = check.binding_root;
@@ -829,19 +832,19 @@ fn verify_requires_a_choice_for_each_fresh_qualification() {
         prepared(|owner, mut check| {
             for (cursor, obs) in check.ledger.observations.iter().enumerate() {
                 if let Evidence::Entry(entry) = obs.evidence {
-                    check.ledger.routes.push(Choice {
+                    *entry.context.slot.get_mut(&mut check.ledger.routes) = Some(Choice {
                         cursor,
                         context: entry.context,
                         source: Source::Fresh(None),
                     });
                 }
             }
-            assert_eq!(check.ledger.routes.len(), 2);
+            assert_eq!(check.ledger.routes.iter().flatten().count(), 2);
             match change {
                 "missing" => {
-                    check.ledger.routes.pop();
+                    check.ledger.routes[1] = None;
                 }
-                "binding" => check.ledger.routes[1].context.binding = None,
+                "binding" => check.ledger.routes[1].as_mut().unwrap().context.binding = None,
                 _ => return assert_eq!(claim(owner, check), Ok(())),
             }
             assert_eq!(claim(owner, check), Err(PublishError::Stale), "{change}");
@@ -1222,9 +1225,9 @@ fn single_drops_old_choices_and_rejects_a_missing_one() {
         drop(status(owner, time, frames, 3, false));
         owner.finish_routes();
         let (mut check, _) = status(owner, time, frames, 4, false);
-        assert_eq!(check.ledger.routes.len(), 1);
+        assert_eq!(check.ledger.routes.iter().flatten().count(), 1);
         assert_eq!(check.tickets.len(), 1);
-        check.ledger.routes.clear();
+        check.ledger.routes = [None; 2];
         let now = time.sample().unwrap();
         assert_eq!(
             owner.recheck_routes(&check.ledger, now),

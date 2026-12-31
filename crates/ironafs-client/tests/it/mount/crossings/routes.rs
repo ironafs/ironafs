@@ -82,9 +82,12 @@ fn receive_before_end(rig: &Rig, end: u64) {
 }
 
 fn claim_at(rig: &Rig, mount: &mut Runner<'_, '_>, at: u64, expected: Result<(), VfsError>) {
-    rig.time.advance(Duration::from_nanos(
-        at - rig.time.sample().unwrap().boot.as_nanos(),
-    ));
+    let time = rig.time.clone();
+    rig.script.after_queued_reads(move || {
+        let delay = Duration::from_nanos(at - time.sample().unwrap().boot.as_nanos());
+        // The empty receive's post sample and the last drain check stay live.
+        time.samples([Some(Duration::ZERO), Some(Duration::ZERO), Some(delay)]);
+    });
     assert_eq!(mount.check(HeldReply::Answer), expected, "claim at {at}");
 }
 
@@ -578,6 +581,7 @@ fn open_difference_finishes_one_handle_and_keeps_the_pair() {
         (true, false, 996, true),
         (true, false, 264, true),
         (true, true, 996, true),
+        (true, true, 264, true),
         (false, false, 996, true),
         (false, false, 264, true),
         (false, true, 996, true),
@@ -596,10 +600,21 @@ fn open_difference_finishes_one_handle_and_keeps_the_pair() {
         if !usable {
             patch(&mut changed, 1008, 0);
         }
-        rig.location(&changed, borrowed.then_some(&rig.frames.replies[1]));
+        let mut addresses = rig.frames.replies[1].clone();
+        if field == 264 {
+            patch(&mut addresses, 0, VOLUME + 7);
+            if borrowed {
+                rig.fs_connection.set(rig.fs_connection.get() + 4);
+                rig.fs_call.set(0);
+            }
+        }
+        let refresh = rig.calls().len();
+        rig.location(&changed, borrowed.then_some(&addresses));
         let sibling = if borrowed {
             rig.fs(&rig.directory(21).0);
-            Some(rig.open_prepared_directory(&mut mount, ROOT))
+            let sibling = rig.open_prepared_directory(&mut mount, ROOT);
+            assert_eq!(&rig.calls()[refresh..], [527, 533, 132]);
+            Some(sibling)
         } else {
             None
         };

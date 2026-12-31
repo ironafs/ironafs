@@ -778,6 +778,7 @@ struct IdleLink<'a> {
     closed: &'a AtomicUsize,
     advance_on_close: Duration,
     route_calls: Option<&'a Mutex<Vec<u32>>>,
+    change_binding: Option<&'a AtomicBool>,
     final_wait: Option<&'a dyn Fn() -> Result<WaitMount, io::ErrorKind>>,
     late_read: Option<LateRead<'a>>,
     claim_input: Option<ClaimInput>,
@@ -824,9 +825,16 @@ fn is_fetch(bytes: &[u8]) -> bool {
         })
 }
 
+fn is_dependent_read(bytes: &[u8]) -> bool {
+    is_fetch(bytes)
+        && bytes.get(HEADER_SIZE + 8..HEADER_SIZE + 12) == Some(&4_u32.to_be_bytes())
+        && bytes.get(HEADER_SIZE + 28..HEADER_SIZE + 32) == Some(&1_u32.to_be_bytes())
+}
+
 struct LateRead<'a> {
     active: Arc<AtomicBool>,
     device: &'a Script,
+    arrival: &'a Mutex<Option<BootInstant>>,
     attempts: &'a AtomicUsize,
     delay_reply: bool,
 }
@@ -842,6 +850,7 @@ impl<'a> IdleLink<'a> {
             closed,
             advance_on_close: Duration::ZERO,
             route_calls: None,
+            change_binding: None,
             final_wait: None,
             late_read: None,
             claim_input: None,
@@ -891,6 +900,17 @@ impl Datagram for IdleLink<'_> {
     }
 
     fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
+        if self
+            .change_binding
+            .is_some_and(|change| change.swap(false, Ordering::Relaxed))
+        {
+            self.models
+                .as_ref()
+                .unwrap()
+                .models()
+                .borrow_mut()
+                .change_binding_read_only_id(17);
+        }
         if let Some(calls) = self.route_calls
             && let Some((head, body)) = bytes.split_first_chunk::<HEADER_SIZE>()
             && Header::decode(head).is_ok_and(Header::starts_incoming)
@@ -901,7 +921,7 @@ impl Datagram for IdleLink<'_> {
         }
         if let Some(read) = &mut self.late_read
             && read.active.load(Ordering::Relaxed)
-            && is_fetch(bytes)
+            && is_dependent_read(bytes)
         {
             let attempt = read.attempts.fetch_add(1, Ordering::Relaxed);
             if attempt == 0 {
@@ -913,7 +933,7 @@ impl Datagram for IdleLink<'_> {
         }
         if let Some(input) = &mut self.claim_input
             && input.active.load(Ordering::Relaxed)
-            && is_fetch(bytes)
+            && is_dependent_read(bytes)
         {
             input.fetched = true;
         }
@@ -937,10 +957,25 @@ impl Datagram for IdleLink<'_> {
         if let Err(reason) = time() {
             return CheckedSend::Refused(SendRefusal::Cutoff(reason));
         }
-        CheckedSend::Attempted {
-            result: self.send(local, peer, bytes),
-            cutoff: time().err(),
+        let result = self.send(local, peer, bytes);
+        let cutoff = time().err();
+        if let Some(read) = &self.late_read
+            && read.delay_reply
+            && is_dependent_read(bytes)
+        {
+            assert_eq!(result, Io::Accepted(()), "the retry was handed off");
+            assert_eq!(cutoff, None, "the retry post sample was on time");
+            assert_eq!(
+                self.clock
+                    .sample()
+                    .unwrap()
+                    .boot
+                    .checked_duration_since(lock(read.arrival).unwrap()),
+                Some(Duration::from_millis(1_100)),
+                "the retry post sample preceded the original deadline"
+            );
         }
+        CheckedSend::Attempted { result, cutoff }
     }
 
     fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, io::ErrorKind> {
@@ -1305,21 +1340,39 @@ fn claim_inputs() -> Vec<ClaimCase> {
     cases
 }
 
+fn dependent_read(trial: trial::Trial) -> Vec<Vec<u8>> {
+    let mut frames = trial::warm_requests(trial);
+    let (parent, node) = if trial == trial::Trial::Two {
+        (3, 4)
+    } else {
+        (1, 2)
+    };
+    frames.extend([
+        frame(1, 2, parent, b"one\0"),
+        frame(14, 3, node, &[0; 8]),
+        frame(15, 4, node, &read_body(1, 0, 1)),
+    ]);
+    frames
+}
+
 #[test]
 fn f92_final_drain_through_the_runner_fences_loss_breaks_and_floods() {
-    for (data, remaining, status) in claim_inputs() {
+    for (trial, (data, remaining, status)) in TRIALS
+        .into_iter()
+        .flat_map(|trial| claim_inputs().into_iter().map(move |case| (trial, case)))
+    {
         let clock = SeededClock::from_seed(4);
         let closed = AtomicUsize::new(0);
         let active = Arc::new(AtomicBool::new(false));
         let reading = active.clone();
-        let mut device = Script::new([
-            frame(1, 2, 1, b"one\0"),
-            frame(14, 3, 2, &[0; 8]),
-            frame(15, 4, 2, &read_body(1, 0, 1)),
-        ]);
+        let frames = dependent_read(trial);
+        let waits = frames.len() + 2;
+        let mut device = Script::new(frames);
         device.on_receive = Some((4, Box::new(move || reading.store(true, Ordering::Relaxed))));
+        let calls = Mutex::new(Vec::new());
         let link = IdleLink {
-            waits: VecDeque::from([(Duration::ZERO, device_hint(DEVICE_HINT)); 5]),
+            route_calls: Some(&calls),
+            waits: VecDeque::from(vec![(Duration::ZERO, device_hint(DEVICE_HINT)); waits]),
             claim_input: Some(ClaimInput {
                 active,
                 after_reply: true,
@@ -1329,37 +1382,61 @@ fn f92_final_drain_through_the_runner_fences_loss_breaks_and_floods() {
             }),
             ..IdleLink::new(&clock, &closed)
         };
-        with_idle_owner(link, Arc::new(Flag::default()), |owner, random| {
-            let runner = start(owner, model_config(UID), None, random).unwrap();
-            let end = run_idle(&device, runner, |link| {
-                assert_eq!(link.claim_input.as_ref().unwrap().remaining, 0);
-                link.close();
-            })
-            .unwrap();
-            assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
-            let writes = lock(&device.writes);
-            if status == 0 {
-                assert_reply(&writes, 4, 0, &[1]);
-            } else {
-                assert_reply(&writes, 4, status, &[]);
-            }
-        });
+        with_trial_model(
+            trial,
+            link,
+            Arc::new(Flag::default()),
+            None,
+            |runner, storage| {
+                let end = run_idle_prepared(
+                    &device,
+                    runner,
+                    |link| {
+                        assert_eq!(link.claim_input.as_ref().unwrap().remaining, 0);
+                        link.close();
+                    },
+                    storage,
+                )
+                .unwrap();
+                assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
+                assert_borrowed_read(trial, &calls);
+                let writes = lock(&device.writes);
+                if status == 0 {
+                    assert_reply(
+                        &writes,
+                        4,
+                        0,
+                        if trial == trial::Trial::Two {
+                            b"s"
+                        } else {
+                            &[1]
+                        },
+                    );
+                } else {
+                    assert_reply(&writes, 4, status, &[]);
+                }
+            },
+        );
     }
 }
 
 #[test]
 fn f95_read_retry_keeps_the_arrival_deadline_and_the_next_request_waits() {
+    for trial in TRIALS {
+        delayed_read(trial);
+    }
+}
+
+fn delayed_read(trial: trial::Trial) {
     let clock = Arc::new(SeededClock::from_seed(4));
     let closed = AtomicUsize::new(0);
     let attempts = AtomicUsize::new(0);
     let active = Arc::new(AtomicBool::new(false));
     let reading = active.clone();
-    let mut device = Script::new([
-        frame(1, 2, 1, b"one\0"),
-        frame(14, 3, 2, &[0; 8]),
-        frame(15, 4, 2, &read_body(1, 0, 1)),
-        frame(17, 5, 1, &[]),
-    ]);
+    let mut frames = dependent_read(trial);
+    frames.push(frame(17, 5, 1, &[]));
+    let waits = frames.len() + 2;
+    let mut device = Script::new(frames);
     let arrival = Arc::new(Mutex::new(None));
     let record = arrival.clone();
     let arrival_clock = clock.clone();
@@ -1371,10 +1448,11 @@ fn f95_read_retry_keeps_the_arrival_deadline_and_the_next_request_waits() {
         }),
     ));
     let write_clock = clock.clone();
+    let arrival_at_write = arrival.clone();
     device.on_write = Some((
         4,
         Box::new(move || {
-            let arrival = lock(&arrival).unwrap();
+            let arrival = lock(&arrival_at_write).unwrap();
             let elapsed = write_clock
                 .sample()
                 .unwrap()
@@ -1383,25 +1461,43 @@ fn f95_read_retry_keeps_the_arrival_deadline_and_the_next_request_waits() {
             assert_eq!(elapsed, Some(Duration::from_millis(20_050)));
         }),
     ));
+    let calls = Mutex::new(Vec::new());
     let link = IdleLink {
-        waits: VecDeque::from([(Duration::ZERO, device_hint(DEVICE_HINT)); 6]),
+        route_calls: Some(&calls),
+        waits: VecDeque::from(vec![(Duration::ZERO, device_hint(DEVICE_HINT)); waits]),
         late_read: Some(LateRead {
             active,
             device: &device,
+            arrival: &arrival,
             attempts: &attempts,
             delay_reply: false,
         }),
         ..IdleLink::new(&clock, &closed)
     };
-    with_idle_owner(link, Arc::new(Flag::default()), |owner, random| {
-        let runner = start(owner, model_config(UID), None, random).unwrap();
-        let end = run_idle(&device, runner, IdleLink::close).unwrap();
-        assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
-        assert_eq!(attempts.load(Ordering::Relaxed), 2);
-        let writes = lock(&device.writes);
-        assert_reply(&writes, 4, -110, &[]);
-        assert_reply(&writes, 5, -95, &[]);
-    });
+    with_trial_model(
+        trial,
+        link,
+        Arc::new(Flag::default()),
+        None,
+        |runner, storage| {
+            let end = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
+            assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
+            assert_eq!(attempts.load(Ordering::Relaxed), 2);
+            assert_borrowed_read(trial, &calls);
+            let writes = lock(&device.writes);
+            assert_reply(&writes, 4, -110, &[]);
+            assert_reply(&writes, 5, -95, &[]);
+        },
+    );
+}
+
+fn assert_borrowed_read(trial: trial::Trial, calls: &Mutex<Vec<u32>>) {
+    let pairs = match trial {
+        trial::Trial::Fresh => return,
+        trial::Trial::One => 2,
+        trial::Trial::Two => 4,
+    };
+    assert_eq!(*lock(calls), [527, 533].repeat(pairs), "{trial:?}");
 }
 
 struct RegressOnAttest<'a>(&'a SeededClock);

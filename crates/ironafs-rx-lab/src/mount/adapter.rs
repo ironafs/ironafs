@@ -164,6 +164,8 @@ pub(super) fn start_with_cancel<'a, 'owner, D: Datagram>(
         stopped: None,
         #[cfg(test)]
         observe: SubmissionObserver::default(),
+        #[cfg(test)]
+        withdraw_policy: None,
     })
 }
 
@@ -224,6 +226,8 @@ pub(super) struct Runner<'a, 'owner, D: Datagram> {
     stopped: Option<Stopped>,
     #[cfg(test)]
     observe: SubmissionObserver<'a>,
+    #[cfg(test)]
+    withdraw_policy: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 #[cfg(test)]
@@ -234,6 +238,7 @@ enum Submission {
     Claim,
     ErrorClaim,
     TimeoutClaim,
+    Settled(Settled),
     Stopped(StopCause),
     RunnerDropped,
     Forgot(NodeId, u64),
@@ -360,6 +365,14 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
         if let Some(observe) = self.observe.0 {
             observe(Submission::Checking);
         }
+        #[cfg(test)]
+        if self
+            .withdraw_policy
+            .as_ref()
+            .is_some_and(|flag| flag.swap(false, std::sync::atomic::Ordering::Relaxed))
+        {
+            self.mount.apply_policy(None);
+        }
         let held = match held {
             Held::Answer => HeldReply::Answer,
             Held::Error => HeldReply::Error,
@@ -393,6 +406,10 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
             Settled::Accepted { entries } => SettledReply::Accepted { entries },
             Settled::NotAccepted => SettledReply::NotAccepted,
         });
+        #[cfg(test)]
+        if let Some(observe) = self.observe.0 {
+            observe(Submission::Settled(reply));
+        }
     }
 
     fn forget(&mut self, node: NodeId, count: u64) {

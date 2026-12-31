@@ -178,7 +178,7 @@ struct EdgeProof {
 }
 
 pub(crate) struct Ledger {
-    pub(super) routes: Vec<super::routes::Choice>,
+    pub(super) routes: super::routes::Choices,
     pub(super) trial: bool,
     observations: Vec<Observation>,
     edges: Vec<EdgeProof>,
@@ -191,9 +191,8 @@ pub(crate) struct Ledger {
     pub(in crate::owner::listing) kind: Option<CrossingOperation>,
 }
 
-// Include the replay record and edge proof in the request's byte allowance.
-const PROOF_SIZE: usize = 2 * size_of::<super::routes::Choice>()
-    + MAX_TICKETS * (size_of::<Observation>() + size_of::<Ticket>())
+// CrossingCheck includes both inline route choices. Count the replay and edge buffers too.
+const PROOF_SIZE: usize = MAX_TICKETS * (size_of::<Observation>() + size_of::<Ticket>())
     + (MAX_DEPTH + 1) * size_of::<EdgeProof>()
     + MAX_DEPTH * size_of::<Edge>()
     + size_of::<CrossingCheck>()
@@ -201,10 +200,20 @@ const PROOF_SIZE: usize = 2 * size_of::<super::routes::Choice>()
     + ironafs_vfs::MAX_NAME_BYTES;
 const _: () = assert!(PROOF_SIZE <= PROOF_BYTES);
 
+fn reserve_proof<T>(storage: &mut Vec<T>, slots: usize) -> Result<(), ListingError> {
+    storage
+        .try_reserve_exact(slots)
+        .map_err(|_| ListingError::Allocation)?;
+    if storage.capacity() != slots {
+        return Err(ListingError::Allocation);
+    }
+    Ok(())
+}
+
 impl Ledger {
     pub(super) fn new(binding: &[u8], second: &[u8]) -> Self {
         Self {
-            routes: Vec::new(),
+            routes: [None; 2],
             trial: false,
             observations: Vec::new(),
             edges: Vec::new(),
@@ -222,17 +231,42 @@ impl Ledger {
         self.operation = Some((self.observations.len(), fid));
     }
 
-    pub(crate) fn reserve(&mut self, tickets: &mut Vec<Ticket>) -> Result<(), ListingError> {
-        self.checked = false;
-        if tickets.len() >= MAX_TICKETS {
+    pub(super) fn reserve_workspace(
+        &mut self,
+        tickets: &mut Vec<Ticket>,
+        operation: CrossingOperation,
+        depth: usize,
+    ) -> Result<(), ListingError> {
+        if depth > MAX_DEPTH {
             return Err(ListingError::CallLimit);
         }
-        tickets
-            .try_reserve_exact(1)
-            .map_err(|_| ListingError::Allocation)?;
-        self.observations
-            .try_reserve_exact(1)
-            .map_err(|_| ListingError::Allocation)
+        let lookup = operation == CrossingOperation::Lookup;
+        let crossing = depth != 0 || lookup && !self.single();
+        let calls = match operation {
+            CrossingOperation::Lookup if crossing => 5,
+            CrossingOperation::Lookup => 3,
+            CrossingOperation::Read { .. } => 5,
+            CrossingOperation::Link | CrossingOperation::ReadDirectory(_) => 2,
+            _ => 1,
+        };
+        // One pair of location calls per name, and up to five calls per edge.
+        let slots = 2 + 2 * usize::from(crossing) + 5 * depth + calls;
+        if slots > MAX_TICKETS {
+            return Err(ListingError::CallLimit);
+        }
+        reserve_proof(tickets, slots)?;
+        reserve_proof(&mut self.observations, slots)?;
+        reserve_proof(&mut self.edges, depth + usize::from(lookup))
+    }
+
+    pub(crate) fn reserve(&mut self, tickets: &Vec<Ticket>) -> Result<(), ListingError> {
+        self.checked = false;
+        if tickets.len() >= tickets.capacity()
+            || self.observations.len() >= self.observations.capacity()
+        {
+            return Err(ListingError::CallLimit);
+        }
+        Ok(())
     }
 
     pub(crate) fn push(&mut self, ticket: &Ticket, evidence: Evidence) {
@@ -366,6 +400,7 @@ impl Ledger {
         let context = self
             .routes
             .first()
+            .and_then(Option::as_ref)
             .map(|choice| choice.context)
             .or_else(|| {
                 self.observations
@@ -400,6 +435,7 @@ impl Ledger {
         let super::routes::Source::Borrowed(Ok(pick)) = self
             .routes
             .iter()
+            .flatten()
             .find(|choice| choice.context.slot == slot)?
             .source
         else {
@@ -451,12 +487,9 @@ impl Ledger {
         name: &[u8],
         recorded_point: Option<FileId>,
     ) -> Result<(), ListingError> {
-        if self.edges.len() > MAX_DEPTH {
+        if self.edges.len() >= self.edges.capacity() {
             return Err(ListingError::CallLimit);
         }
-        self.edges
-            .try_reserve_exact(1)
-            .map_err(|_| ListingError::Allocation)?;
         // The component uses the same bounded storage as a recorded edge.
         let component = Edge::new(holder, name, holder, VolumeSlot::Binding, holder)
             .map_err(|_| ListingError::VolumeMismatch)?;
