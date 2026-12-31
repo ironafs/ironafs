@@ -9,7 +9,7 @@ This page corrects wrong `AI-Reviewed-by:` trailers and review-seat claims for n
 
 ## The rule
 
-`AI-Reviewed-by:` credits an independent review seat whose final verdict covers the landed change (`AI.md`, ADR 0002, ADR 0003 point 7). A family counts as an author if it wrote retained code or text of the change, or wrote a contract or design that the change implements or tests (`docs/workflow.md` §2). A Class S change needs an independent first seat and an independent security review; its whole-change read, where one is required, is independent too. A family that is an author can still read the change as an extra, and §2 lets it stand in as a second seat when nobody else can. It gets no `AI-Reviewed-by:` line for either.
+`AI-Reviewed-by:` credits an independent review seat whose final verdict covers the landed change (`AI.md`, ADR 0002, ADR 0003 point 7). A family counts as an author if it wrote retained code or text of the change, or wrote a contract or design that the change implements or tests (`docs/workflow.md` §2). A Class S change needs an independent first seat and an independent security review; its whole-change read, where one is required, is independent too. A family that is an author can still read the change as an extra, and §2 lets it stand in as a second seat when nobody else can, next to an independent first seat and only if it did not write most of the change. It gets no `AI-Reviewed-by:` line for either.
 
 ## Why `main` is not rewritten
 
@@ -53,7 +53,7 @@ These changes did not go unread. Before each merge, strong models read the code,
 
 | Merge | Whole | Part |
 | --- | --- | --- |
-| `9d9e37c6` (#656) | Claude Opus 5.6 | GPT-6.2 Sol: the code before its last repairs |
+| `9d9e37c6` (#656) | Claude Opus 5.6 | GPT-6.2 Sol: the first round of repairs only |
 | `36490d32` (#657) | GPT-6.2 Sol, Claude Opus 5.6 | GLM 5.3: the specification text |
 | `65889126` (#658) | GPT-6.2 Sol | Claude Opus 5.6: the code through `c6e3b6d1`, before one test was split in `c723e2ab` |
 | `73141b87` (#659) | Claude Opus 5.6 | GPT-6.3 Astra: the client, Rx, model and page changes; GPT-6.2 Sol: the pause check and the `xtask` changes around it; Gemini 4 Neon: the client code, as two earlier halves |
@@ -89,7 +89,7 @@ Counting the authors of the contracts, this is what was missing at the time of e
 - **`36490d32`:** GPT's read may or may not count as independent. The two models that checked the code for security were weaker ones than the workflow asks for. GLM had read the specification only.
 - **`bf2e6215`:** Gemini's credit is right, and so is the model it used for security (uncalibrated on IronAFS for that). The record has no second seat that counts, and no new read of the whole change just before landing.
 
-On 2026-12-31, after #664 and before #673, `glm:glm-5.3` at `max` effort (uncalibrated on IronAFS for this use) read the program code these merges changed, in eight parts (`a`–`h`), each for correctness and security. Its verdicts hold for what it read. They came after the merges, so they do not turn the missing reviews into reviews that took place.
+On 2026-12-31, after #664 and before #673, `glm:glm-5.3` at `max` effort (uncalibrated on IronAFS for this use) read the program code these merges changed, in eight parts (`a`–`h`), each for correctness and security. Its verdicts are below, with what became of each finding. They came after the merges, so they do not turn the missing reviews into reviews that took place.
 
 - **Parts `a`, `b`, `c`, `d`, `e`, `h`:** `PASS 0/0/0`, `SECURITY PASS` (`ironafs-client` owner/mount/tables, `ironafs-budget`, `ironafs-fuse`, `ironafs-vfs`, `ironafs-rx`, `ironafs-net`, `ironafs-clock`, `ironafs-time`, `ironafs-rx-lab` mount/parent/binaries, and `xtask` dependency, grant, and workflow-policy checks).
 - **Part `f`:** `FAIL 0/0/2`, `SECURITY PASS` (crate roots, lab model and list program, and the shared test journal checker). Both minor findings are in `crates/ironafs-test-support/src/mount_journal/check.rs` (no shipped code): `claimed_write` (line 181) exempts `DeviceError` writes from serial ordering after a claim, and `Observation::Handed` (lines 128–134, 482–490) is still accepted after `Checking` starts the final check, though `docs/specs/first-read-only-mount.md` §5.2 forbids both orders. Both were repaired afterwards by `3250e140` (#673, part of #66).
@@ -105,6 +105,6 @@ Before a review seat is assigned or credited, authorship is checked in `git blam
 
 ## Review of this page
 
-Class P: it changes what the project says about itself. `codex:gpt-6.2-sol` (`xhigh`, codex CLI) wrote none of it and checked it against the records and git. Its first read failed with one blocker (the page presented GLM's later read as a replacement for the missing reviews), its second passed with five minor points, and its third read the final text. All findings are settled in the authors' own words. OpenAI's own credits are among those corrected here.
+Class P: it changes what the project says about itself. `codex:gpt-6.2-sol` (`xhigh`, codex CLI) wrote none of it and checked it against the records and git. Its first read failed with one blocker (the page presented GLM's later read as a replacement for the missing reviews), its second passed with five minor points, and its third, on the final text, passed with three. These last three were fixed without another read. All findings are settled in the authors' own words. OpenAI's own credits are among those corrected here.
 
 Written by gemini:gemini-4-neon-high and claude-code:claude-opus-5-6 for the maintainer.
