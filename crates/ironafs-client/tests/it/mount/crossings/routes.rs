@@ -532,14 +532,10 @@ fn no_room_held_on_local_refusal_failed_start_or_stopped_drop() {
             other.fs(&other.file_status(4));
         }
         assert!(
-            MountRunner::start_routes(
+            configured(
+                &other,
                 &mut service,
-                crossing::trial_config(other.frames.name, BINDING),
-                if single { &NAMES[..1] } else { NAMES },
-                (18, 11),
-                Mint::new(),
-                &other.cap_draw,
-                Arc::new(Flag::default())
+                if single { &NAMES[..1] } else { NAMES }
             )
             .is_err()
         );
@@ -617,17 +613,7 @@ fn open_difference_finishes_one_handle_and_keeps_the_pair() {
         refused(rig.page(&mut mount, &old, ROOT, cookie), VfsError::Stale);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         let calls = rig.calls().len();
-        assert_eq!(
-            (
-                rig.page(&mut mount, &old, ROOT, Cookie::START)
-                    .outcome
-                    .err(),
-                rig.calls().len()
-            ),
-            (Some(VfsError::Stale), calls),
-            "finished handle refuses START without a call",
-        );
-        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_finished_handle_refuses_start(&rig, &mut mount, &old, ROOT, calls);
         if let Some(sibling) = sibling {
             warm(&rig);
             rig.information(&mut mount, &sibling, ROOT).outcome.unwrap();
@@ -652,6 +638,25 @@ fn open_difference_finishes_one_handle_and_keeps_the_pair() {
         // One socket gap and one identity difference.
         assert_eq!(owner.suspect_count(), 2);
     }
+}
+
+#[track_caller]
+fn assert_finished_handle_refuses_start(
+    rig: &Rig,
+    mount: &mut Runner<'_, '_>,
+    handle: &HandleCap,
+    node: NodeId,
+    before: usize,
+) {
+    assert_eq!(
+        (
+            rig.page(mount, handle, node, Cookie::START).outcome.err(),
+            rig.calls().len()
+        ),
+        (Some(VfsError::Stale), before),
+        "finished handle refuses START without a call",
+    );
+    finish(mount, HeldReply::Answer, ACCEPTED);
 }
 
 #[test]

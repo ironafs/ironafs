@@ -150,17 +150,7 @@ fn second_name_hit_finishes_only_the_open_with_old_values() {
         refused(rig.page(&mut mount, &old, node, cookie), VfsError::Stale);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         assert_eq!(rig.calls().len(), before);
-        assert_eq!(
-            (
-                rig.page(&mut mount, &old, node, Cookie::START)
-                    .outcome
-                    .err(),
-                rig.calls().len()
-            ),
-            (Some(VfsError::Stale), before),
-            "finished handle refuses START without a call",
-        );
-        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_finished_handle_refuses_start(&rig, &mut mount, &old, node, before);
 
         edge(&rig, false);
         rig.fs(&rig.directory(31).0);
