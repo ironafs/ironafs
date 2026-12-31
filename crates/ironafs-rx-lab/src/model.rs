@@ -413,6 +413,11 @@ impl Models {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn change_binding_read_only_id(&mut self, id: u32) {
+        self.location[0].1[996..1000].copy_from_slice(&id.to_be_bytes());
+    }
+
     /// Installs the link fixtures and their regular target in the test root.
     #[cfg(test)]
     pub(crate) fn add_link_fixtures(&mut self) -> io::Result<()> {

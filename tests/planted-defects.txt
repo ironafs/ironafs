@@ -2424,7 +2424,7 @@ test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own
 
 guard: a checked difference finishes just the mismatched handle
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: ledger.finished = reason == IdentityRefusal::Open;
+anchor: ledger.finished |= reason == IdentityRefusal::Open;
 change: ledger.finished = false;
 package: ironafs-client
 test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
@@ -2613,15 +2613,15 @@ test: owner::listing::crossing::proof::tests::trial::location_fence_before_addre
 
 guard: count a borrowed difference once
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: self.idle_change();
-change: self.idle_change(); self.idle_change();
+anchor: if let Some(Source::Borrowed(Err(reason))) = source {
+change: if let Some(Source::Borrowed(Err(reason))) = source { if matches!(reason, IdentityRefusal::Open | IdentityRefusal::Recorded | IdentityRefusal::Earlier) { self.idle_change(); }
 package: ironafs-client
 test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
 
 guard: count a fresh difference once
-file: crates/ironafs-client/src/owner/listing/crossing.rs
-anchor: if finished || context.changed(evidence) {
-change: if false && (finished || context.changed(evidence)) {
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if finished {
+change: ledger.finished |= finished; if false && finished {
 package: ironafs-client
 test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
 
@@ -2739,8 +2739,8 @@ test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_wi
 
 guard: a refused fresh receipt must bypass even with a warm slot
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: && let Some(room) = self.account.and_then(|a| a.reserve(FRESH).ok())
-change: && let Some(room) = self.account.and_then(|a| a.reserve(FRESH).or_else(|_|a.reserve(1)).ok())
+anchor: if let Some(room) = self.account.and_then(|a| a.reserve(FRESH).ok()) {
+change: if let Some(room) = self.account.and_then(|a| a.reserve(FRESH).or_else(|_| a.reserve(1)).ok()) {
 package: ironafs-client
 test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
 
@@ -2753,8 +2753,8 @@ test: mount::crossings::routes::every_later_chunk_and_target_location_call_obser
 
 guard: refusing an old handle leaves the valid pair in place
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: Err(reason) => {
-change: Err(reason) => { self.close_routes();
+anchor: .map(|pick| Some(pick.location))
+change: .map(|pick| Some(pick.location)).inspect_err(|_| self.close_routes())
 package: ironafs-client
 test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
 
@@ -2811,8 +2811,8 @@ test: owner::listing::crossing::proof::tests::trial::failed_second_selection_for
 
 guard: consume the second choice even when both qualifications are fresh
 file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
-anchor: if !self.ledger.routes.is_empty() {
-change: if self.choices < self.ledger.routes.len() {
+anchor: if self.ledger.routes.iter().any(Option::is_some) {
+change: if self.choices < self.ledger.routes.iter().flatten().count() {
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::verify_requires_a_choice_for_each_fresh_qualification
 
@@ -2902,15 +2902,15 @@ test: owner::listing::crossing::proof::tests::trial::replay_needs_the_pending_re
 
 guard: reject extra choices after replay
 file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
-anchor: if proof.choices != self.routes.len()
+anchor: if proof.choices != self.routes.iter().flatten().count()
 change: if false
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
 
 guard: compare ordered choices to the original selections
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: if !trial.choices.iter().flatten().eq(&ledger.routes) {
-change: if trial.choices.iter().flatten().count() != ledger.routes.len() {
+anchor: if trial.choices != ledger.routes {
+change: if trial.choices.iter().flatten().count() != ledger.routes.iter().flatten().count() {
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::second_hit_preserves_the_earliest_guard
 
@@ -3198,8 +3198,8 @@ test: owner::listing::crossing::proof::tests::trial::single_drops_old_choices_an
 
 guard: a missing sole choice is not a fresh bypass
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: !trial.choices.iter().flatten().eq(&ledger.routes)
-change: !ledger.routes.is_empty() && !trial.choices.iter().flatten().eq(&ledger.routes)
+anchor: trial.choices != ledger.routes
+change: ledger.routes.iter().any(Option::is_some) && trial.choices != ledger.routes
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::single_drops_old_choices_and_rejects_a_missing_one
 
@@ -3263,8 +3263,8 @@ test: owner::listing::crossing::proof::tests::trial::kind_repeat_veto_waits_for_
 
 guard: a late malformed kind reply still costs its link
 file: crates/ironafs-client/src/owner/kinds.rs
-anchor: decoded.as_ref().is_some_and(Result::is_err)
-change: false
+anchor: call.must_retire(&outcome, malformed)
+change: call.must_retire(&outcome, false && malformed)
 package: ironafs-client
 test: owner::kinds::tests::f78_late_completion_checks_framing_without_taking_hints
 
@@ -3661,3 +3661,141 @@ test: mount::tests::f97f_child_success_requires_a_clean_device_end_and_accepted_
 # VR1 command surface (Linux userspace) | crates/ironafs-rx-lab/src/mount/linux/entry.rs
 # Delete '!KEEP_ROUTES && ' from each model-command guard, one at a time.
 # Test mount_programs::routes_executable_refuses_model_commands.
+
+# Final kept-route review plants. Each replacement was applied alone.
+
+guard: VR8 a known open difference takes effect despite failure while recording a choice
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if let Some(Source::Borrowed(Err(reason))) = source {
+change: if let Some(Source::Borrowed(Err(reason))) = source { if reason == IdentityRefusal::Open { return Err(ListingError::Allocation); }
+package: ironafs-client
+test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
+
+guard: A10 a shallow request reserves its full ticket capacity at admission
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: reserve_proof(tickets, slots)?;
+change: reserve_proof(tickets, 1)?;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::crossing_workspace_reserves_only_the_admitted_path
+
+guard: A10 a maximum-depth request reserves every ticket before qualification
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: reserve_proof(tickets, slots)?;
+change: reserve_proof(tickets, if slots == 169 { slots - 1 } else { slots })?;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::tickets_and_fixed_proof_slots_refuse_one_past_then_release
+
+guard: A10 a nonempty replay reserves the depth cap at once
+file: crates/ironafs-client/src/mount_tables/chains.rs
+anchor: .try_reserve_exact(MAX_DEPTH)
+change: .try_reserve_exact(1)
+package: ironafs-client
+test: mount_tables::chains::tests::records_and_bytes_refuse_one_past_and_recover_after_last_user
+
+# F88 allocation path, with a private decode probe.
+# In crates/ironafs-proto/src/codec/fs/bulk.rs, before 'let mut kinds = Vec::new();' add
+# assert!(bytes.len() != self.reply_cap(), "discarded kind reply reached allocating decode");
+# With that probe alone, owner::kinds::tests::f74_f88_local_end_keeps_only_well_framed_completed_replies passes.
+# In crates/ironafs-client/src/owner/kinds.rs, change 'request.validate(&reply.bytes).is_err()' to 'request.decode(&reply.bytes).is_err()'.
+# The same test fails with "discarded kind reply reached allocating decode".
+
+guard: F74 a discarded kind reply still needs valid outer framing to keep the link
+file: crates/ironafs-proto/src/codec/fs/bulk.rs
+anchor: self.walk(bytes, |_| {}).map(|_| ())
+change: Ok(())
+package: ironafs-client
+test: owner::kinds::tests::f74_f88_local_end_keeps_only_well_framed_completed_replies
+
+guard: VR9 ended pairs release their charge before fresh funding is attempted
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: with_store!(store, |store| store.reap(&live));
+change: let _ = live;
+package: ironafs-client
+test: mount::crossings::routes::admission::ended_storage_funds_the_fresh_receipt_even_when_the_new_entry_aborts
+
+guard: VR2 a borrowed success samples the route end at claim after the final drain
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(now))?;
+change: let mut route_at = now; if self.route_end().is_some_and(|end| end.has_passed(now.boot)) { route_at.boot = ironafs_time::BootInstant::from_nanos(now.boot.as_nanos().saturating_sub(2)); } self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(route_at))?; let now = route_at;
+package: ironafs-client
+test: mount::crossings::routes::expiry_at_claim_and_original_deadline
+
+guard: VR6 borrowed object refusals and EOF sample the route end at claim
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(now))?;
+change: let mut route_at = now; if self.route_end().is_some_and(|end| end.has_passed(now.boot)) { route_at.boot = ironafs_time::BootInstant::from_nanos(now.boot.as_nanos().saturating_sub(2)); } self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(route_at))?; let now = route_at;
+package: ironafs-client
+test: mount::crossings::routes::fences::object_refusals_and_read_end_require_the_borrow_through_claim
+
+guard: VR2 the earlier of two route ends is checked again at claim
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(now))?;
+change: let mut route_at = now; if self.route_end().is_some_and(|end| end.has_passed(now.boot)) { route_at.boot = ironafs_time::BootInstant::from_nanos(now.boot.as_nanos().saturating_sub(2)); } self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(route_at))?; let now = route_at;
+package: ironafs-client
+test: mount::crossings::routes::earliest_of_two_borrows_wins_in_both_orders
+
+# Claim-boundary repeat for reverse only.
+# In the private copy, filter the case table in crates/ironafs-client/tests/it/mount/crossings/routes.rs
+# by changing 'for (renew, offset) in [false, true]' to 'for (renew, offset) in [true]'. The baseline passes.
+# Apply the same claim-time replacement below. The test fails with 'claim at 35000000000'.
+
+# Claim-boundary repeat for EOF only.
+# In the private copy, filter the case table in crates/ironafs-client/tests/it/mount/crossings/routes/fences.rs
+# by changing '["absent", "denied", "eof", "empty"]' to '["eof"]'. The baseline passes.
+# Apply the same claim-time replacement below. The test fails with 'claim at 30000000000'.
+
+guard: F95 a one-name delayed receive uses the original twenty-second limit
+file: crates/ironafs-client/src/mount.rs
+anchor: .mount_ingress(id, self.cancel.clone(), REQUEST_TIME)
+change: .mount_ingress(id, self.cancel.clone(), if self.owner.has_trial() && self.second_volume == Some(&[]) { REQUEST_TIME + Duration::from_secs(1) } else { REQUEST_TIME })
+package: ironafs-rx-lab
+test: mount::adapter::tests::f95_read_retry_keeps_the_arrival_deadline_and_the_next_request_waits
+
+guard: F95 a two-name delayed receive uses the original twenty-second limit
+file: crates/ironafs-client/src/mount.rs
+anchor: .mount_ingress(id, self.cancel.clone(), REQUEST_TIME)
+change: .mount_ingress(id, self.cancel.clone(), if self.owner.has_trial() && self.second_volume.is_some_and(|name| !name.is_empty()) { REQUEST_TIME + Duration::from_secs(1) } else { REQUEST_TIME })
+package: ironafs-rx-lab
+test: mount::adapter::tests::f95_read_retry_keeps_the_arrival_deadline_and_the_next_request_waits
+
+guard: VR8 a borrowed pair exposes a known server UUID difference to the old open
+file: crates/ironafs-cache/src/routes.rs
+anchor: let decision = self.compare_entry(index, identity, pair.values(), true);
+change: let values = pair.values(); let values = if let (Some((rw, ro, _)), Some((_, _, opened))) = (values.complete(), identity.open.and_then(RouteValues::complete)) { RouteValues::checked(rw, ro.0, Some(opened)) } else { values }; let decision = self.compare_entry(index, identity, values, true);
+package: ironafs-client
+test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
+
+guard: VR8 a refused open and its cookies finish before the device write
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: if outcome.finished {
+change: if outcome.finished && false {
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::borrowed_identity_refusal_reaches_the_device_even_on_a_short_write
+
+guard: VR8 a short identity-refusal write cannot settle as accepted
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: let result = self.submit(device, reply);
+change: let result: Result<(), DriverError> = self.submit(device, reply).or(Ok(()));
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::borrowed_identity_refusal_reaches_the_device_even_on_a_short_write
+
+guard: F92 a borrowed answer drains through the final packet classification
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let drained = self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline));
+change: let drained = if self.has_trial() { Ok(()) } else { self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline)) };
+package: ironafs-rx-lab
+test: mount::adapter::tests::f92_final_drain_through_the_runner_fences_loss_breaks_and_floods
+
+guard: F97c a held policy refusal closes the transport before writing Stale
+file: crates/ironafs-rx-lab/src/mount/adapter.rs
+anchor: let transport = self.close_transport.take();
+change: let transport = self.close_transport.take().map(|_| (|_: &mut D| {}) as fn(&mut D));
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::policy_refusal_of_a_borrowed_answer_closes_before_the_stale_write
+
+guard: F97c a held policy refusal discards the answer before writing Stale
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: if matches!(&owed, Some(Owed::Error { answered: true, .. })) {
+change: if stopped.cause != StopCause::OwnerRefusal && matches!(&owed, Some(Owed::Error { answered: true, .. })) {
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::policy_refusal_of_a_borrowed_answer_closes_before_the_stale_write

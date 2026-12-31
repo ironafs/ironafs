@@ -269,6 +269,12 @@ impl Place<'_> {
     fn pair(&self) -> Option<&Pair> {
         self.kept.as_ref()?.slot.storage.first()
     }
+
+    fn effective_end(&self, live: &LiveRoute) -> Option<BootDeadline> {
+        let kept = self.kept.as_ref()?;
+        self.pair()?
+            .effective_end(live, kept.location_peer, kept.file_peer)
+    }
 }
 
 /// The configured names and their retained routes. The owner supplies the
@@ -346,6 +352,23 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
             },
             active: None,
         })
+    }
+
+    /// Frees ended pairs using the latest live facts before funding a request.
+    /// Active requests retain their usual observation and settlement rules.
+    pub fn reap(&mut self, live: &LiveRoute) {
+        if self.active.is_some() {
+            return;
+        }
+        if live.scope != self.store.scope || live.owner != self.store.owner {
+            self.close();
+            return;
+        }
+        for place in &mut self.store.places {
+            if place.ended || place.effective_end(live).is_none() {
+                place.kept = None;
+            }
+        }
     }
 
     /// Begins one request with its fresh receipt. Fund fresh and safety room
@@ -988,11 +1011,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         }
         let mut defeated = false;
         for place in &mut self.routes.places {
-            let end = place.kept.as_ref().and_then(|kept| {
-                place
-                    .pair()?
-                    .effective_end(live, kept.location_peer, kept.file_peer)
-            });
+            let end = place.effective_end(live);
             place.ended |= place.kept.is_some() && end.is_none();
             if let Some(borrow) = place.borrow {
                 if place.ended || place.pair().is_none_or(|pair| pair.serial != borrow.serial) {

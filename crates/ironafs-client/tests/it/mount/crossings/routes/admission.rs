@@ -53,7 +53,7 @@ pub(super) fn abort_location(rig: &Rig) {
 }
 
 #[test]
-fn ended_storage_is_freed_at_selection_even_when_the_new_entry_aborts() {
+fn ended_storage_funds_the_fresh_receipt_even_when_the_new_entry_aborts() {
     for single in [true, false] {
         let rig = Rig::new();
         let account = Account::new(ROOM);
@@ -61,14 +61,18 @@ fn ended_storage_is_freed_at_selection_even_when_the_new_entry_aborts() {
         let base = account.reserved();
         let mut mount = trial_for(&rig, &mut service, single);
         fill(&rig, &mut mount);
+        assert_eq!(account.reserved(), base + 240);
+        let pressure = account.reserve(ROOM - base - FRESH).unwrap();
+        assert_eq!(ROOM - account.reserved(), FRESH - 240);
         rig.time.advance(Duration::from_secs(30));
         rig.script.would_block();
         abort_location(&rig);
         let before = rig.calls().len();
         refused(attributes(&rig, &mut mount), VfsError::Protocol);
         assert_eq!(&rig.calls()[before..], [527]);
-        assert_eq!(account.reserved(), base + FRESH);
+        assert_eq!(account.reserved(), ROOM);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        drop(pressure);
         assert_eq!(account.reserved(), base);
     }
 }

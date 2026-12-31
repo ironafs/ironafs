@@ -1135,17 +1135,44 @@ fn cancel_during_checked_status_verdict_prevents_id_reservations() {
 }
 
 #[test]
+fn crossing_workspace_reserves_only_the_admitted_path() {
+    use CrossingOperation::{Link, Lookup, Status};
+    for (second, depth, operation, calls, edges) in [
+        (&b""[..], 0, Status, 3, 0),
+        (b"", 0, Lookup, 5, 1),
+        (b"vol.only2", 0, Lookup, 9, 1),
+        (b"vol.only2", 0, Link, 4, 0),
+        (b"vol.only2", 3, Status, 20, 3),
+    ] {
+        let mut ledger = Ledger::new(b"vol.only1", second);
+        let mut tickets = Vec::new();
+        ledger
+            .reserve_workspace(&mut tickets, operation, depth)
+            .unwrap();
+        assert_eq!(tickets.capacity(), calls);
+        assert_eq!(ledger.observations.capacity(), calls);
+        assert_eq!(ledger.edges.capacity(), edges);
+    }
+}
+
+#[test]
 fn tickets_and_fixed_proof_slots_refuse_one_past_then_release() {
     prepared(|_, check| {
         let ticket = check.tickets[0].clone();
         for _ in 0..2 {
             let mut ledger = Ledger::new(b"vol.only1", b"vol.only2");
             let mut tickets = Vec::new();
-            for _ in 0..170 {
-                ledger.reserve(&mut tickets).unwrap();
+            ledger
+                .reserve_workspace(&mut tickets, CrossingOperation::Lookup, MAX_DEPTH)
+                .unwrap();
+            assert_eq!(tickets.capacity(), 169);
+            assert_eq!(ledger.observations.capacity(), 169);
+            assert_eq!(ledger.edges.capacity(), 33);
+            for _ in 0..169 {
+                ledger.reserve(&tickets).unwrap();
                 tickets.push(ticket.clone());
             }
-            assert_eq!(ledger.reserve(&mut tickets), Err(ListingError::CallLimit));
+            assert_eq!(ledger.reserve(&tickets), Err(ListingError::CallLimit));
             assert_eq!(MAX_TICKETS, 170);
             assert_eq!(PROOF_BYTES, 174_080);
             assert!(

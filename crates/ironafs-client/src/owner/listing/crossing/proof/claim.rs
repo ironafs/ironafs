@@ -75,7 +75,7 @@ impl Ledger {
             Err(Failure::Refusal(error)) => Err(error),
             Err(Failure::Stale) => return Err(PublishError::Stale),
         };
-        if proof.choices != self.routes.len()
+        if proof.choices != self.routes.iter().flatten().count()
             || proof.next != tickets.len()
             || proof.edges != self.edges.len()
             || proof.started_operation != self.operation.is_some()
@@ -129,8 +129,13 @@ impl<'a> Claim<'a> {
     }
 
     fn qualify(&mut self, slot: VolumeSlot, expected: Option<FileId>) -> Checked<Location> {
-        if !self.ledger.routes.is_empty() {
-            let choice = self.ledger.routes.get(self.choices).ok_or(Failure::Stale)?;
+        if self.ledger.routes.iter().any(Option::is_some) {
+            let choice = self
+                .ledger
+                .routes
+                .get(self.choices)
+                .and_then(Option::as_ref)
+                .ok_or(Failure::Stale)?;
             let ctx = choice.context;
             if choice.cursor != self.next
                 || ctx.slot != slot

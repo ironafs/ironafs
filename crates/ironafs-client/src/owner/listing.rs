@@ -1636,7 +1636,7 @@ impl VolumeRead<'_> {
 
     fn reserve_ticket(&mut self) -> Result<(), ListingError> {
         if let Some(ledger) = &mut self.crossing {
-            return ledger.reserve(&mut self.tickets);
+            return ledger.reserve(&self.tickets);
         }
         if matches!(self.mode, ReadMode::Startup(_)) {
             return crossing::reserve_startup_ticket(&mut self.tickets);

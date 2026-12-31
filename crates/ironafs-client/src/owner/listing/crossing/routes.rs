@@ -227,15 +227,25 @@ impl<'a, D: Datagram> Owner<'a, D> {
         &mut self,
         deadline: ironafs_time::Deadline,
     ) -> Result<(), ListingError> {
+        if self
+            .trial
+            .as_ref()
+            .is_none_or(|trial| trial.store.is_none())
+        {
+            return Ok(());
+        }
+        let live = self.snapshot()?;
         if let Some(trial) = &mut self.trial
             && let Some(store) = &mut trial.store
-            && let Some(room) = self.account.and_then(|a| a.reserve(FRESH).ok())
         {
-            let end = deadline.boot_at().ok_or(ListingError::VolumeMismatch)?;
-            store
-                .begin_request(room, RequestMode::Serving)
-                .map_err(|_| ListingError::VolumeMismatch)?;
-            trial.deadline = Some(end);
+            with_store!(store, |store| store.reap(&live));
+            if let Some(room) = self.account.and_then(|a| a.reserve(FRESH).ok()) {
+                let end = deadline.boot_at().ok_or(ListingError::VolumeMismatch)?;
+                store
+                    .begin_request(room, RequestMode::Serving)
+                    .map_err(|_| ListingError::VolumeMismatch)?;
+                trial.deadline = Some(end);
+            }
         }
         Ok(())
     }
@@ -255,23 +265,10 @@ impl Trial<'_> {
         }
     }
 
-    fn record(&mut self, ledger: &mut Ledger, choice: Choice) -> Result<(), ListingError> {
-        let slot = choice.context.slot.get_mut(&mut self.choices);
-        if slot.is_some() {
-            return Err(ListingError::VolumeMismatch);
-        }
-        if ledger.routes.is_empty() {
-            ledger
-                .routes
-                .try_reserve_exact(2)
-                .map_err(|_| ListingError::Allocation)?;
-            if ledger.routes.capacity() != 2 {
-                return Err(ListingError::Allocation);
-            }
-        }
-        ledger.routes.push(choice);
-        *slot = Some(choice);
-        Ok(())
+    fn record(&mut self, ledger: &mut Ledger, choice: Choice) {
+        let slot = choice.context.slot;
+        *slot.get_mut(&mut ledger.routes) = Some(choice);
+        *slot.get_mut(&mut self.choices) = Some(choice);
     }
 
     pub(in crate::owner) fn sent(&mut self, ticket: &Ticket) -> Result<(), VfsError> {
@@ -454,14 +451,26 @@ impl<D: Datagram> Owner<'_, D> {
         }
         ledger.checked = false;
         let live = self.snapshot()?;
-        let source = self.selected(context, &live)?;
-        let trial = self.trial.as_mut().ok_or(ListingError::VolumeMismatch)?;
-        if context.slot.get(&trial.keys).name.as_bytes() != name {
+        let trial = self.trial.as_ref().ok_or(ListingError::VolumeMismatch)?;
+        if context.slot.get(&trial.keys).name.as_bytes() != name
+            || context.slot.get(&trial.choices).is_some()
+        {
             return Err(ListingError::VolumeMismatch);
         }
         if trial.deadline.is_none() {
             return Ok(None);
         }
+        let source = self.selected(context, &live)?;
+        if let Some(Source::Borrowed(Err(reason))) = source {
+            ledger.finished |= reason == IdentityRefusal::Open;
+            if matches!(
+                reason,
+                IdentityRefusal::Open | IdentityRefusal::Recorded | IdentityRefusal::Earlier
+            ) {
+                self.idle_change();
+            }
+        }
+        let trial = self.trial.as_mut().ok_or(ListingError::VolumeMismatch)?;
         let Some(Source::Borrowed(result)) = source else {
             let store = trial.store.as_mut().ok_or(ListingError::VolumeMismatch)?;
             let _ = store.stage().map_err(refused)?;
@@ -474,22 +483,12 @@ impl<D: Datagram> Owner<'_, D> {
             context,
             source: Source::Borrowed(result),
         };
-        trial.record(ledger, choice)?;
+        trial.record(ledger, choice);
         trial.guard(&live).map_err(refused)?;
         ledger.checked = true;
-        match result {
-            Ok(pick) => Ok(Some(pick.location)),
-            Err(reason) => {
-                ledger.finished = reason == IdentityRefusal::Open;
-                if matches!(
-                    reason,
-                    IdentityRefusal::Open | IdentityRefusal::Recorded | IdentityRefusal::Earlier
-                ) {
-                    self.idle_change();
-                }
-                Err(ListingError::VolumeMismatch)
-            }
-        }
+        result
+            .map(|pick| Some(pick.location))
+            .map_err(|_| ListingError::VolumeMismatch)
     }
 
     pub(super) fn fresh_entry(
@@ -498,25 +497,31 @@ impl<D: Datagram> Owner<'_, D> {
         entry: EntryValues,
         ticket: &Ticket,
         ledger: Option<(&mut Ledger, usize)>,
-    ) -> Result<(), ListingError> {
+    ) -> Result<bool, ListingError> {
         if self.trial.is_none() {
-            return Ok(());
+            return Ok(false);
         }
         let live = self.snapshot()?;
         self.check_fresh(ticket, live.sample)?;
         let trial = self.trial.as_mut().ok_or(ListingError::VolumeMismatch)?;
-        if let Some(deadline) = trial.deadline {
-            let (ledger, cursor) = ledger.ok_or(ListingError::VolumeMismatch)?;
-            let choice = Choice {
-                cursor,
-                context,
-                source: Source::Fresh(trial.serial),
-            };
-            trial.record(ledger, choice)?;
-            let result = trial.entry(context, entry, ticket, &live, deadline)?;
-            check_decision(context, entry, result)?;
+        let Some(deadline) = trial.deadline else {
+            return Ok(false);
+        };
+        let (ledger, cursor) = ledger.ok_or(ListingError::VolumeMismatch)?;
+        let result = trial.entry(context, entry, ticket, &live, deadline)?;
+        let finished = result == Err(RouteError::Identity(IdentityRefusal::Open));
+        let choice = Choice {
+            cursor,
+            context,
+            source: Source::Fresh(trial.serial),
+        };
+        trial.record(ledger, choice);
+        if finished {
+            ledger.finished = true;
+            self.idle_change();
         }
-        Ok(())
+        check_decision(context, entry, result)?;
+        Ok(finished)
     }
 
     pub(super) fn admit_route(
@@ -588,14 +593,14 @@ impl<D: Datagram> Owner<'_, D> {
         let Some(trial) = &self.trial else {
             return Ok(());
         };
-        if !trial.choices.iter().flatten().eq(&ledger.routes) {
+        if trial.choices != ledger.routes {
             return Err(PublishError::Stale);
         }
         let Some(deadline) = trial.deadline else {
             return Ok(());
         };
         let live = self.facts_at(now)?;
-        for choice in &ledger.routes {
+        for choice in ledger.routes.iter().flatten() {
             let context = choice.context;
             match choice.source {
                 Source::Borrowed(_) => {

@@ -394,3 +394,173 @@ fn trial_routes_cold_and_repeat_requests_by_name() {
         assert_attrs(&writes, 3, false, 1, 2048, 0o040_755);
     }
 }
+
+#[test]
+fn policy_refusal_of_a_borrowed_answer_closes_before_the_stale_write() {
+    for trial in [Trial::One, Trial::Two] {
+        let clock = SeededClock::from_seed(4);
+        let closed = Arc::new(AtomicUsize::new(0));
+        let refused = Arc::new(AtomicUsize::new(0));
+        let withdraw = Arc::new(AtomicBool::new(false));
+        let armed = withdraw.clone();
+        let mut frames = warm_requests(trial);
+        let warm_count = frames.len();
+        frames.push(frame(3, 2, 1, &[0; 16]));
+        let waits = VecDeque::from(vec![
+            (Duration::ZERO, device_hint(DEVICE_HINT));
+            frames.len() + 1
+        ]);
+        let mut device = Script::new(frames);
+        device.on_receive = Some((2, Box::new(move || armed.store(true, Ordering::Relaxed))));
+        let (closed_at_write, refused_at_write) = (closed.clone(), refused.clone());
+        device.on_write = Some((
+            2,
+            Box::new(move || {
+                assert_eq!(
+                    closed_at_write.load(Ordering::Relaxed),
+                    1,
+                    "policy closes before writing"
+                );
+                assert_eq!(
+                    refused_at_write.load(Ordering::Relaxed),
+                    1,
+                    "the held answer was discarded"
+                );
+            }),
+        ));
+        let observe = |event| {
+            if matches!(event, Submission::Settled(Settled::NotAccepted)) {
+                refused.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        let calls = Mutex::new(Vec::new());
+        let link = IdleLink {
+            waits,
+            route_calls: Some(&calls),
+            ..IdleLink::new(&clock, &closed)
+        };
+        with_trial_model(
+            trial,
+            link,
+            Arc::new(Flag::default()),
+            Some(&observe),
+            |mut runner, storage| {
+                runner.withdraw_policy = Some(withdraw.clone());
+                let ended = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
+                assert_eq!(ended.stopped.cause, StopCause::OwnerRefusal);
+                assert!(ended.writes_accepted);
+            },
+        );
+        let writes = lock(&device.writes);
+        assert_eq!(writes.len(), warm_count + 2);
+        for id in 20..20 + u64::try_from(warm_count).unwrap() {
+            let reply = writes.iter().find(|bytes| word64(bytes, 8) == id).unwrap();
+            assert_eq!(&reply[4..8], &[0; 4]);
+        }
+        assert_reply(&writes, 2, -116, &[]);
+        assert_eq!(
+            *lock(&calls),
+            [527, 533].repeat(if trial == Trial::One { 2 } else { 4 })
+        );
+    }
+}
+
+#[test]
+fn borrowed_identity_refusal_reaches_the_device_even_on_a_short_write() {
+    for short in [false, true] {
+        let trial = Trial::One;
+        let clock = Arc::new(SeededClock::from_seed(4));
+        let closed = Arc::new(AtomicUsize::new(0));
+        let change = Arc::new(AtomicBool::new(false));
+        let cookie = (1 << 16) | 1;
+        let frames = [
+            frame(27, 2, 1, &[0; 8]),
+            frame(28, 3, 1, &read_body(1, 0, 280)),
+            frame(3, 4, 1, &[0; 16]),
+            frame(27, 5, 1, &[0; 8]),
+            frame(28, 6, 1, &read_body(2, 0, 280)),
+            frame(28, 7, 1, &read_body(1, cookie, 280)),
+            frame(28, 8, 1, &read_body(1, 0, 280)),
+            frame(28, 9, 1, &read_body(2, (2 << 16) | 1, 280)),
+        ];
+        let waits = VecDeque::from(vec![
+            (Duration::ZERO, device_hint(DEVICE_HINT));
+            frames.len() + 2
+        ]);
+        let mut device = Script::new(frames);
+        let advance = clock.clone();
+        let next = change.clone();
+        device.on_receive = Some((
+            4,
+            Box::new(move || {
+                advance.advance(Duration::from_secs(28)).unwrap();
+                next.store(true, Ordering::Relaxed);
+            }),
+        ));
+        device.short = short.then_some(7);
+        let claimed = Arc::new(AtomicBool::new(false));
+        let before_write = claimed.clone();
+        device.on_write = Some((
+            7,
+            Box::new(move || {
+                // A claim of this refusal requires the old handle to be Finished.
+                assert!(
+                    before_write.load(Ordering::Relaxed),
+                    "old handle and cookie retired before write"
+                );
+            }),
+        ));
+        let accepted = AtomicUsize::new(0);
+        let dropped = AtomicUsize::new(0);
+        let observe = |event| match event {
+            Submission::Checking => claimed.store(false, Ordering::Relaxed),
+            Submission::Claim => claimed.store(true, Ordering::Relaxed),
+            Submission::Settled(Settled::Accepted { .. }) => {
+                accepted.fetch_add(1, Ordering::Relaxed);
+            }
+            Submission::Settled(Settled::NotAccepted) => {
+                dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => (),
+        };
+        let calls = Mutex::new(Vec::new());
+        let link = IdleLink {
+            waits,
+            route_calls: Some(&calls),
+            change_binding: Some(&change),
+            ..IdleLink::new(&clock, &closed)
+        };
+        with_trial_model(
+            trial,
+            link,
+            Arc::new(Flag::default()),
+            Some(&observe),
+            |runner, storage| {
+                let ended = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
+                assert_eq!(ended.writes_accepted, !short);
+                assert_eq!(
+                    ended.stopped.cause,
+                    if short {
+                        StopCause::UnacceptedWrite
+                    } else {
+                        StopCause::DeviceEnd
+                    }
+                );
+            },
+        );
+        let writes = lock(&device.writes);
+        for id in [2, 3, 4, 5, 6] {
+            let reply = writes.iter().find(|bytes| word64(bytes, 8) == id).unwrap();
+            assert_eq!(&reply[4..8], &[0; 4], "request {id}");
+        }
+        assert_eq!(word64(&writes[2], 24), cookie);
+        assert_reply(&writes, 7, -116, &[]);
+        assert_eq!(dropped.load(Ordering::Relaxed), usize::from(short));
+        assert_eq!(accepted.load(Ordering::Relaxed), if short { 5 } else { 8 });
+        if !short {
+            assert_reply(&writes, 8, -116, &[]);
+            assert_eq!(&writes.last().unwrap()[4..8], &[0; 4], "sibling cookie");
+        }
+        assert_eq!(*lock(&calls), [527, 533, 527, 533, 527, 533]);
+    }
+}

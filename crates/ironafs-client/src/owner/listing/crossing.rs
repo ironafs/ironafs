@@ -247,15 +247,18 @@ impl<D: Datagram> Owner<'_, D> {
         mut ledger: Option<&mut Ledger>,
     ) -> Result<(u32, vl::Site), ListingError> {
         let evidence = entry.evidence;
-        self.fresh_entry(
+        let noted = self.fresh_entry(
             context,
             entry,
             ticket,
             ledger.as_deref_mut().map(|ledger| (ledger, tickets.len())),
         )?;
         let (route, finished) = context.route(entry, self.has_trial());
-        if finished || context.changed(evidence) {
+        if !noted && (finished || context.changed(evidence)) {
             self.idle_change();
+        }
+        if let Some(ledger) = &mut ledger {
+            ledger.finished |= finished;
         }
         if self.single_trial() {
             let retirement = self.retire_changed_file(evidence.server, None);
@@ -264,7 +267,6 @@ impl<D: Datagram> Owner<'_, D> {
             }
         }
         if let Some(ledger) = ledger {
-            ledger.finished |= finished;
             ledger.push(
                 ticket,
                 Evidence::Entry(EntryProof {
@@ -708,6 +710,7 @@ impl<D: Datagram> Owner<'_, D> {
             }
             self.begin_listing(request)?;
             self.begin_routes(request.deadline)?;
+            ledger.reserve_workspace(&mut tickets, input.operation, input.replay.len())?;
             ledger.trial = self.has_trial();
             let [fixed] = request.file_addresses else {
                 return Err(offline(Procedure::GetAddrs, "fixed fileserver address"));
