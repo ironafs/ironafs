@@ -71,6 +71,8 @@ pub(crate) fn evidence() -> ProofInput {
         address: observation(2, current.location),
         status: GrantEvidence {
             observation: observation(3, current.file),
+            incarnation: 1,
+            version: DataVersion(1),
             decision: Decision::Granted,
             promise: QualifiedPromise::new(&PromiseQualification(Duration::from_secs(40))).unwrap(),
             grant_end: BootDeadline::at(seconds(60)),
@@ -435,5 +437,36 @@ fn image_proof_takes_the_data_cap_permit_and_promise_bounds() {
         let proof =
             RetainedProof::new(key(), Operation::ReadDirectory, input, cap, seconds(4)).unwrap();
         assert_eq!(proof.expires(), BootDeadline::at(seconds(expiry)));
+    }
+}
+
+#[test]
+fn image_proof_needs_matching_planning_and_data() {
+    let input = with_data(evidence());
+    let data = input.data.unwrap();
+    for wrong in [
+        GrantEvidence {
+            incarnation: 2,
+            ..data
+        },
+        GrantEvidence {
+            version: DataVersion(2),
+            ..data
+        },
+    ] {
+        assert_eq!(
+            RetainedProof::new(
+                key(),
+                Operation::ReadDirectory,
+                ProofInput {
+                    data: Some(wrong),
+                    ..input
+                },
+                CAP,
+                seconds(4),
+            ),
+            None,
+            "{wrong:?}",
+        );
     }
 }

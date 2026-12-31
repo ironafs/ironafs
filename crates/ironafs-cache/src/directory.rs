@@ -29,12 +29,12 @@ const FIRST_SEND_CAP: Duration = Duration::from_secs(30);
 /// A checked status bound to the requested reader and incarnation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectoryStatus {
-    /// Private cache key.
+    /// Private cache key of the caller and checked file.
     pub key: CacheKey,
     /// The owner's incarnation identity.
     pub incarnation: u64,
-    /// Object kind.
-    pub kind: ObjectKind,
+    /// Checked kind, or `None` when the checked status has an unsupported kind.
+    pub kind: Option<ObjectKind>,
     /// Whole-object extent.
     pub extent: u64,
     /// Version of the bytes.
@@ -44,6 +44,10 @@ pub struct DirectoryStatus {
 impl DirectoryStatus {
     fn same_object(self, other: Self) -> bool {
         self.key == other.key && self.incarnation == other.incarnation
+    }
+
+    fn comparable(self, other: Self) -> bool {
+        self.same_object(other) && self.version == other.version
     }
 }
 
@@ -75,11 +79,11 @@ impl IndexRecord {
 pub struct LiveProofs {
     /// Reader and binding of the current open.
     pub key: CacheKey,
-    /// Current fence and links for both proofs.
+    /// Current count, period and live links and permits for this route.
     pub current: LiveFence,
-    /// Valid boot time for this check.
+    /// Fresh valid sample of the serving boot clock for this check.
     pub now: BootInstant,
-    /// The owner checked the open right for this handle.
+    /// Whether the owner verified the handle's own listing right.
     pub open_right: bool,
 }
 
@@ -116,7 +120,7 @@ impl StatusPhase {
     ) -> bool {
         match self {
             Self::Planning(Some(_)) => {
-                status.kind != ObjectKind::Directory
+                status.kind != Some(ObjectKind::Directory)
                     || (decision == Decision::Granted
                         && pinned.is_none_or(|kept| {
                             !kept.same_object(status)
@@ -135,19 +139,33 @@ impl StatusPhase {
 /// The result of applying checked evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObservationUse {
-    /// Continue the operation.
+    /// Continue using the checked evidence. Admission kept the open and
+    /// Start staging kept a candidate, subject to the last check.
     Proceed,
-    /// Continue on the fresh path only.
+    /// Continue only with this request's fresh authority, if it permits
+    /// a reply. No open or image was installed by this call.
     FreshOnly,
-    /// Refuse the operation with this error.
+    /// Hold this refusal for the request's last check.
     Reject(VfsError),
-    /// All cache state for handles has ended. The owner advances the count
-    /// once, finishes every handle and returns stale without a retry.
+    /// The owner advances the count once, finishes every handle and its
+    /// cookies immediately, and answers `Stale` without retry. Keep the
+    /// deciding evidence for the last check.
     Retire,
 }
 
-/// Inputs for a fill's whole reply after the owner checked its ticket and
-/// the directory decoder checked the bytes and index.
+/// The result of checking a kept snapshot for a local page.
+#[derive(Debug)]
+pub enum LocalPage<'a> {
+    /// The current image. Recheck at claim before writing.
+    Page(ImageView<'a>),
+    /// A live snapshot needs fresh revalidation, including at EOF.
+    Revalidate,
+    /// The snapshot is ended or unknown. Answer `Stale` before any call.
+    Stale,
+}
+
+/// Inputs for the current fill. Follow the
+/// [data reply checks](DirectoryStore#submitting-data-replies) before submission.
 #[derive(Clone, Copy, Debug)]
 pub struct FillReply<'a> {
     /// Checked data status.
@@ -225,11 +243,17 @@ impl Image<'_> {
     }
 
     fn eligible(&self, open: &Open, live: &LiveProofs) -> bool {
+        open.status == self.status && self.is_live(live)
+    }
+
+    fn is_live(&self, live: &LiveProofs) -> bool {
         !self.defeated
-            && open.status == self.status
-            && self
-                .proof
-                .matches(live.key, Operation::ReadDirectory, &live.current, live.now)
+            && self.proof.matches(
+                self.status.key,
+                Operation::ReadDirectory,
+                &live.current,
+                live.now,
+            )
     }
 }
 
@@ -251,7 +275,7 @@ struct Pin {
 enum Attempt {
     Fill {
         handle: HandleId,
-        slot: usize,
+        slot: Option<usize>,
         plan: DirectoryStatus,
     },
     Start {
@@ -261,18 +285,47 @@ enum Attempt {
     },
 }
 
-impl Attempt {
-    fn handle(self) -> HandleId {
-        match self {
-            Self::Fill { handle, .. } => handle,
-            Self::Start { pin, .. } => pin.handle,
-        }
-    }
-}
-
 /// A run's retained listing state and fresh comparison buffer for one
 /// credential context and binding.
-/// The owner supplies checked evidence and owns handles, cookies and writes.
+/// The owner serializes requests and binds evidence to the current
+/// request, caller, handle, file, incarnation and route. It owns fresh
+/// location selection, ticket and grant checks, and handles and cookies.
+/// See first mount §§5.2, 5.5, 5.6 and 5.8.
+///
+/// # Submitting data replies
+///
+/// Before any data entry point, check the reply ticket and apply the ordered
+/// fetch consistency checks from first mount §5.8 point 7, using
+/// `ironafs_proto::fs::FetchPlan` with the actual planning status. Never
+/// submit a reply that fails the first or third row (including framing,
+/// count, extent or required agreement with the planned length).
+/// Submit a reply that passes the checks preceding the kind check but
+/// reports another kind, including an unsupported kind. This supplies
+/// status evidence for T8 and invalidation. Apply the kind refusal and
+/// link retirement from §5.8 point 7. Submit otherwise consistent version
+/// changes too, and enforce that section's planning-version rule when
+/// deciding the answer. Keep the deciding ticket at claim.
+/// Supply the decision from the reply's own status for the requested
+/// operation. Before submitting a granted directory fetch, copy its whole
+/// bytes to the fresh buffer. Use the checked directory decoder before
+/// inspecting names or supplying an image index. Compare every checked
+/// whole fetch here before reclaiming its comparison images.
+///
+/// # Claim and settlement
+///
+/// Check the handle, binding, reader, generation, incarnation, open right
+/// and cookie before calls or inspecting kept bytes. Recheck the live
+/// proofs after waiting and at claim. The owner performs the full last
+/// check in first mount §5.2 point 7, including final drain, fresh clock
+/// sample, deadline and socket gap, both policies, admission and service
+/// state, and stop or cutoff. For a server-backed answer check its
+/// tickets and own right. A fresh revalidation authorises only that page.
+/// Reserve the page's records and cookie and fit and encode the reply
+/// before claim. Treat only a complete write as accepted, then publish
+/// the new snapshot and cookies. Spend every drawn mark. Under §5.5, an eligible
+/// fence refusal during answer preparation permits one fresh attempt on
+/// the same request after discarding the candidate; a new Start draws a
+/// new mark. At claim substitute the error or stop, with no retry.
 #[derive(Debug)]
 pub struct DirectoryStore<'a> {
     account: &'a Account,
@@ -298,6 +351,8 @@ const _: () = assert!(size_of::<DirectoryStore<'_>>() <= 12_288);
 
 impl<'a> DirectoryStore<'a> {
     /// Funds the fresh buffer and fixed metadata before considering retention.
+    /// Supply the process byte account, the trial's share and the single
+    /// context and binding. Use this store only in the authorized trial.
     ///
     /// # Errors
     ///
@@ -339,8 +394,9 @@ impl<'a> DirectoryStore<'a> {
         })
     }
 
-    /// The space reserved for fresh whole replies. The owner writes the
-    /// complete checked bytes before giving the store their length.
+    /// The reserved buffer for this request's whole bytes. Write the
+    /// complete reply prefix under the [data reply checks](Self#submitting-data-replies)
+    /// and pass its exact length to the data entry point.
     pub fn fresh_bytes(&mut self) -> &mut [u8] {
         &mut self.fresh.storage
     }
@@ -351,15 +407,21 @@ impl<'a> DirectoryStore<'a> {
         self.chosen.map(|key| key.file)
     }
 
-    /// Whether any location record is present.
+    /// Whether any location record is present. Route using the request's
+    /// freshly qualified location pair.
     #[must_use]
     pub const fn has_location(&self) -> bool {
         self.location.is_kept()
     }
 
-    /// Applies checked location evidence before routing or refusing it.
-    /// After retirement, a known difference still decides. The owner calls
-    /// [`Self::end_request`] before a later request can start a new record.
+    /// Before routing or refusing an entry, supply all 197 raw words from
+    /// the accepted, ticket-checked entry. Set `may_start` only for the
+    /// qualified read/write layouts with no release flag on the selected
+    /// site. Independently compare the known incarnation values with all
+    /// live handle copies and earlier checked entries of this request and
+    /// report any difference here. Apply [`LocationUse::Retire`] immediately.
+    /// After retirement, a known difference still decides. Call
+    /// [`Self::end_request`] at teardown before a later request can start a record.
     pub fn observe_location(
         &mut self,
         words: Option<&[u32; LOCATION_WORDS]>,
@@ -375,38 +437,52 @@ impl<'a> DirectoryStore<'a> {
         result
     }
 
-    /// Ends the request's attempt and clears any retirement latch.
-    /// An unused location record leaves with the request.
+    /// Call at the end of every request, including failure and stop, after
+    /// settling any Start. Drops unfinished attempts and unused location
+    /// evidence and clears the request's retirement latch.
     pub fn end_request(&mut self) {
         self.settle_start(false);
+        self.attempt = None;
         self.clear_unused_location();
         self.retired = false;
     }
 
-    /// Records evidence for an ordinary directory's own fresh open.
-    /// False leaves the handle available for the fresh path.
+    /// Observes the open's own checked status with its positive listing
+    /// decision, then tries to keep its proof. Submit the status even when
+    /// no proof can be made. Submit other status decisions through
+    /// [`Self::observe_status`]. `Proceed` keeps the open and `FreshOnly`
+    /// leaves it on the fresh path. Apply `Reject` or `Retire` as returned.
+    /// Release the record if the open is refused or its write is unaccepted.
     pub fn admit_open(
         &mut self,
         handle: HandleId,
         status: DirectoryStatus,
-        proof: RetainedProof,
+        proof: Option<RetainedProof>,
         live: &LiveProofs,
-    ) -> bool {
+    ) -> ObservationUse {
+        let result = self.observe_status(status, None, Decision::Granted, live.current.fence);
+        if result != ObservationUse::Proceed {
+            return result;
+        }
+        let Some(proof) = proof else {
+            return ObservationUse::FreshOnly;
+        };
         if self.image_slots == 0
             || !self.has_location()
             || status.key.context != self.context
             || status.key.binding != self.binding
             || !self.right_directory(status)
-            || status.kind != ObjectKind::Directory
+            || status.kind != Some(ObjectKind::Directory)
             || !usize::try_from(status.extent).is_ok_and(|length| length <= MAX_IMAGE_BYTES)
             || status.key != live.key
             || !live.open_right
             || proof.has_data()
+            || !proof.is_for(status.incarnation, status.version)
         {
-            return false;
+            return ObservationUse::FreshOnly;
         }
         let Some(proof) = proof.with_first_send_cap(FIRST_SEND_CAP, live.now) else {
-            return false;
+            return ObservationUse::FreshOnly;
         };
         if !proof.matches(live.key, Operation::ReadDirectory, &live.current, live.now)
             || self
@@ -415,10 +491,10 @@ impl<'a> DirectoryStore<'a> {
                 .flatten()
                 .any(|open| open.handle == handle)
         {
-            return false;
+            return ObservationUse::FreshOnly;
         }
         let Some(slot) = self.opens.iter_mut().find(|open| open.is_none()) else {
-            return false;
+            return ObservationUse::FreshOnly;
         };
         *slot = Some(Open {
             handle,
@@ -426,15 +502,13 @@ impl<'a> DirectoryStore<'a> {
             proof,
             defeated: false,
         });
-        true
+        ObservationUse::Proceed
     }
 
-    /// Gives up the eligible open and any pin owned by the handle.
+    /// Call on handle release, finish, or an unaccepted open. Finish
+    /// the corresponding handle and cookie records in the owner.
     pub fn release(&mut self, handle: HandleId) {
-        if self
-            .attempt
-            .is_some_and(|attempt| attempt.handle() == handle)
-        {
+        if matches!(self.attempt, Some(Attempt::Start { pin, .. }) if pin.handle == handle) {
             self.settle_start(false);
         }
         self.end_snapshot(handle);
@@ -446,7 +520,8 @@ impl<'a> DirectoryStore<'a> {
         self.clear_unused_location();
     }
 
-    /// Ends a snapshot. EOF leaves it live.
+    /// Ends a snapshot. End its cookies in the owner too. EOF leaves the
+    /// snapshot and its pin live.
     pub fn end_snapshot(&mut self, handle: HandleId) {
         for pin in &mut self.pins {
             if pin.is_some_and(|pin| pin.handle == handle) {
@@ -455,9 +530,10 @@ impl<'a> DirectoryStore<'a> {
         }
     }
 
-    /// Clears retention when an incarnation change ends the run's handles.
-    /// The owner calls [`Self::end_request`] at request teardown to allow a
-    /// later request to start a new location record.
+    /// Clears retention when the owner finds a checked incarnation
+    /// difference outside a store observation. Apply the owner duties of
+    /// [`ObservationUse::Retire`] and clear the latch at request teardown
+    /// with [`Self::end_request`].
     pub fn retire(&mut self) {
         self.attempt = None;
         self.pins = [None; MAX_PINS];
@@ -467,7 +543,9 @@ impl<'a> DirectoryStore<'a> {
         self.retired = true;
     }
 
-    /// Prepares a kept Start from the newest eligible image.
+    /// For a kept Start, try the newest eligible image before a fill.
+    /// Supply the current handle checks before asking. If reserved, use
+    /// [`Self::start_page`], [`Self::check_start`] and [`Self::settle_start`].
     pub fn begin_reuse(&mut self, handle: HandleId, live: &LiveProofs) -> bool {
         let Some(open) = self.can_start(handle, live) else {
             return false;
@@ -490,8 +568,12 @@ impl<'a> DirectoryStore<'a> {
         true
     }
 
-    /// Reserves a free slot or the oldest defeated or expired unpinned
-    /// slot. Its bytes remain visible until the whole fetch is compared.
+    /// Reserves a free slot or the oldest unpinned slot with defeated or
+    /// no longer live proof. Its image remains for comparison. Use the
+    /// current handle checks and submit this attempt's own reply through
+    /// [`Self::fetched_for_start`]. While a fill is pending, finish it or
+    /// end the request before starting another one. A refusal leaves the
+    /// fresh path available. Apply [`Self::observe_status`] to the fetch's actual planning status.
     pub fn begin_fill(&mut self, handle: HandleId, live: &LiveProofs) -> bool {
         let Some(open) = self.can_start(handle, live) else {
             return false;
@@ -503,23 +585,24 @@ impl<'a> DirectoryStore<'a> {
                 slots()
                     .filter(|(slot, _)| !self.is_pinned(*slot))
                     .filter_map(|(slot, image)| image.as_ref().map(|image| (slot, image)))
-                    .filter(|(_, image)| {
-                        image.defeated || image.proof.expires().has_passed(live.now)
-                    })
+                    .filter(|(_, image)| !image.is_live(live))
                     .min_by_key(|(_, image)| image.age)
                     .map(|(slot, _)| slot)
             });
         let Some(slot) = slot else { return false };
         self.attempt = Some(Attempt::Fill {
             handle,
-            slot,
+            slot: Some(slot),
             plan: open.status,
         });
         true
     }
 
-    /// Applies a checked planning status, including a denial at EOF.
-    /// The owner supplies the run's current count and admission period.
+    /// Submit each ticket-checked status before using or refusing it,
+    /// including denials, undecided listing and unsupported kinds. Supply
+    /// the run's current count and period. Pass the handle only for a
+    /// revalidated continuation, including EOF. An undecided planning
+    /// status can leave the operation for the whole fetch to decide.
     pub fn observe_status(
         &mut self,
         status: DirectoryStatus,
@@ -530,8 +613,9 @@ impl<'a> DirectoryStore<'a> {
         self.observe(status, StatusPhase::Planning(handle), decision, fence)
     }
 
-    /// Compares an authorised whole fetch, including LOOKUP, before any
-    /// image is reclaimed. The owner checks the reply's ticket first.
+    /// Applies a whole fetch for LOOKUP or listing under the
+    /// [data reply checks](Self#submitting-data-replies). Use for fetches
+    /// outside revalidated continuations when no image will be staged.
     pub fn fetched(
         &mut self,
         status: DirectoryStatus,
@@ -552,8 +636,10 @@ impl<'a> DirectoryStore<'a> {
         )
     }
 
-    /// Compares a checked whole reply for one revalidated page, including
-    /// EOF. A matching page uses its own single-use grant.
+    /// Applies the whole reply for one revalidated continuation, including
+    /// EOF, under the [data reply checks](Self#submitting-data-replies).
+    /// Submit it even if planning ended the snapshot during this request.
+    /// A matching reply serves only this page under its own single-use grant.
     pub fn fetched_for_page(
         &mut self,
         handle: HandleId,
@@ -574,9 +660,12 @@ impl<'a> DirectoryStore<'a> {
         )
     }
 
-    /// Compares the fetch and stages an image only while the open,
-    /// planning and data proof still agree. A failed retention leaves a
-    /// checked fresh reply available.
+    /// Submits the pending fill's own reply under the
+    /// [data reply checks](Self#submitting-data-replies). `Proceed` stages
+    /// an image, subject to claim and settlement. `FreshOnly` leaves the
+    /// checked reply available for fresh use. If no retained proof can
+    /// be made, use [`Self::fetched`] for the observation and end the attempt
+    /// at [`Self::end_request`].
     pub fn fetched_for_start(&mut self, reply: &FillReply<'_>) -> ObservationUse {
         let result = self.fetched(
             reply.status,
@@ -585,24 +674,29 @@ impl<'a> DirectoryStore<'a> {
             reply.live.current.fence,
             reply.length,
         );
+        let attempt = self
+            .attempt
+            .take_if(|attempt| matches!(attempt, Attempt::Fill { .. }));
         if result != ObservationUse::Proceed {
-            if matches!(self.attempt, Some(Attempt::Fill { .. })) {
-                self.attempt = None;
-            }
             return result;
         }
-        let Some(attempt @ Attempt::Fill { .. }) = self.attempt else {
+        let Some(Attempt::Fill {
+            handle,
+            slot: Some(slot),
+            plan,
+        }) = attempt
+        else {
             return ObservationUse::FreshOnly;
         };
-        self.attempt = None;
-        if self.stage_image(attempt, reply) {
+        if self.stage_image(handle, slot, plan, reply) {
             ObservationUse::Proceed
         } else {
             ObservationUse::FreshOnly
         }
     }
 
-    /// Reads the candidate page's image after checking both proofs.
+    /// Borrows the candidate image after checking both proofs. Use it to
+    /// prepare and fit the page. Recheck after waiting and at claim.
     #[must_use]
     pub fn start_page(&self, live: &LiveProofs) -> Option<ImageView<'_>> {
         let Attempt::Start { pin, .. } = self.attempt? else {
@@ -611,7 +705,9 @@ impl<'a> DirectoryStore<'a> {
         self.eligible_pin(pin, live).map(Image::view)
     }
 
-    /// Checks both proofs again at claim, before the owner writes.
+    /// Checks both proofs again at claim with the final live sample. The
+    /// owner also performs the [full last check](Self#claim-and-settlement)
+    /// before writing.
     pub fn check_start(&mut self, live: &LiveProofs) -> bool {
         let ok = self.start_page(live).is_some();
         if let Some(Attempt::Start { claimed, .. }) = &mut self.attempt {
@@ -620,14 +716,18 @@ impl<'a> DirectoryStore<'a> {
         ok
     }
 
-    /// Gives effect to an accepted kept Start. On refusal it releases any
-    /// staged image and leaves the prior snapshot in place.
+    /// Settle a candidate once after claim and write or when discarded.
+    /// Pass true only for the completely accepted kept reply. On success
+    /// publish its snapshot and cookies in the owner. On failure discard
+    /// the candidate and preserve any prior snapshot still live.
     pub fn settle_start(&mut self, accepted: bool) -> bool {
         let Some(Attempt::Start {
             pin,
             staged,
             claimed,
-        }) = self.attempt.take()
+        }) = self
+            .attempt
+            .take_if(|attempt| matches!(attempt, Attempt::Start { .. }))
         else {
             return false;
         };
@@ -660,15 +760,23 @@ impl<'a> DirectoryStore<'a> {
         false
     }
 
-    /// Borrows the live snapshot's image after both proofs pass. A miss
-    /// requires fresh validation, including for the empty last page.
+    /// Check the cookie and handle and call before any RPC for a kept
+    /// continuation. `Stale` answers locally. For `Revalidate`, fetch a
+    /// fresh location pair, planning status and whole directory, including
+    /// at EOF. For `Page`, recheck with the final live sample as part of
+    /// [claim](Self#claim-and-settlement).
     #[must_use]
-    pub fn local_page(&self, handle: HandleId, live: &LiveProofs) -> Option<ImageView<'_>> {
-        self.eligible_pin(self.pin(handle)?, live).map(Image::view)
+    pub fn local_page(&self, handle: HandleId, live: &LiveProofs) -> LocalPage<'_> {
+        let Some(pin) = self.pin(handle) else {
+            return LocalPage::Stale;
+        };
+        self.eligible_pin(pin, live)
+            .map_or(LocalPage::Revalidate, |image| LocalPage::Page(image.view()))
     }
 
-    /// Reclaims unpinned expired images. A fill that lost comparison
-    /// evidence cannot install its resulting image.
+    /// Reclaim unpinned expired images in idle work with a valid boot
+    /// sample. A fill that lost comparison evidence stays pending until
+    /// reply or request end and cannot install an image.
     pub fn reclaim_expired(&mut self, now: BootInstant) {
         for slot in 0..self.images.len() {
             if !self.is_pinned(slot)
@@ -737,13 +845,17 @@ impl<'a> DirectoryStore<'a> {
     }
 
     fn discard_slot(&mut self, slot: usize) {
-        if let Some(image) = self.images.get_mut(slot) {
-            *image = None;
-        }
-        if matches!(self.attempt, Some(Attempt::Fill { .. }))
-            || matches!(self.attempt, Some(Attempt::Start { pin, .. }) if pin.slot == slot)
-        {
-            self.attempt = None;
+        let discarded = self.images.get_mut(slot).and_then(Option::take);
+        match &mut self.attempt {
+            Some(Attempt::Fill { slot, plan, .. })
+                if discarded
+                    .as_ref()
+                    .is_some_and(|image| image.status.comparable(*plan)) =>
+            {
+                *slot = None;
+            }
+            Some(Attempt::Start { pin, .. }) if pin.slot == slot => self.attempt = None,
+            _ => {}
         }
     }
 
@@ -769,7 +881,7 @@ impl<'a> DirectoryStore<'a> {
             operation, length, ..
         } = phase
             && decision == Decision::Granted
-            && status.kind == ObjectKind::Directory
+            && status.kind == Some(ObjectKind::Directory)
         {
             let Some(bytes) = self.fresh.storage.get(..length).filter(|_| {
                 usize::try_from(status.extent) == Ok(length)
@@ -778,8 +890,7 @@ impl<'a> DirectoryStore<'a> {
                 return ObservationUse::Reject(VfsError::Protocol);
             };
             if self.images.iter().flatten().any(|image| {
-                image.status.same_object(status)
-                    && image.status.version == status.version
+                image.status.comparable(status)
                     && (image.status.extent != status.extent || image.bytes.storage != bytes)
             }) {
                 self.retire();
@@ -831,7 +942,7 @@ impl<'a> DirectoryStore<'a> {
             }
             self.clear_unused_location();
         }
-        if matches!(phase, StatusPhase::Data { .. }) && status.kind != ObjectKind::Directory {
+        if matches!(phase, StatusPhase::Data { .. }) && status.kind != Some(ObjectKind::Directory) {
             ObservationUse::Reject(VfsError::Stale)
         } else if phase.refuses(decision) {
             ObservationUse::Reject(VfsError::Access)
@@ -844,10 +955,13 @@ impl<'a> DirectoryStore<'a> {
         }
     }
 
-    fn stage_image(&mut self, attempt: Attempt, reply: &FillReply<'_>) -> bool {
-        let Attempt::Fill { handle, slot, plan } = attempt else {
-            return false;
-        };
+    fn stage_image(
+        &mut self,
+        handle: HandleId,
+        slot: usize,
+        plan: DirectoryStatus,
+        reply: &FillReply<'_>,
+    ) -> bool {
         let Some(proof) = reply
             .proof
             .with_first_send_cap(FIRST_SEND_CAP, reply.live.now)
@@ -859,6 +973,7 @@ impl<'a> DirectoryStore<'a> {
             || !reply.index.iter().all(|record| record.fits(reply.length))
             || self.open(handle, &reply.live).is_none()
             || !proof.has_data()
+            || !proof.is_for(reply.status.incarnation, reply.status.version)
             || !proof.matches(
                 reply.live.key,
                 Operation::ReadDirectory,

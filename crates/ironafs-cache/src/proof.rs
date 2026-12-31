@@ -4,7 +4,7 @@
 //! Private cache keys and retained proof.
 
 use core::time::Duration;
-use ironafs_proto::{Decision, FileId, Operation};
+use ironafs_proto::{DataVersion, Decision, FileId, Operation};
 use ironafs_time::{BootDeadline, BootInstant};
 use ironafs_vfs::{BindingId, ContextId, CredentialGeneration};
 
@@ -112,11 +112,17 @@ pub struct Observation {
     pub permit_end: BootDeadline,
 }
 
-/// The status of a listing observation and its qualified promise.
+/// A grant from the caller's own checked status and its qualified promise.
+/// The owner evaluates the right for this operation and binds the
+/// incarnation, version and lifetime to that same reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GrantEvidence {
     /// Ticket and first-send time for this status.
     pub observation: Observation,
+    /// The checked incarnation.
+    pub incarnation: u64,
+    /// The checked data version.
+    pub version: DataVersion,
     /// The decision for the requested operation.
     pub decision: Decision,
     /// The promise scoped to this object.
@@ -125,7 +131,11 @@ pub struct GrantEvidence {
     pub grant_end: BootDeadline,
 }
 
-/// Checked inputs to one open or image proof.
+/// Checked inputs to one open or image proof. Supply the entry and its
+/// matching address from this request, plus its own status and any data
+/// status for the same key and operation. Take first-send times, tickets,
+/// count and period at the successful first hand-off and keep them
+/// through retransmission. Supply the permit, grant and run bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProofInput {
     /// The location entry.
@@ -165,7 +175,10 @@ pub struct RetainedProof {
 }
 
 impl RetainedProof {
-    /// Keeps a proof only while all its checked bounds allow retention.
+    /// Keeps a proof only while the checked bounds allow retention and
+    /// any planning and data grants agree on incarnation and version.
+    /// Supply this reader's key, the authorised operation, the applicable
+    /// first-send cap and a valid sample of the serving boot clock.
     #[must_use]
     pub fn new(
         key: CacheKey,
@@ -189,6 +202,10 @@ impl RetainedProof {
         bound(input.address)?;
         bound(input.status.observation)?;
         if let Some(data) = input.data {
+            if data.incarnation != input.status.incarnation || data.version != input.status.version
+            {
+                return None;
+            }
             bound(data.observation)?;
         }
         for grant in [Some(input.status), input.data].into_iter().flatten() {
@@ -238,7 +255,14 @@ impl RetainedProof {
         self.input.data.is_some()
     }
 
-    /// Tests the proof without renewing any observation.
+    pub(crate) fn is_for(&self, incarnation: u64, version: DataVersion) -> bool {
+        self.input.status.incarnation == incarnation && self.input.status.version == version
+    }
+
+    /// Tests the proof without renewing any observation. Supply the
+    /// current key, operation, owner, endpoint, links, permits, fence and
+    /// a fresh boot sample before use, after a wait and at claim. The caller
+    /// must also check the handle's own right and the applicable last checks.
     #[must_use]
     pub fn matches(
         &self,

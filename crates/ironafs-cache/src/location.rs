@@ -16,7 +16,8 @@ pub enum LocationUse {
     Fresh,
     /// The trial record is established and agrees with this observation.
     Kept,
-    /// The owner must advance the count once and finish all handles.
+    /// The owner advances the count once, ends all handles and cookies
+    /// immediately and answers `Stale` without retry.
     Retire,
 }
 
@@ -30,7 +31,8 @@ impl TrialLocation {
     /// Compares an accepted entry after its ticket passes and before route
     /// refusal. A failed ticket supplies no words. The owner establishes
     /// layout qualification, absence of release flags and any known
-    /// difference against callers, live handles or earlier entries.
+    /// difference against live handles or earlier entries. Use the fresh
+    /// location pair for routing and retain the deciding evidence for claim.
     pub fn observe(
         &mut self,
         words: Option<&[u32; LOCATION_WORDS]>,

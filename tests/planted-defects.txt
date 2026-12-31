@@ -781,23 +781,16 @@ test: directory::tests::lower_status_drops_the_location_when_it_drops_the_last_i
 guard: checked data kind conflicts defeat the old proof
 file: crates/ironafs-cache/src/directory.rs
 anchor: self.apply_status(status, phase, decision, lower)
-change: if matches!(phase, StatusPhase::Data { .. }) && status.kind != ObjectKind::Directory { return ObservationUse::Reject(VfsError::Stale); } self.apply_status(status, phase, decision, lower)
+change: if matches!(phase, StatusPhase::Data { .. }) && status.kind != Some(ObjectKind::Directory) { return ObservationUse::Reject(VfsError::Stale); } self.apply_status(status, phase, decision, lower)
 package: ironafs-cache
 test: directory::tests::changed_kind_in_a_whole_reply_defeats_proof_and_gives_stale
 
-guard: a checked whole reply's wrong kind wins over its changed extent
+guard: a checked wrong data kind wins over an undecided listing grant
 file: crates/ironafs-cache/src/directory.rs
-anchor: && status.kind == ObjectKind::Directory
-change: && (status.kind == ObjectKind::Directory || usize::try_from(status.extent) != Ok(length))
+anchor: if matches!(phase, StatusPhase::Data { .. }) && status.kind != Some(ObjectKind::Directory) {
+change: if !phase.refuses(decision) && matches!(phase, StatusPhase::Data { .. }) && status.kind != Some(ObjectKind::Directory) {
 package: ironafs-cache
 test: directory::tests::changed_kind_in_a_whole_reply_defeats_proof_and_gives_stale
-
-guard: a retained directory open needs directory kind
-file: crates/ironafs-cache/src/directory.rs
-anchor: || status.kind != ObjectKind::Directory
-change: || false
-package: ironafs-cache
-test: directory::tests::open_refuses_non_directory_and_extent_over_the_image_cap
 
 guard: the trial ceiling is checked before allocation
 file: crates/ironafs-cache/src/directory.rs
@@ -896,3 +889,136 @@ anchor: .min(account.ceiling())
 change: .min(usize::MAX)
 package: ironafs-cache
 test: directory::tests::account_ceiling_with_no_room_for_an_image_keeps_no_open
+
+guard: a fresh open observes status before testing whether it can be kept
+file: crates/ironafs-cache/src/directory.rs
+anchor: let result = self.observe_status(status, None, Decision::Granted, live.current.fence);
+change: let result = if proof.is_some() { self.observe_status(status, None, Decision::Granted, live.current.fence) } else { ObservationUse::Proceed };
+package: ironafs-cache
+test: directory::tests::fresh_open_observes_granted_status_even_without_retention
+
+guard: a fresh open applies T8 and lower-version cleanup
+file: crates/ironafs-cache/src/directory.rs
+anchor: let result = self.observe_status(status, None, Decision::Granted, live.current.fence);
+change: let result = ObservationUse::Proceed;
+package: ironafs-cache
+test: directory::tests::grant_on_fresh_open_applies_t8_before_refusing_retention
+
+guard: the planning grant and data grant agree on incarnation and version
+file: crates/ironafs-cache/src/proof.rs
+anchor: if data.incarnation != input.status.incarnation || data.version != input.status.version
+change: if false
+package: ironafs-cache
+test: proof::tests::image_proof_needs_matching_planning_and_data
+
+guard: an open proof matches the installed incarnation and version
+file: crates/ironafs-cache/src/directory.rs
+anchor: || !proof.is_for(status.incarnation, status.version)
+change: || false
+package: ironafs-cache
+test: directory::tests::open_and_fill_refuse_a_proof_for_another_version_or_incarnation
+
+guard: an image proof matches the installed incarnation and version
+file: crates/ironafs-cache/src/directory.rs
+anchor: || !proof.is_for(reply.status.incarnation, reply.status.version)
+change: || false
+package: ironafs-cache
+test: directory::tests::open_and_fill_refuse_a_proof_for_another_version_or_incarnation
+
+guard: an unsupported kind can defeat retained evidence
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.apply_status(status, phase, decision, lower)
+change: if status.kind.is_none() { return ObservationUse::Proceed; } self.apply_status(status, phase, decision, lower)
+package: ironafs-cache
+test: directory::tests::checked_unknown_kind_defeats_proofs_and_takes_part_in_t8
+
+guard: a lower unsupported status can decide T8
+file: crates/ironafs-cache/src/directory.rs
+anchor: if image.status.same_object(status) && status.version.0 < image.status.version.0 {
+change: if status.kind.is_some() && image.status.same_object(status) && status.version.0 < image.status.version.0 {
+package: ironafs-cache
+test: directory::tests::checked_unknown_kind_defeats_proofs_and_takes_part_in_t8
+
+guard: an ended snapshot is stale before revalidation
+file: crates/ironafs-cache/src/directory.rs
+anchor: return LocalPage::Stale;
+change: return LocalPage::Revalidate;
+package: ironafs-cache
+test: directory::tests::local_page_distinguishes_defeated_proof_from_an_ended_snapshot
+
+guard: the fill remains pending when comparison bytes are reclaimed
+file: crates/ironafs-cache/src/directory.rs
+anchor: *slot = None;
+change: let _ = slot; self.attempt = None;
+package: ironafs-cache
+test: directory::tests::fill_cannot_install_if_comparison_image_was_reclaimed
+
+guard: a pending fill remembers the loss of comparison bytes
+file: crates/ironafs-cache/src/directory.rs
+anchor: *slot = None;
+change: let _ = slot;
+package: ironafs-cache
+test: directory::tests::fill_cannot_install_if_comparison_image_was_reclaimed
+
+guard: expired or otherwise non-live proof frees an unpinned slot for fill
+file: crates/ironafs-cache/src/directory.rs
+anchor: .filter(|(_, image)| !image.is_live(live))
+change: .filter(|(_, image)| image.defeated || image.proof.expires().has_passed(live.now))
+package: ironafs-cache
+test: directory::tests::fill_reserves_unpinned_slots_with_obsolete_live_proof_without_dropping_bytes
+
+guard: slot reclamation checks an image against its own key
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.status.key,
+change: live.key,
+package: ironafs-cache
+test: directory::tests::fill_reserves_unpinned_slots_with_obsolete_live_proof_without_dropping_bytes
+
+guard: a whole fetch must agree with the planning length before it can be submitted
+file: crates/ironafs-proto/src/codec/fs/fetch.rs
+anchor: if whole && (count != self.length || count != length) {
+change: if whole && count != length {
+package: ironafs-cache
+test: directory::tests::inconsistent_fetch_is_refused_before_grant_or_kind
+
+guard: count consistency wins over a changed kind
+file: crates/ironafs-proto/src/codec/fs/fetch.rs
+anchor: if count != remaining.min(u64::from(self.wanted)) {
+change: if count != remaining.min(u64::from(self.wanted)) && matches!(record, StatusRecord::Known(reply) if reply.status.kind() == self.kind) {
+package: ironafs-cache
+test: directory::tests::inconsistent_fetch_is_refused_before_grant_or_kind
+
+guard: T7 compares bytes before idle reclamation drops expired evidence
+file: crates/ironafs-cache/src/directory.rs
+anchor: let result = self.fetched(
+change: self.reclaim_expired(reply.live.now); let result = self.fetched(
+package: ironafs-cache
+test: directory::tests::t7_compares_expired_images_and_images_from_an_older_fence
+
+guard: T7 compares held images from an older fence
+file: crates/ironafs-cache/src/directory.rs
+anchor: image.status.comparable(status)
+change: image.proof.fence() == fence && image.status.comparable(status)
+package: ironafs-cache
+test: directory::tests::t7_compares_expired_images_and_images_from_an_older_fence
+
+guard: a defeated image cannot back a newly granted open
+file: crates/ironafs-cache/src/directory.rs
+anchor: !self.defeated
+change: true
+package: ironafs-cache
+test: directory::tests::defeated_image_cannot_serve_a_newly_admitted_open
+
+guard: idle expiry reclamation leaves pinned storage in place
+file: crates/ironafs-cache/src/directory.rs
+anchor: if !self.is_pinned(slot)
+change: if true
+package: ironafs-cache
+test: directory::tests::reclaim_expired_preserves_a_pinned_image
+
+guard: the seeded model catches publishing an unaccepted Start
+file: crates/ironafs-cache/src/directory.rs
+anchor: if accepted
+change: if (accepted || claimed)
+package: ironafs-cache
+test: directory::tests::seeded_store_matches_open_pin_and_charge_model
