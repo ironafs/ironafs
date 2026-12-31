@@ -5,8 +5,8 @@
 
 Status: draft (2026-12-26). Raised in issue #90.
 
-Kind: behaviour. Class: S, because it orders fetches, breaks and replies, and a
-mistake would show one state of a file as another
+Kind: behaviour. Class: S, because it orders fetches, breaks, replies and
+teardown. A mistake can serve stale data or leave a caller stuck
 ([README](README.md), "Review class per kind").
 
 Types, names and error values are those of
@@ -22,10 +22,11 @@ this mount only.
 | C8, point 3 | "Local uid 0 has no AFS powers." | Firm | 5.2 |
 | C13, point 1 | "A handle is bound to its credential context (C40) and that context's credential generation, the node, the open mode, the binding, the rights at open, and the volume's incarnation (C25)." | Firm | 5.6, 5.7 |
 | C13, point 2 | "A right that was lost is refused; rights that remain keep working." | Firm | 5.7, 5.8 |
-| C13, point 4 | "A descriptor passed to another process keeps the handle's authority and nothing more" | Firm | 5.2 |
+| C13, point 4 | "A descriptor passed to another process keeps the handle's authority and nothing more" | Firm | 5.2, 5.4a |
+| C15, point 5 | "A layer promises mapped I/O only where this gate passed." | Firm | 5.4a, Q3 |
 | C16, points 1 and 2 | "Every later operation sees the change, whether or not a layer has applied it."; "It is never handed to the request that started it." | Firm | 5.2, 5.10 |
 | C16, point 3 | "The last check is at **submission**: the binding checks the reply's context, generation, grant and node state in the same step that writes it to the kernel or to the SMB connection." | Firm | 5.2 |
-| C18, points 1 and 7 | "Every private cache entry carries the id and credential generation of the credential context (C40) that fetched it, and is read only under them."; "access stops at once, late fetches are fenced off" | Firm | 5.7, 5.11 |
+| C18, points 1 and 7 | "Every private cache entry carries the id and credential generation of the credential context (C40) that fetched it, and is read only under them."; "access stops at once, late fetches are fenced off" | Firm | 5.4a, 5.7, 5.11 |
 | C19, point 1 | "Bytes, status, lookups, routing and grants obtained without authentication (Rx's null class) are never used to answer a request made under a credential" | Firm | 5.1 |
 | C20, point 1 | "Data from an unauthenticated call lives only in that request's buffers: no cache entry, no shared fetch, no reuse." As [ADR 0016](../adr/0016-uncached-mount-listings-and-times.md), point 3, narrows it | Working | 5.1, 5.7. The kind-call record in 5.10, point 1 rests on ADR 0016, point 3, as amended for #625 |
 | C22, points 2 and 6 | "Where it cannot be made reliably, the reader's own data fetch decides."; "each need the reader's own current grant on every directory consulted." | Firm | 5.8 |
@@ -42,8 +43,10 @@ this mount only.
 | L3, points 1 to 3 | "The mount is always `nosuid,nodev`."; "the attribute mapping clears set-uid and set-gid bits and never presents a device node."; "An acceptance test shows that a set-uid-root file in a cell does not change a local process's credentials." | Firm | 5.1, 5.8, 10.5 |
 | L4, points 1 and 3 | "The FUSE writeback cache is never enabled."; "The kernel's own permission checks are never used in place of the core's" | Firm | 5.1 |
 | L5, points 1 to 3 | "Every open uses direct I/O." and its neighbours | Working | 5.1 |
-| L7, points 1 and 3 | "A small privileged unit mounts the shared FUSE mount at `/afs`", "hands the device descriptor to `ironafsd`, and closes its own copy." The same mount step for another program and path; L7.3 gives the abort residual | Working | 5.4 |
-| O24, point 1 | "No long-lived IronAFS service or adapter runs as root or SYSTEM. The exceptions are the minimal mount step and the installer." | Firm | 5.4 |
+| L7, points 1 and 3 | "A small privileged unit mounts the shared FUSE mount at `/afs`", "hands the device descriptor to `ironafsd`, and closes its own copy." The same mount step for another program and path; L7.3 gives the abort residual | Working | 5.4, 5.4a |
+| L37, point 1 | "Mount evidence qualifies the recorded build in its venue" | Working | 5.4a, 10.5 |
+| O24, point 1 | "No long-lived IronAFS service or adapter runs as root or SYSTEM. The exceptions are the minimal mount step and the installer." | Firm | 5.4, 5.4a |
+| [ADR 0005](../adr/0005-ironafs-os.md), points 2 and 7 | "Every foreign item and every site is in this table. Anything not in it is not allowed."; changes need the owner's approval before code. | Firm | 5.4a, point 8 |
 | [ADR 0015](../adr/0015-callback-admission.md), points 1 to 6 | among them point 2: "A connection that is no longer permitted ends, and nothing more is sent on it" | Firm | 5.4, 5.10 |
 | ADR 0015, "Prerequisites" | Lab mount evidence for rows 1, 1a and 2 on the exact revision and the owner's approval for each run | Working | 5.11 |
 | ADR 0016, point 3, lab crossing | Bounded chains with their own identity and lifetime, and the open handle's location evidence for each chain volume, under ADR 0015 | Working | 5.1, 5.2, 5.6 to 5.8 |
@@ -446,7 +449,8 @@ a server snapshot.
    That refusal takes the stop path for its `Stale` reply.
 
    1. Take no further request and send no packet, including ACKs and
-      callback replies. Arm the helper as in 5.3, point 4.
+      callback replies. In this section's lab and model modes, arm the
+      helper as in 5.3, point 4.
    2. Shut down the owner. Enter Closing if Open, revoke permits, purge
       calls and queued replies, and close the socket (seams 5.4, point 5)
       `[ADR 0015, points 2 and 5: Firm]`.
@@ -458,13 +462,14 @@ a server snapshot.
       `Interrupted`. Drop that request's held answer. Its deadline error
       takes precedence (5.2, point 7.2). Use the check already made if
       the last check found the refusal. Never retry an uncertain write.
-   4. Release handles and node holds, close the device and end the child.
-      The child ends with success only if the loop ended by DESTROY or
-      the end of the device, no other stop was seen before it, step 2's
-      Closing ended without a veto or terminal fault, and every write
-      was accepted. `DirectEnded` carries the `Stopped` cause and
-      the write result (5.5). The parent sees the child's exit status.
-      It applies points 1 and 6 and the lab bounds in 5.11.
+   4. Release handles and node holds. In this section's lab and model modes,
+      close the device and end the child. The personal worker drops its clone.
+      Its exit closes the inherited fd. Success needs DESTROY or device end,
+      no earlier stop, Closing without veto or terminal fault, and all writes
+      accepted. `DirectEnded` carries the `Stopped` cause and the write result
+      (5.5). The parent sees the child's exit status. Personal detach uses 5.4a,
+      point 6. The lab and model parent uses points 1 and 6 and reports other
+      child ends as failures (5.11, point 5).
 
 6. **Detach from outside** `[OWN; ADR 0004 O24.1: Firm; L7: Working]`.
    The parent checks the lab sending mark itself on the boot clock
@@ -508,6 +513,167 @@ a server snapshot.
 the sending mark, before the independent cut. The mount was gone when
 checked. The first read failure was `ETIMEDOUT` at the 50 ms send margin.
 See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
+
+### 5.4a The personal mount's stop interface
+
+1. **Evidence.** With a live, unsignalled worker, forced lazy detach and
+   control-file abort freed the waiting direct reader with `ECONNABORTED`.
+   A later direct read got `ENOTCONN`. The held reply writer stayed blocked.
+   Buffered data could survive [FM23–FM26, fuse-codec.md §12.1: OBSERVED].
+   Neither kill before detach nor lazy detach without force was tested on
+   the hosted kernels in #554. In P1, SIGKILL left a notice held. Forced
+   lazy detach freed it. Draining first left a race [P1 §12.1: OBSERVED].
+
+2. **Roles** [OWN]. Only the waiting root launcher mounts, signals its
+   unreaped worker or detaches. It opens the device nonblocking, starts
+   only the worker, waits for ready and verifies the mount. The worker
+   starts no process or program and writes only control octets to stdout.
+   It receives only the device, control peer and stderr, drops supplementary
+   groups, takes the invoking IDs, clears capabilities and verifies
+   no-new-privileges before reading settings, control or request data, and
+   before ready. Set and read back the invoking `user_id`
+   and `group_id`, `nosuid,nodev` and absence of `allow_other`. Prove path
+   denial in 10.5. The parent closes the worker's peer after spawn and its
+   device copy before serve. It reads no settings, device data or network traffic.
+   Output cannot delay the cut. Only SIGINT, SIGTERM or SIGHUP sent to the
+   launcher request stop (ADR 0020 decision 4). Its launcher specification
+   qualifies the handler-free wait and sudo relay under kernel signal permissions.
+
+3. **Detach authority** [OWN]. Use the host's mount namespace so policy
+   directories stay visible (ADR 0020 decision 2). Require private
+   mounts from root through target, with no propagation either way. The
+   disposable fixture alone controls that system's namespace, makes propagation
+   private before launch and permits no other changes through detach. Keep the checked
+   target, lock, namespace identity and mount ID. Check identity at every
+   progress check. Failure or unreadability cuts the run. Before detach require
+   the recorded mount to be topmost at the target, with no ancestor
+   overmount. Follow no link. If initial read-back fails, only sole fixture
+   control and the checked empty target authorize detach without a mount ID.
+   Contradictory evidence bars it. Ordinary hosts lack this authority (Q9).
+   If an identified mount disappears without our detach,
+   end the worker and report failure. Its device descriptor can keep the
+   connection alive. Absence does not confirm connection end. If a later
+   check cannot prove the target, leave it alone and report uncertainty.
+   A second privileged administrator acting against the launcher is outside
+   the guarantee.
+
+4. **Control** [OWN]. The parent keeps its Unix stream nonblocking.
+   After sending ready the worker waits on its own blocking end for one
+   octet, serve, for at most 41 awake s from ready. Use the time left as
+   the read timeout, including on retry. Check the deadline on return.
+   Failed sampling, expiry, timeout, EOF, a wrong octet or a failed mode
+   or timeout change fails launch. On serve clear the timeout and restore
+   nonblocking mode before the next step.
+
+   | Octet | Sender | Valid phase | Receiver action |
+   |---|---|---|---|
+   | `0x01` ready | Worker | Once, after launch checks and settings | Parent may mount |
+   | `0x02` serve | Parent | Once, after verified mount and device handoff | Worker runs startup calls and then receives INIT (5.4, point 2) |
+   | `0x03` check | Parent | First after serve, then one outstanding | Worker holds the first until INIT settles. Later answers are due in the current step, or after the no-send drain (point 7) |
+   | `0x04` answer | Worker | For one outstanding check | Parent accepts before expiry. During grace discard one answer if a check was outstanding when stop was sent |
+   | `0x05` stop | Parent | Once during healthy service. Worker accepts it only after sending the first answer | Ordinary stop under 5.4, point 5 |
+
+   A full, short or interrupted write fails control. On either end,
+   allow one retry after an interrupted read per step or serve wait.
+   A second interruption fails control. Never renew the deadline.
+   Read nonblocking one octet at a time to `WouldBlock`. Stop at the first
+   octet forbidden by the saved phase, including a duplicate. Read at most
+   two octets per parent step and four per worker step. Reaching either cap,
+   a forbidden octet, EOF, control `POLLERR`, `POLLNVAL`, hangup or other
+   I/O failure takes the wait failure of 5.4, points 4–5. Failure wins over
+   stop, and both suppress a pending answer. An interrupted idle wait follows seams 5.7a.
+
+5. **Time** [OWN]. Use awake seconds below. Recheck the parent at intervals
+   of at most 0.25 s, including scheduling and identity checks. After
+   ready, enter mount without waiting. Check for a cut before mount and
+   before serve. On EOF or exit before mount, including after the worker's
+   serve backstop, use ready-wait cleanup. Only the startup deadline governs
+   the first check. Send again 1 s after accepting an answer. From the second check,
+   allow 10 s from send, using 5.3, point 4's local-work allowance (Q10).
+   The 10 s cut covers identity, kill request, caller failure and detach
+   confirmation, as applicable. Reap within it or report unconfirmed.
+
+   | Phase | Clock starts | Parts (s) | Sum (s) | Bound (s) |
+   |---|---|---|---:|---:|
+   | Ready wait | Spawn returns | 41 ready wait + 0.25 observe + 10 cut, no mount | 51.25 | 57 |
+   | Stop before mount | Stop requested | 0.25 observe + 10 cancel and reap check, no mount | 10.25 | 12 |
+   | Mount startup | Entry to mount | Startup deadline 41 (10 mount, read-back and serve + 20 startup calls counted on boot + 10 INIT and answer + 0.25 observe = 40.25) + 0.25 observe expiry + 10 cut | 51.25 | 57 |
+   | Stall or death during healthy service | Progress ceases | 0.25 observe prior answer + 1 cadence + 0.25 send + 10 answer limit + 0.25 observe expiry + 10 cut (+ 1 grace for a stop sent before check expiry) | 21.75 (22.75 with grace) | 25 |
+   | Stop request during mount startup | Stop requested | Up to 10 in mount and read-back + 0.25 observe + 10 cut | 20.25 | 23 |
+   | Stop request during healthy service | Stop requested | 0.25 observe and send + 1 grace + 0.25 observe expiry + 10 cut | 11.5 | 13 |
+
+   These are qualification targets (Q10). No row bounds a held parent. Worker
+   clock and wait rules are in 5.10, point 3 and seams 5.7a.
+
+6. **End** [OWN]. A due cut wins over stop, ready or an answer. Otherwise handle
+   stop first. Cancel before mount, kill if live and check reap within the
+   cut budget. Only a delivered stop with healthy checks gets grace.
+   Checks are healthy after the first accepted answer, with no expiry
+   or control failure. Sending stop cancels the check deadline. End grace
+   on a second answer, exit, control or identity failure, clock fault or
+   grace expiry. The parent sends no control in grace or cut. Ignore further
+   stop signals in both, and control during the cut. Close any parent device copy.
+   Request SIGKILL of the live unreaped worker, then detach with
+   `umount2(target, MNT_FORCE | MNT_DETACH | UMOUNT_NOFOLLOW)` on the
+   fixture-controlled disposable system. Detach even after a clean exit if
+   the mount remains. Do not wait for reap, a reply write, a notice or an
+   open holder before detaching.
+   The timed lab parent already requests kill before starting detach and
+   starts detach without waiting for reap (5.4, point 6).
+   If a parent sample fails or raises new monotonic doubt before or during
+   the cut, request SIGKILL of the live unreaped worker and attempt any
+   authorized detach if those steps have not been taken, then check once
+   without blocking for worker exit and report at once, marking time and
+   any unproved detach or reap unconfirmed.
+   The parent reports detach and reap separately. The independent observer
+   records caller failure separately from detach and reap (10.5). Detach
+   alone proves neither caller failure nor purge. A late or unconfirmed
+   end is failure.
+   Never remount or resume this run. A control-file abort needs a separate
+   decision and proved connection identity (Q9) [E72, Control filesystem:
+   CONFIRMED for caller failure]. An abort alone proves no purge.
+
+   During grace an owed request can get the stop error of 5.4, point 5.
+   Others may wait until device end or the cut. Still-waiting and later
+   old direct I/O must fail without bytes by the applicable cut bound. A
+   path lookup after detach can reach the local directory. Passed descriptors and
+   working directories keep only their old binding. Q2–Q3 gate cached
+   data and mappings. Session end retires the grant under C18.7 (Q7).
+   On parent loss the worker fences on EOF before or after serve if it can
+   run. If the worker is held, the fixture ends the mount and holders.
+   EOF alone gives no bound in that case. Q10 gates ordinary use.
+
+7. **Service loop** [OWN]. Supply one nonwaiting step for control I/O to the
+   owner and driver. It drains control, sends a due answer and returns
+   go on, stop or failure. Only the serving loop answers. Skip the step
+   while stopping or once the turn finds a terminal stop or an expired
+   startup or request deadline. Precedence follows 5.4, point 5 and 5.10,
+   point 3. Run it:
+
+   - after the mode switch and before startup calls;
+   - on idle and live-call turns, using the waits in seams 5.7a;
+   - after the checks in each 5.10, point 5 batch. In 5.2, point 7.1's
+     no-send drain hold any answer for the next eligible step outside it;
+   - before packet hand-off, the claim sample or local dispatch (5.5, point 5);
+   - when the kernel accepts the whole negotiated INIT reply. A major-only
+     reply leaves the first check pending.
+
+   Follow 5.2, points 7–9 for device writes. Keep reply buffers independent
+   of FUSE pages (Q1). This profile sends no notices.
+
+8. **OS operations** [ADR 0005, points 2 and 7: Firm].
+
+   | Operation | ADR 0005 row or route |
+   |---|---|
+   | `clock_gettime` for awake and boot, wall sample | 1 for the monotonic pair. Safe standard library for wall |
+   | `syscall(SYS_getrandom)`, dump controls | 8, 11 |
+   | FUSE `mount` | 15, personal profile. Use the invoking IDs and `nosuid,nodev`, without `allow_other`. Qualify options and read-back |
+   | Role IDs, `syscall(SYS_capset)`, `syscall(SYS_capget)` | 25 and 26 for the private A6 supervisor and launcher. For the personal worker, ADR 0020 decision 4 requires an accepted amendment to ADRs 0004 and 0005 and implementation of both rows, or another approved route |
+   | `poll` for live handed UDP, and device/UDP/control/optional network-change readiness | 30 for live UDP only. 31 with its admitted roles and bounds. Qualify the control peer in the stop slot |
+   | Model device/control wait without UDP | missing: needs an approved two-descriptor route. Keep the in-process model free of network sockets |
+   | Metadata and mountinfo, file I/O and close, std file lock, socket pair, stream mode and read timeout, spawn, process group, child wait and kill, timed pause | Safe standard library, no new row. Qualify timeout, close-on-exec and closed-peer errors |
+   | Checked opens including `openat` and no-follow, directory and nonblocking flags, no-new-privileges `prctl`, signal mask and handler-free wait | missing: needs a row for each direct call outside safe routes |
+   | `umount2` with all three flags | missing: needs an approved site. Verify private propagation in this interface. Q9 owns any later identity route. Refuse unqualified paths or writes (ADR 0020 decision 4) |
 
 ### 5.5 What the driver must offer
 
@@ -1974,6 +2140,7 @@ Section 1 names the section that keeps each; these are the tests.
 | ADR 0016, point 3, lab crossing | F62 to F72 and the crossing cases in 10.5 |
 | Outside cutoff and detach, 5.4, point 6 | F98 |
 | ADR 0019, points 1 and 2 | [CA3 and CA4](cache.md#105-acceptance-cases) check trial retirement and the local kept page's last check. |
+| Personal stop, 5.4a (C13.4, L7.3, L37.1) | 10.5 tests passed handles, failure on the old connection and detach timing on recorded builds. Q2–Q3 carry the cache and mapping gates (C15.5), and Q7 carries C18.7. The launcher specification required by ADR 0020 decision 4 owns privilege, flag and target checks. ADR 0005 points 2 and 7 gate direct calls in 5.4a point 8 and Q9. |
 | ADR 0021, points 1 and 5 | VR1 |
 | ADR 0021, point 2 | VR1–VR6, VR9 |
 | ADR 0021, point 3 | VR7–VR8 |
@@ -2191,9 +2358,40 @@ and kind call counts, and show which batches yield kinds or stay
 unknown. Record the words for vl-fs-read.md Q5. The run needs no
 induced failed item.
 
+**Personal stop cases (5.4a).** M is the finite model. E runs on both
+emulated kernels in P1. H runs on each L37 hosted label, recording the
+exact kernel and confinement. Use an independent observer for bytes,
+errors, both clocks, detach and reap. Check a sibling mount and finish
+without reboot. At each worker cut try kill, freeze and a blocked step,
+as applicable. Plant each fault alone. These tests are owed under Q9–Q10.
+Accept the launcher specification required by ADR 0020 decision 4 before writing launcher code. It owns privilege, flag and target checks.
+
+| Start and event | Assertion | Venue | Plant |
+|---|---|---|---|
+| Withhold ready past expiry. Separately stop before mount, or hold the parent after ready until the worker's serve wait expires | No mount call. Apply the bound while the parent can run. On resume after the backstop expires, use ready-wait cleanup | M/E/H | Accept late ready. Ignore pre-mount stop. Mount after the worker's serve wait ends |
+| Enter mount, hold read-back or withhold serve past the startup deadline. Separately request stop during read-back | Timestamp the arm at mount entry. Cut within the mount-startup or startup-stop bound. Send no serve after expiry or stop | M/E/H | Arm at serve. Send serve after a stop |
+| Interrupt or time out the serve read, close the peer or fail a mode or timeout change. Separately queue serve and check, hold startup calls, then send an INIT that gets a major-only reply before a negotiable INIT | The wait keeps its deadline. The parent stays nonblocking. EOF and setup errors fail launch. Startup calls precede INIT. The queued check is read in the next step and answered only after the negotiated reply is accepted | M/E/H | Renew the timeout. Change both ends. Ignore EOF or setup failure. Answer on major-only INIT or drop the queued check |
+| Run startup calls near their 20 s budget, settle INIT and serve a request. Then withhold the second check answer | An answer after 10 s but within startup still starts service. Cut on the second check's expiry, 10 s from send | M/E/H | Arm 10 s on the first check |
+| During healthy service stall at idle, drain, call, claim or write. Separately delay the loop 2 s or keep a call progressing for more than 10 s after a check arrives, within its request deadline. Resume after expiry with an answer, or request stop just before expiry | Keep serving through the 2 s delay or the progressing slow call. Reject an expired answer and give no grace on expiry alone. Cut by 25 s even with late-stop grace. Measure a real held write separately (Q1) | M/E/H | Use a 1 s answer limit. Let a helper answer. Wait for the server before answering. Accept a late answer or give grace on timeout |
+| Send stop with a check outstanding. Cross its old expiry with one late answer. Separately send a second answer, or let the worker close cooperatively within grace | Ignore the old timer and first answer. Cut at the original grace limit or immediately on the second answer. A cooperative worker sends only the allowed error and exits nonzero. End by 13 s | M/E/H | Keep the check timer armed. Cut or reset grace on the first answer. Accept the second. Return zero on cooperative stop |
+| Queue check with stop, EOF or a wrong octet, or deliver a bad control flag. Repeat at a batch boundary and before hand-off, claim and local dispatch. Separately queue a valid check during the final drain, or stop on a turn with expiry or a terminal fault | No answer or new work on stop or failure. Keep TimedOut or terminal stop ahead of a queued stop. Answer a valid check from the final drain at the next eligible step outside it | M/E/H | Answer before draining. Ignore bad input or flags. Skip the batch or local checkpoint. Let stop mask expiry or a clock fault. Answer inside the final drain |
+| Fill either control direction, close its peer or force a short or interrupted write. Prove an unsuppressed closed-peer write raises SIGPIPE. Separately interrupt a control read once or twice, interrupt an idle wait, or let the worker write without end | A failed write cuts without grace or signal death. One interrupted read retries without pause, two fail control. Interruption keeps the deadline. Stop at the first forbidden octet and cut despite the flood | M/E/H | Coalesce full. Omit closed-peer protection. Retry a short or interrupted write. Skip the read retry or retry twice. Pause inside control or renew a deadline. Keep reading forbidden input |
+| Stop with a real held write and keep the parent's diagnostic sink blocked | Detach before waiting for reap or output. Pending calls fail by the applicable bound. No purge success on connection end | M/E/H | Wait for reap or stderr. Report purge success |
+| Clean worker exit with original mount present. Trace process and program starts | Cut without grace and confirm detach. At serve the parent's device copy is closed. The launcher starts only the worker, which starts no process or program | M/E/H | Skip detach after clean exit. Retain the parent's copy. Start a helper from either process or run another program in the worker |
+| Fail initial read-back with and without sole fixture control of the disposable system's mount namespace and empty-target proof. Try contradictory evidence and a later unreadable topmost check | After failed initial read-back detach only with both proofs and no contradiction. Otherwise make no detach call and report unconfirmed | M/E/H | Skip the authorized cut. Detach without proof, despite a contradiction or after an unreadable topmost check |
+| Stack a mount on ours. Repeat with an ancestor overmount, symlink or same-path replacement. Separately fail a live identity check or make it unreadable | Leave the changed path and keep the other mount live. On a failed live check kill the worker. Detach only with proof, else report uncertainty | M/E/H | Test only the saved ID's presence. Follow a replacement link. Check identity only at detach or continue after a failed check |
+| Externally detach without force while the worker holds the device | End the worker. Report unexpected disappearance and any unconfirmed connection end. No success on absence alone | M/E/H | Treat mountinfo absence as a clean end |
+| Kill or freeze the parent during each live phase. Repeat with a held worker | On parent death and runnable worker, confirm EOF fence. With a held worker, confirm outside fixture teardown and record its timing (Q10) | M/E/H | Retain a control peer. Count EOF alone as teardown |
+| In the worker fail a sample, return ClockFailed, or raise doubt on a valid sample. Repeat parent sample failure and doubt. Suspend, jump wall time or freeze the guest separately | Worker sample failure or ClockFailed latches the veto, gives both Rx roles ClockFault and writes no reply. Valid doubt expires affected deadlines and the worker turns again. Parent sample failure or doubt cuts without grace. Episode alone keeps service and overdue boot work takes precedence on resume | M/E | Stop the worker on valid doubt or ignore its affected deadlines. Ignore parent doubt. Stop on an episode or use a stale boot sample |
+| Quiet idle with checks enabled | Check sends are at least 1 awake s apart. At most 301 wait returns and 50 ms owner CPU per quiet awake minute | M/E/H | Send checks four times a second. Poll every 1 ms in the worker while quiet |
+| Stop while a reply write can return late, then release it and offer work again | No retry, no use of released state, no second mount or service run. Reply buffers do not depend on a FUSE page | M/E/H | Retry an uncertain write. Free its live state. Resume the ended run. Back a test reply with a held FUSE page |
+| Have a second account hold a passed descriptor and try path access. Try path access as uid 0 too. At the cut use old handles and test a primed mapping | The passed file or directory works within its grant. Both accounts fail by path. Old direct I/O fails at the cut. Record mapping bytes or fault apart from path absence (Q2–Q3, Q7) | E/H | Let delegation authorize path access. Treat absence at the path as purge |
+
 ## 11. Revisit if
 
 - What ADR 0004 names as the cause to revisit C20, C37, C39, L5 or L7 comes about.
+- A hosted image or label changes the booted kernel and the new build cannot
+  meet qualification, or the venue or servicing dates change (L37, point 1).
 - The abort codes are established: 5.6, points 3 and 6; 5.8, point 9.
 - A second thread that serves, a second context, a volume outside 5.1, or a
   cache is wanted. Recheck the argument of 5.2 and C39, point 2.
@@ -2220,20 +2418,22 @@ induced failed item.
 | D6 | DECISION | [volume-incarnation.md](volume-incarnation.md), 5.1.1 and 5.4 | 5.6 |
 | D7 | DECISION | [directory-format.md](directory-format.md), 5.2 and 5.6 | 5.9 |
 | D8 | DECISION | [fuse-codec.md](fuse-codec.md), 5.4 to 5.7 and 12.1 | 5.2, 5.3, 5.5, 5.8, 5.9, 5.11, 5.12 |
-| FM23–FM26, S8 | OBSERVED | [#554](../reviews/evidence/554/README.md), [codec 12.1](fuse-codec.md#121-observed-behaviour), and [#632](../reviews/evidence/632/README.md) | 5.2, 5.4, 10.5, Q1–Q3 |
+| FM23–FM26, S8 | OBSERVED | [#554](../reviews/evidence/554/README.md), [codec 12.1](fuse-codec.md#121-observed-behaviour), and [#632](../reviews/evidence/632/README.md) | 5.2, 5.4, 5.4a, 10.5, Q1–Q3 |
 | D9 | DECISION | [vfs-contract.md](vfs-contract.md), 5.1 to 5.8 and 5.12 | all |
 | D10 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 1, point 5 | 5.10 |
 | D11 | DECISION | [config-syntax.md](config-syntax.md), 5.7 | 5.8 |
 | D12 | DECISION | [ADR 0019](../adr/0019-kept-listings-lab-trial.md), points 1 and 2 | 5.2, 5.6 |
 | D13 | DECISION | [ADR 0020](../adr/0020-personal-read-only-mount.md) | Personal scope notes in 1, 5.1, 5.11, 5.13, 8 and 13 |
-| D14 | DECISION | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1–5, Gates and Trial measurement | 1–3, 5.1–5.2, 5.6, 5.8–5.9, 5.11, 6, 8–11 |
+| D14 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md), points 2 and 7, closed list and changes | 5.4a |
+| P1 | OBSERVED | Emulated notice trials, kernel builds and results in 12.1 | 5.4a |
+| D15 | DECISION | [ADR 0021](../adr/0021-kept-volume-routes-lab-trial.md), points 1–5, Gates and Trial measurement | 1–3, 5.1–5.2, 5.6, 5.8–5.9, 5.11, 6, 8–11 |
 | B8 | OBSERVED | #80, 2026-12-27, [VL/FS observation B8](vl-fs-read.md#b8-executed) | 5.8, 12.1 |
 | B9 | OBSERVED | #592 and #593, 2026-12-28, [VL/FS observation B9](vl-fs-read.md#b9-executed) | 5.8, 10.5, 12.1 |
 | B10 | OBSERVED | `chdir` and `fchdir` on GitHub-hosted Linux runners with model servers, 2026-12-28 UTC, 12.1 | 5.8, 10.5 |
 | B11 | OBSERVED | [#613 lab run](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md) on 2026-12-28, 12.1 | 5.4, 5.8, 6, 10.5, Q6, Q8 |
 | B12 | OBSERVED | Kept lab recordings, including the speed run of 2026-12-29, 12.1 | 5.6 |
 | O2 | OWN | #625, command counts used to set the kernel test bounds | 10.5 |
-| E72 | DOCUMENTATION | [Register row E72](README.md#register-of-editions), Linux v7.3, “Control filesystem” and direct-I/O mode | 5.4 |
+| E72 | DOCUMENTATION | [Register row E72](README.md#register-of-editions), Linux v7.3, “Control filesystem” and direct-I/O mode | 5.4, 5.4a |
 | E73 | DOCUMENTATION | `fuse(4)`, Linux man-pages 6.19, 2026-02-08, register row E73, FUSE_ACCESS | 5.8 |
 | E81 | SPECIFICATION | POSIX.1-2024, `seekdir` and `rewinddir`, DESCRIPTION | 5.9 |
 | E82 | DOCUMENTATION | `access(2)`, Linux man-pages 6.20, 2026-02-08, register row E82, DESCRIPTION | 5.8 |
@@ -2241,6 +2441,25 @@ induced failed item.
 | O1 | OWN | this project's owner, decoders, codec and driver, read on 2026-12-26 | 5.2, 5.4, 5.5, 5.6, 5.8, 5.10, 5.14 |
 
 ### 12.1 Observed behaviour
+
+**P1. Held notices.** Emulated x86-64 Debian 13 (6.12.122+deb13) and
+AlmaLinux 10 (6.12.0-264.29.1.el10_3, RAM disk without systemd or SELinux
+policy). With an owed reply, the serving thread held on three pairs:
+LOOKUP and READDIR with entry notices, and READ with an inode page notice.
+Each held in 20 of 20 rounds per kernel. In the separate kill trials,
+15 of 15 per kernel were still held at five seconds. Forced lazy detach
+freed all within 10 ms of command return, with and without a prior kill.
+
+With an unread request, four pairs held: the three above, with LOOKUP split
+into same and other name. Each held in 20 of 20 rounds per kernel, also when
+queued just after an empty drain. An empty-drain round without the late
+request passed for all eight pairs, 20 of 20 per kernel and pair. With a
+separate sender all eight pairs completed, 320 rounds, 20 per kernel and
+pair, with checked caller results. The same four pairs returned only after
+the answer. The longest intervals, 13.1 ms on Debian and 7.6 ms on AlmaLinux,
+are busy-host emulation timings. No speed or teardown bound rests on them.
+The final reader and queued-mode repairs have no second independent review.
+A dated public record with reduced traces is missing (Q10).
 
 The #80 link and mount-point comparison is recorded in
 [VL/FS observation B8](vl-fs-read.md#b8-executed). The #592 and #593
@@ -2402,6 +2621,25 @@ The venues and scope below describe this specification’s lab build.
   ADR 0015, and obtain the owner's approval for each run. If a read
   on the readable fixture is refused or its bytes differ in that run,
   the rule is wrong and the client goes back to whole pieces.
+
+- **Q9. Mount identity and forced end (#555).** Qualify detach authority
+  on an ordinary host, including failed read-back, topmost identity, ID
+  reuse, a path swap and propagation in either direction. Measure kill-before-detach
+  and already-dead outcomes with held writes on hosted builds. Measure
+  external lazy detach without force and a mount with another bind alias.
+  If a connection abort is needed, decide its scope and prove that its
+  handle stays bound to the original connection. Qualify the exact detach
+  flags and obtain ADR rows for direct calls before code. Blocks launch on an ordinary host.
+- **Q10. Stop bounds and supervisor loss (#555, #485).** Measure each part
+  of the 5.4a budget on the exact kernel and launcher under admitted load,
+  including preflight, spawn, mount and read-back, a real held write, and a blocked
+  output sink. Confirm or revise the 41 s startup deadline and 57 s bound.
+  Measure control gaps, idle cost, suspend, wall jumps, VM pause and
+  starvation. The caller cannot time out a synchronous detach. Measure
+  entry through return and caller failure separately. Decide the failure
+  scope or a bounded independent cleanup route if the parent dies or
+  cannot run. Publish reduced notice evidence. Until these close, the stop
+  bounds are qualification targets. Q1–Q3 and Q7 also gate ordinary use.
 
 ## 14. Review
 

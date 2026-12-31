@@ -4,16 +4,18 @@
 //! IronAFS's cache state (ADR 0004, C4, point 1) and the `Disk` interface
 //! over the state directory (C3, point 3; C4, point 7).
 //!
-//! For now it holds the interface only: [`Disk`], its error and the paths
-//! and plans it takes (seams and scheduling specification, 5.5). It is a
-//! pure crate: it holds formats, decisions and plans, and never calls
-//! `Disk` itself (`cargo xtask check-seams`).
+//! Holds the anonymous listing trial's keys, proof, location record and
+//! bounded images. The state directory interface supplies paths and plans
+//! to its owner. The crate makes no calls through the interface.
 
 #![no_std]
 
 extern crate alloc;
 
+pub mod directory;
 mod disk;
+pub mod location;
+pub mod proof;
 mod store_path;
 
 pub use disk::{Disk, DiskError, DiskOp, Durability, EntryKind, Plan, PlanStep, ReadRange, Space};
