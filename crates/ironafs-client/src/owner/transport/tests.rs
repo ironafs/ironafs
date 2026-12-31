@@ -1907,6 +1907,7 @@ fn sponsored_network_exhaustion_ends_blocked_and_handed_calls() {
         );
         assert_eq!(owner.take().unwrap().unwrap_err(), CallError::Rpc(expected));
         assert!(owner.take().is_none());
+        assert!(owner.active.is_none());
         assert_eq!(socket.writes(), writes);
     }
 }

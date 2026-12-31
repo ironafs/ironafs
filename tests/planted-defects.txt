@@ -2019,8 +2019,19 @@ change: && (TicketLink { permit: other.wire.permit, ..self.wire }) == other.wire
 package: ironafs-client
 test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
 
-# Also exercise the final snapshot stop check by moving it before the file
-# link lookup. Moving that check requires two edits in the same plant.
+guard: route snapshot checks for stop before admission refusals
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: self.check_route_stop()?; // A stop takes precedence over admission refusals.
+change: /* omit the entry stop check */
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_reports_stops_before_touching_the_clock
+
+guard: route snapshot checks for stop after both link checks
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: self.check_route_stop()?; // A stop can arrive during either link check.
+change: /* omit the final stop check */
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_reports_stop_during_link_comparison
 
 guard: route snapshot reports the higher cause after latching
 file: crates/ironafs-client/src/owner/listing/route_evidence.rs

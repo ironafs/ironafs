@@ -432,9 +432,9 @@ a server snapshot.
    - DESTROY, or an INIT that is refused. The reply that only names our major
      version refuses nothing: another INIT follows;
    - a write that was not accepted;
-   - the owner's refusal because the policy no longer permits a connection, a
-     count or period of the silent mount is used up, or a closing failed:
-     `Stale` for the request in hand `[ADR 0015, point 2: Firm]`;
+   - the owner's refusal because the policy no longer permits a connection,
+     the silent mount exhausts its count, period or network generation, or
+     Closing fails. The request in hand gets `Stale` `[ADR 0015, point 2: Firm]`;
    - a driver that reports more entries than the page had (A7);
    - the in-process test stop (5.5, point 5);
    - the wait reports a wait failure (seams 5.7a, point 6);
@@ -1628,8 +1628,8 @@ The fit and cookie rules apply to both kinds.
    point 11 in place of this point's silence and point 7's discard.
    Its receive-loss rule also applies during point 5's drain.
    A failed full sample, a wait that returns `ClockFailed` (also when only
-   a doubt count rose during the wait), an exhausted count or period,
-   or a needed rebind is a **terminal stop**. It ends the
+   a doubt count rose during the wait), an exhausted count, period or
+   network generation, or a needed rebind is a **terminal stop**. It ends the
    owner and serving process by 5.4, points 4 and 5 (F96 and F97).
    On clock failure advance the count before discard and give both Rx
    roles `ClockFault`. Latch the veto on clock failure or exhaustion.
@@ -1637,7 +1637,6 @@ The fit and cookie rules apply to both kinds.
    timers. Closing and release need no valid sample.
    For the idle-service owner only, this replaces the fault outcomes
    of 5.2, points 2 and 7.2 and 5.4, point 4.
-   Network generation exhaustion is terminal in both service modes.
    Require exit without a reply for sample failure in F1 and F2 or count
    exhaustion in F36.
 

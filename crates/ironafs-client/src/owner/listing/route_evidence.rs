@@ -76,7 +76,7 @@ impl<D: Datagram> Owner<'_, D> {
     ///
     /// Reports a stop, an unsettled call, or missing settings or permission.
     pub fn live_route(&mut self) -> Result<LiveRoute, RouteSnapshotError> {
-        self.check_route_stop()?;
+        self.check_route_stop()?; // A stop takes precedence over admission refusals.
         if self.active.is_some() {
             return Err(RouteSnapshotError::Unsettled);
         }
@@ -119,7 +119,7 @@ impl<D: Datagram> Owner<'_, D> {
                 peer: peer.0,
             })
         });
-        self.check_route_stop()?;
+        self.check_route_stop()?; // A stop can arrive during either link check.
         Ok(LiveRoute {
             sample,
             scope,
