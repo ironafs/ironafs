@@ -1668,6 +1668,7 @@ anchor: #[derive(Debug)]
 change: #[derive(Debug)] pub(crate) struct Funded<'a, T> { _charge: Allocation<'a>, pub(crate) storage: Vec<T> } #[cfg(any())] #[derive(Debug)]
 package: ironafs-cache
 test: funded::tests::a_held_capacity_charge_outlives_its_elements
+<<<<<<< HEAD
 
 guard: kept route evidence checks network without idle
 file: crates/ironafs-client/src/owner/idle.rs
@@ -2067,3 +2068,5 @@ anchor: drained?;
 change: if self.idle.is_none() { drained.map_err(|_| PublishError::Refused(ironafs_rx::NotSentCause::Deadline))?; } else { drained?; }
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::f97c_crossing_refusal_preserves_the_request_deadline
+=======
+>>>>>>> 7354fe299f708e39d8c95fa9bf519bca34274458
