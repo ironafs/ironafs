@@ -106,6 +106,8 @@ ADR 0019 point 1 still governs pages and pins.
    Show checked boot conversion and refusal at equality at local claim.
    Measure backward steps, exact expiry and clock-time words before
    relying on promises for longer.
+   The [2026-12-31 promise measurement](../reviews/2026-12-31-41-promise-measurement.md)
+   records the two-release observations and what gate 2 still asks of the code.
    [Callbacks Q1](../specs/callbacks.md#13-open-questions) · [Wire-time Q1](../specs/wire-time.md#13-open-questions)
 
 ### Trial measurement
