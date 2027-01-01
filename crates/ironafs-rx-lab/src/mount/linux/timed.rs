@@ -223,24 +223,22 @@ pub(super) fn serve_lab_mode<const KEEP_ROUTES: bool>(
                     .map_err(ServeError::IdleSetup)?;
                 let (mut owner, storage) =
                     adapter::prepare(owner, account).map_err(ServeError::Setup)?;
-                let served = adapter::start_with_cancel(
+                let result = adapter::start_with_cancel(
                     &mut owner,
                     config,
                     routes,
                     &SystemRandom,
                     Arc::new(Never),
                 )
-                .map(|runner| {
+                .map_err(ServeError::Setup)
+                .and_then(|runner| {
                     adapter::run_idle_prepared(device, runner, MountLink::close, storage)
+                        .map_err(ServeError::from)
                 });
-                let result = match served {
-                    Ok(ended) => ended.map_err(ServeError::from),
-                    Err(error) => {
-                        device.stopping();
-                        close_owner(&mut owner);
-                        Err(ServeError::Setup(error))
-                    }
-                };
+                if result.is_err() {
+                    device.stopping();
+                    close_owner(&mut owner);
+                }
                 limit.check();
                 result
             })())
