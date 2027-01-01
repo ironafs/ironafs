@@ -62,9 +62,9 @@ impl Device for StartupDevice<'_> {
 
 impl Drop for StartupDevice<'_> {
     fn drop(&mut self) {
-        // Only owner shutdown uses this clock after the stopping hook.
-        // Closing samples both its entry and the completed purge.
-        assert!(self.0.closing_samples.load(Ordering::Relaxed) >= 2);
+        // The failed handed call already retired the fileserver. Shutdown
+        // samples Closing entry, location-link retirement and completed purge.
+        assert_eq!(self.0.closing_samples.load(Ordering::Relaxed), 3);
         writeln!(
             io::stdout().lock(),
             "startup closing completed before device drop"
@@ -83,7 +83,7 @@ fn refused_start_finishes_closing_before_device_drop() {
             closing_samples: AtomicUsize::new(0),
         };
         let mut models = crate::model::Models::new().unwrap();
-        models.set_silent(Some(crate::model::ENDPOINTS[0]));
+        models.set_silent(Some(crate::model::ENDPOINTS[1]));
         let account = Account::new(PROCESS_BYTES);
         match adapter::with_model_owner(
             ModelLink::new(models),

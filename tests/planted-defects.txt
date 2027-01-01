@@ -3652,6 +3652,9 @@ test: mount::tests::f97f_child_success_requires_a_clean_device_end_and_accepted_
 # Replace 'else if status.success() {' with
 # 'else if status.success() || status.signal() == Some(15) {'.
 # Test lab_shutdown::kept_routes_outside_unmount_succeeds_and_signal_fails.
+# F48 startup purge | crates/ironafs-rx-lab/src/mount.rs
+# Delete 'owner.finish_close();' from close_owner.
+# Test mount::linux::tests::refused_start_finishes_closing_before_device_drop.
 # VR1.a6/a7 and VR1.f6 | crates/ironafs-rx-lab/src/bin/*/main.rs
 # Flip KEEP_ROUTES independently in the ordinary main and the trial main.
 # Test lab::cold_and_repeat_listing_count_calls_through_both_programs.
