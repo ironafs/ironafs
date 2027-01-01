@@ -375,7 +375,7 @@ fn change_counts_only_qualified_difference_route_closing_and_stop() {
 }
 
 #[test]
-fn loss_q28_report_clears_only_the_loss_it_names() {
+fn loss_q28_records_losses_then_reads_current_version() {
     case();
     let mut owner = staged();
     for _ in 0..64 {
@@ -393,7 +393,6 @@ fn loss_q28_report_clears_only_the_loss_it_names() {
     stage(&mut owner);
     owner.claim();
     expect_write(&owner, 2, ResultCode::Value(2));
-    // The report for version 1 cannot erase version 2 from the first verdict.
 }
 
 #[test]
