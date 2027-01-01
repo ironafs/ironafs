@@ -23,7 +23,7 @@ const MAX_OTHER_REFS: usize = 16;
 const ZERO: &str = "0000000000000000000000000000000000000000";
 pub(super) const MAIN: &str = "refs/heads/main";
 
-/// Reads the JSON document supplied by the trusted publisher to
+/// Reads the publisher's JSON manifest for
 /// `check-workflows --manifest <file>`. Version 1 has these exact members:
 ///
 /// - `version` is 1 and `repo` is "ironafs/ironafs".
@@ -47,11 +47,10 @@ pub(super) const MAIN: &str = "refs/heads/main";
 ///   The merge snapshot uses `refs/pull/<pr>/merge` for an existing PR,
 ///   or the candidate ref for a prospective PR with no number yet.
 ///
-/// The publisher vouches for complete inventories of the named objects,
-/// exact commit/tree relationships, regular-file modes, settings, and
-/// provenance. This reader validates schema, role bindings, and each
-/// supplied blob's identity. Proof of source and freshness comes from
-/// the publisher's seal and read-backs.
+/// The publisher checks inventory completeness, commit and tree relationships,
+/// file modes, settings and provenance. Its seal fixes which bytes arrive.
+/// Read-backs check freshness. We read the manifest as untrusted input and
+/// check the schema, role bindings and each supplied blob's identity.
 ///
 /// # Errors
 ///

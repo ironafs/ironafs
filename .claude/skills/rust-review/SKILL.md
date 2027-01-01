@@ -15,6 +15,7 @@ Cite a rule number in any `#[expect(..., reason)]`.
 1. **Panics**: no `unwrap`/`expect`/`panic!`/slice-indexing reachable from
    untrusted input (clippy denies them workspace-wide). Fileserver replies,
    callbacks, XDR, local IPC requests and config files are all untrusted.
+   For `xtask`, rule 1 says which input is.
    Tests may use them (`clippy.toml` allows them in tests only).
 2. **Arithmetic on untrusted offsets/lengths** (rule 2): checked operations
    and fallible conversions; saturation only where the format or algorithm
@@ -54,7 +55,9 @@ Cite a rule number in any `#[expect(..., reason)]`.
     named for the behaviour; from the contract, with the right kind of red
     evidence; the most specific assertion, no `#[should_panic]`;
     deterministic; evidence lists the expected tests, the result, the exit
-    status, the revision and the machine.
+    status, the revision and the machine. Each new or changed parser,
+    decoder or validator, in `xtask` too, has the byte limit, property
+    tests, fixtures, fuzz target and doc comment that rule 15 asks of it.
 13. **Lint inheritance**: every crate's `Cargo.toml` has
     `[lints] workspace = true`.
 

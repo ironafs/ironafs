@@ -7,7 +7,10 @@ description: Use whenever creating or changing any wire message or on-disk forma
 
 IronAFS reads bytes from fileservers it does not control, and may one day
 keep caches it promises to read in later versions. Every format change
-follows this skill. Coding standards rules 1–3 and 9 apply too.
+follows this skill. Coding standards rules 1–3 and 9 apply too. For a format
+that, among this repository's programs, only repository automation reads,
+rule 9 drops item 5 below. Item 1 applies only if a later version must
+read what an earlier one wrote. Rule 15 decides item 3.
 
 ## Decoding
 
