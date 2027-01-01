@@ -3,7 +3,7 @@
   "name": "F93-withdrawn-read-ends",
   "file": "crates/ironafs-fuse/src/driver/direct.rs",
   "old": "probe = IdleProbe::Empty;",
-  "new": "break (StopCause::DeviceEnd, None, false, true);",
+  "new": "break (StopCause::DeviceEnd, None, false, None);",
   "cases": [
    "mount::tests::kernel::withdrawal::kept_routes_serve_the_request_after_a_withdrawn_device_read"
   ],
