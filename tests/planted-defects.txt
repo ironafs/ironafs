@@ -1253,8 +1253,8 @@ guard: route age is at most thirty boot seconds
 file: crates/ironafs-cache/src/routes.rs
 anchor: const AGE: Duration = Duration::from_secs(30);
 change: const AGE: Duration = Duration::from_secs(31);
-package: ironafs-cache
-test: routes::tests::three_second_margin_and_no_hit_renewal
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
 
 guard: the sending mark can shorten a kept pair
 file: crates/ironafs-cache/src/routes.rs
@@ -1281,8 +1281,8 @@ guard: a new borrow needs at least three seconds
 file: crates/ironafs-cache/src/routes.rs
 anchor: end.remaining(now) < SELECTION_MARGIN
 change: end.remaining(now) <= SELECTION_MARGIN
-package: ironafs-cache
-test: routes::tests::three_second_margin_and_no_hit_renewal
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
 
 guard: the selection margin applies only to a new borrow
 file: crates/ironafs-cache/src/routes.rs
@@ -1484,8 +1484,8 @@ guard: selection releases ended storage
 file: crates/ironafs-cache/src/routes.rs
 anchor: let checked = self.evaluate(live, deadline);
 change: let checked = self.evaluate(live, deadline); for place in &mut self.routes.places { place.ended = false; }
-package: ironafs-cache
-test: routes::tests::expiry_keeps_storage_until_selection
+package: ironafs-client
+test: mount::crossings::routes::admission::ended_storage_is_freed_at_selection_even_when_the_new_entry_aborts
 
 guard: staging needs 240 bytes of available room
 file: crates/ironafs-cache/src/routes.rs
@@ -1669,6 +1669,2157 @@ change: #[derive(Debug)] pub(crate) struct Funded<'a, T> { _charge: Allocation<'
 package: ironafs-cache
 test: funded::tests::a_held_capacity_charge_outlives_its_elements
 
+guard: kept route evidence checks network without idle
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: if advance(&mut self.network).is_none() {
+change: if self.idle.is_some() && advance(&mut self.network).is_none() {
+package: ironafs-client
+test: owner::tests::network_generation_advances_without_changing_non_idle_suspicion
+
+guard: kept route evidence checks network overflow
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: if advance(&mut self.network).is_none() {
+change: if { self.network = self.network.wrapping_add(1); false } {
+package: ironafs-client
+test: owner::tests::network_generation_exhaustion_vetoes_both_service_modes
+
+guard: kept route evidence checks empty blocked ticket
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: RequestResult::Blocked(post.map(|stamp| stamp.awake))
+change: { if let (Some(mut ticket), Some(stamp), Some(call)) = (ticket, pre, self.active.as_mut()) { ticket.record_first_send(stamp, self.network); call.ticket = Some(ticket); } RequestResult::Blocked(post.map(|stamp| stamp.awake)) }
+package: ironafs-client
+test: owner::transport::tests::send_limit::blocked_request_latches_first_send_only_on_accepted_retry
+
+guard: kept route evidence checks pre sample of first hand-off
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: && let Some(stamp) = bracket.pre
+change: && let Some(stamp) = bracket.post
+package: ironafs-client
+test: owner::transport::tests::send_limit::blocked_request_latches_first_send_only_on_accepted_retry
+
+guard: kept route evidence checks uncertain first hand-off
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if failure.is_none()
+change: if failure.is_none() && sent == Io::Accepted(())
+package: ironafs-client
+test: owner::transport::tests::send_limit::uncertain_and_accepted_same_hold_repeats_keep_the_original_send_guard
+
+guard: kept route evidence checks hand-off-time network
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: ticket.record_first_send(stamp, self.network);
+change: ticket.record_first_send(stamp, 0);
+package: ironafs-client
+test: owner::transport::tests::send_limit::blocked_request_latches_first_send_only_on_accepted_retry
+
+guard: kept route evidence checks failed bracket provides no stamp
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if failure.is_none()
+change: if true
+package: ironafs-client
+test: owner::transport::tests::invalid_post_sample_never_qualifies_first_send
+
+guard: kept route evidence checks peer port
+file: crates/ironafs-client/src/owner.rs
+anchor: (u64::from(address.ip().to_bits()) << u16::BITS) | u64::from(address.port())
+change: u64::from(address.ip().to_bits()) << u16::BITS
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_uses_both_live_links_and_sending_mark
+
+guard: kept route evidence checks permit ends at sending mark
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: BootDeadline::at(limit.mark)
+change: BootDeadline::at(limit.mark.checked_add(core::time::Duration::from_nanos(1)).unwrap_or(limit.mark))
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_uses_both_live_links_and_sending_mark
+
+guard: kept route evidence checks one snapshot sample
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: self.route_facts(|owner| owner.sample().ok())
+change: self.route_facts(|owner| { let _ = owner.sample(); owner.sample().ok() })
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_samples_once_and_applies_the_existing_clock_cutoff
+
+guard: kept route evidence checks snapshot uses checked sample
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: |owner| owner.sample().ok()
+change: |owner| owner.clock.sample().ok()
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_samples_once_and_applies_the_existing_clock_cutoff
+
+guard: kept route evidence checks full configuration
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: configuration: policy.configuration,
+change: configuration: { let mut configuration = policy.configuration; configuration[0] = 0; configuration },
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_uses_live_generations_and_policy_scope
+
+guard: kept route evidence checks generation independent of suspicion
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: network: self.network,
+change: network: self.count,
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_uses_live_generations_and_policy_scope
+
+guard: kept route evidence checks Rx linkage still open
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: || !self.machine.is_open(connection)
+change: || false
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_closing_unpermitted_and_missing_links
+
+guard: kept route evidence checks current link permit
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: self.check(kind, Some(wire), kind == Server::File).ok()?;
+change: self.check(kind, None, kind == Server::File).ok()?;
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_closing_unpermitted_and_missing_links
+
+guard: kept route evidence checks role agrees with qualified link
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: if link.kind != kind
+change: if false
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_links_at_the_current_endpoint_policy
+
+guard: kept route evidence checks present endpoint allowlist
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: self.check_listing_peer(kind, wire.peer).ok()?;
+change: self.check_lab_destination(kind, wire.peer).ok()?;
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_links_at_the_current_endpoint_policy
+
+guard: kept route evidence checks present role destination
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: self.check_listing_peer(kind, wire.peer).ok()?;
+change: self.check_endpoint(wire.peer).ok()?;
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_links_at_the_current_endpoint_policy
+
+guard: kept route evidence checks selected wire row
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: let row = u8::try_from(index)
+change: let row = u8::try_from(index - selected.start)
+package: ironafs-proto
+test: vl::lookup_qualifies_only_whole_flag_combinations
+
+guard: kept route address evidence exposes the checked reply identity
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: self.server
+change: ServerUuid([0; 16])
+package: ironafs-proto
+test: vl::address_lookup_encodes_zero_extension_and_checks_exact_reply
+
+guard: route owner fix early location admission
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: kind == Server::File).ok()?
+change: true).ok()?
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_keeps_the_location_link_before_file_admission_and_after_closing
+
+guard: route owner fix closed file admission
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: kind == Server::File).ok()?
+change: false).ok()?
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_closing_unpermitted_and_missing_links
+
+guard: route owner fix location during Closing
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: || matches!(self.admission, Admission::Closing(_))
+change: || false
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_keeps_the_location_link_before_file_admission_and_after_closing
+
+guard: route owner fix deferred live claim
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: || self.service_lost
+change: || self.service_lost || self.deferred_file_retirement.is_some()
+package: ironafs-client
+test: owner::listing::tests::prepared::deferred_kind_failure_keeps_snapshot_evidence_for_a_settled_page_claim
+
+guard: route owner fix deferred location send
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: self.deferred_file_retirement.is_some() && (self.idle.is_some() || kind == Server::File)
+change: self.deferred_file_retirement.is_some() && kind == Server::File
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_keeps_deferred_links_through_claim_but_refuses_sends
+
+guard: route owner fix second setup
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: if self.route_identity.is_some() {
+change: if false {
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_owner_identity_is_fixed_even_when_link_numbers_match
+
+guard: route owner fix different policy cell
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: .filter(|policy| policy.cell == identity.name)
+change: .filter(|_| true)
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_refuses_a_different_policy_cell
+
+guard: route owner fix owner id from settings
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: owner: identity.owner,
+change: owner: 13,
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_owner_identity_is_fixed_even_when_link_numbers_match
+
+guard: route owner fix live credential
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: credential: CredentialGeneration(policy.credential.1),
+change: credential: CredentialGeneration(1),
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_uses_live_generations_and_policy_scope
+
+guard: route owner fix unsettled call
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: if self.active.is_some() {
+change: if false {
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_refuses_unsettled_call_even_after_a_verdict
+
+guard: idle network exhaustion prevents another running sample
+file: crates/ironafs-client/src/owner.rs
+anchor: if self.idle.as_ref().is_some_and(|idle| idle.cause.is_some()) {
+change: if false {
+package: ironafs-client
+test: owner::transport::tests::network_exhaustion_ends_blocked_and_handed_calls
+
+guard: route owner fix promote earlier ordinary stop
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: previous.is_none() || cause.terminal() && !previous.is_some_and(OwnerStop::terminal)
+change: previous.is_none()
+package: ironafs-client
+test: owner::tests::network_overflow_preserves_stop_rank_and_counts_once
+
+guard: route owner fix keep earlier terminal stop
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: previous.is_none() || cause.terminal() && !previous.is_some_and(OwnerStop::terminal)
+change: previous.is_none() || cause.terminal()
+package: ironafs-client
+test: owner::tests::network_overflow_preserves_stop_rank_and_counts_once
+
+guard: route owner fix ticket unavailable send
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if ticket.is_none() {
+change: if false {
+package: ironafs-client
+test: owner::transport::tests::a_request_without_a_representable_ticket_is_refused_before_send
+
+guard: route owner fix IPv6 resolution
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: .transpose()?;
+change: .transpose().unwrap_or(None);
+package: ironafs-client
+test: owner::calls::tests::ticket_resolution_refuses_ipv6_without_discarding_an_existing_peer
+
+guard: route owner fix claim read/write row
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: row: 0,
+change: row: _,
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_rejects_entries_the_read_write_decoder_cannot_produce
+
+guard: route owner fix driver terminal classification
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: | Self::NetworkExhausted
+change: /* omit network exhaustion */
+package: ironafs-fuse
+test: driver::direct::tests::f96a_terminal_stop_and_terminal_escalation_discard_a_held_reply
+
+guard: route owner fix driver owed write
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: if !stopped.cause.terminal() {
+change: if !stopped.cause.terminal() || stopped.cause == StopCause::NetworkExhausted {
+package: ironafs-fuse
+test: driver::direct::tests::f96a_terminal_stop_and_terminal_escalation_discard_a_held_reply
+
+guard: route owner fix lab owner to driver stop
+file: crates/ironafs-rx-lab/src/mount/adapter.rs
+anchor: OwnerStop::NetworkExhausted => StopCause::NetworkExhausted,
+change: OwnerStop::NetworkExhausted => StopCause::Rebind,
+package: ironafs-rx-lab
+test: mount::adapter::tests::network_exhaustion_maps_to_the_same_terminal_cause_in_both_directions
+
+guard: route owner fix lab driver to owner stop
+file: crates/ironafs-rx-lab/src/mount/adapter.rs
+anchor: StopCause::NetworkExhausted => OwnerStop::NetworkExhausted,
+change: StopCause::NetworkExhausted => OwnerStop::Rebind,
+package: ironafs-rx-lab
+test: mount::adapter::tests::network_exhaustion_maps_to_the_same_terminal_cause_in_both_directions
+
+guard: route owner fix post at deadline
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if failure.is_none()
+change: if (failure.is_none() || bracket.post.is_some_and(|post| Some(ironafs_time::BootDeadline::at(post.boot)) == call.deadline.boot_at()))
+package: ironafs-client
+test: owner::transport::tests::invalid_post_sample_never_qualifies_first_send
+
+guard: route owner fix post past deadline
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if failure.is_none()
+change: if (failure.is_none() || bracket.post.zip(call.deadline.boot_at()).is_some_and(|(post, deadline)| post.boot > deadline.instant()))
+package: ironafs-client
+test: owner::transport::tests::invalid_post_sample_never_qualifies_first_send
+
+guard: route owner fix regressed post
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if failure.is_none()
+change: if (failure.is_none() || bracket.regressed(call.deadline))
+package: ironafs-client
+test: owner::transport::tests::invalid_post_sample_never_qualifies_first_send
+
+guard: route owner fix network overwritten at settlement
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: let mut call = self.active.take()?;
+change: let mut call = self.active.take()?; if let Some(ticket) = &mut call.ticket && let Some((_, network)) = &mut ticket.first_send { *network = self.network; }
+package: ironafs-client
+test: owner::transport::tests::send_limit::blocked_request_latches_first_send_only_on_accepted_retry
+
+guard: route owner fix ticket handle
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && self.wire == other.wire
+change: && (TicketLink { handle: other.wire.handle, ..self.wire }) == other.wire
+package: ironafs-client
+test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
+
+guard: route owner fix ticket local
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && self.wire == other.wire
+change: && (TicketLink { local: other.wire.local, ..self.wire }) == other.wire
+package: ironafs-client
+test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
+
+guard: route owner fix ticket address
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && self.wire == other.wire
+change: && (TicketLink { peer: SocketAddrV4::new(*other.wire.peer.ip(), self.wire.peer.port()), ..self.wire }) == other.wire
+package: ironafs-client
+test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
+
+guard: route owner fix ticket port
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && self.wire == other.wire
+change: && (TicketLink { peer: SocketAddrV4::new(*self.wire.peer.ip(), other.wire.peer.port()), ..self.wire }) == other.wire
+package: ironafs-client
+test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
+
+guard: route owner fix ticket service
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && self.wire == other.wire
+change: && (TicketLink { service: other.wire.service, ..self.wire }) == other.wire
+package: ironafs-client
+test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
+
+guard: route owner fix ticket permit
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && self.wire == other.wire
+change: && (TicketLink { permit: other.wire.permit, ..self.wire }) == other.wire
+package: ironafs-client
+test: owner::calls::tests::ticket_binding_checks_each_compact_wire_field
+
+guard: route snapshot checks for stop before admission refusals
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: self.check_route_stop()?; // A stop takes precedence over admission refusals.
+change: /* omit the entry stop check */
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_reports_stops_before_touching_the_clock
+
+guard: route snapshot checks for stop after both link checks
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: self.check_route_stop()?; // A stop can arrive during either link check.
+change: /* omit the final stop check */
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_reports_stop_during_link_comparison
+
+guard: route snapshot reports the higher cause after latching
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: RouteSnapshotError::Stopped(self.stopped().unwrap_or(cause))
+change: RouteSnapshotError::Stopped(cause)
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_reports_stop_during_link_comparison
+
+guard: service loss hides the location route
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: || self.service_lost
+change: || false
+package: ironafs-client
+test: owner::listing::tests::routes::snapshot_hides_closing_unpermitted_and_missing_links
+
+guard: network exhaustion immediately ends pending work
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: self.latch(OwnerStop::NetworkExhausted);
+change: self.latch(OwnerStop::NetworkExhausted); if self.veto { return; }
+package: ironafs-client
+test: owner::transport::tests::network_exhaustion_ends_blocked_and_handed_calls
+
+guard: silent network exhaustion leaves the clock usable for an expired claim
+file: crates/ironafs-client/src/owner.rs
+anchor: if self.idle.as_ref().is_some_and(|idle| idle.cause.is_some()) {
+change: if self.idle.is_none() && self.veto || self.idle.as_ref().is_some_and(|idle| idle.cause.is_some()) {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::f97c_crossing_refusal_preserves_the_request_deadline
+
+guard: silent network exhaustion reports the refusal within the deadline
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: drained?;
+change: if self.idle.is_none() { drained.map_err(|_| PublishError::Refused(ironafs_rx::NotSentCause::Deadline))?; } else { drained?; }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::f97c_crossing_refusal_preserves_the_request_deadline
+
+# Shared read and claim decisions, crossing precedence and live route facts.
+
+guard: cancellation precedes a crossed ticket before a checked call
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.publication_fence(tickets, cancel, false)?;
+change: for ticket in tickets { self.fence_ticket(ticket)?; } self.publication_fence(tickets, cancel, false)?;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::checked_call_reports_cancel_before_a_crossed_file_ticket
+
+guard: a closed prefix link precedes cancellation and crossing
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.publication_fence(tickets, cancel, false)?
+change: if cancel.is_set() { return Err(PublishError::Refused(NotSentCause::Cancelled)); } self.publication_fence(tickets, cancel, false)?
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::checked_call_reports_close_before_cancel_and_a_crossed_file_ticket
+
+guard: live route facts preserve the supplied guard stamp
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: let sample = sample(self);
+change: let sample = sample(self).and_then(|_| self.sample().ok());
+package: ironafs-client
+test: owner::listing::tests::routes::live_facts_during_a_call_use_the_supplied_stamp_and_current_fence
+
+guard: an unknown kind invalidates an edge being replayed
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: StatusRecord::UnknownKind { .. } if replay =>
+change: StatusRecord::UnknownKind { .. } if !replay =>
+package: ironafs-client
+test: mount::crossings::depth::replay_after_a_completed_prefix_rejects_removed_replaced_and_retargeted_edges
+
+guard: an unknown final kind retains the decoder refusal
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: StatusRecord::UnknownKind { refusal, .. } => Err(refusal.into()),
+change: StatusRecord::UnknownKind { .. } => Err(ListingError::VolumeMismatch),
+package: ironafs-client
+test: mount::verdicts::refusals_are_checked
+
+guard: a directory cannot authorize a regular file read
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: (Directory, File) => Err(ListingError::FileExpected),
+change: (Directory, File) => Ok(()),
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: file read claim checks kind before planning a range
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: require_kind(status, ObjectKind::File, self.ledger.single())?;
+change: if status.status.kind() != ObjectKind::Link { require_kind(status, ObjectKind::File, self.ledger.single())?; }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: whole file reads still check their caller limit
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: .is_some_and(|(length, _)| length > limit)
+change: .is_some_and(|(length, _)| length > limit.saturating_add(1))
+package: ironafs-client
+test: listing::path::path_refusals_send_only_the_calls_needed_to_decide
+
+guard: a link without execute bits cannot supply a symbolic target
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: if status.status.link_kind(None) != Some(LinkKind::SymbolicLink) {
+change: if status.status.kind() != ObjectKind::Link {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: readlink keeps the wrong kind refusal for publication
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: if error == ListingError::LinkOrMount {
+change: if error == ListingError::FileExpected {
+package: ironafs-client
+test: mount::links::link_that_changed_since_the_previous_request_is_refused
+
+guard: link status rejects a zero length before planning
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: check_mount_link_length(length).map_err(ListingError::Plan)
+change: check_mount_link_length(length.max(1)).map_err(ListingError::Plan)
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: empty access on a link still checks the target bounds
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: Self::Access if status.status.kind() == ObjectKind::Link => link_status(status),
+change: Self::Access if status.status.kind() == ObjectKind::Link => Ok(()),
+package: ironafs-client
+test: mount::links::access_and_readlink_share_the_length_bound_for_a_link
+
+guard: link claim rejects excess length before a fetch
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: link_status(status)?;
+change: if status.status.extent().is_some_and(|(n, _)| n <= 4095) { link_status(status)?; }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: the replayed holder must still be a directory
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if replay && status.status.kind() != ObjectKind::Directory {
+change: if replay && status.status.kind() == ObjectKind::Link {
+package: ironafs-client
+test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
+
+guard: a new directory read checks the observed kind before planning
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let status = known_status(record, replay)?;
+change: let status = known_status(record, replay)?; if !replay { let _ = FetchPlan::from_status(status, 0).map_err(ListingError::Plan)?; }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: crossed directory status checks the planning grant
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: self.observe_grant(operation, false)?;
+change: if operation != Operation::Lookup { self.observe_grant(operation, false)?; }
+package: ironafs-client
+test: mount::crossings::holder_denial_and_version_refusals_stop_before_target
+
+guard: absence on a new crossing lookup is a name refusal
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: (None, None) => Err(ListingError::NameAbsent),
+change: (None, None) => Err(ListingError::VolumeMismatch),
+package: ironafs-client
+test: mount::crossings::lookup_absence_and_replay_of_a_replaced_mount_point_stop_at_different_calls
+
+guard: the recorded component must still be present
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: (None, Some(_)) => Err(ListingError::VolumeMismatch),
+change: (None, Some(_)) => Err(ListingError::NameAbsent),
+package: ironafs-client
+test: mount::crossings::depth::replay_after_a_completed_prefix_rejects_removed_replaced_and_retargeted_edges
+
+guard: replay compares the selected full file id before asking for status
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if child != point => Err(ListingError::VolumeMismatch),
+change: if child.volume != point.volume => Err(ListingError::VolumeMismatch),
+package: ironafs-client
+test: mount::crossings::depth::replay_after_a_completed_prefix_rejects_removed_replaced_and_retargeted_edges
+
+guard: only non-executable links can lead to mount text
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: status.kind() == ObjectKind::Link && status.link_kind(None).is_none()
+change: status.kind() == ObjectKind::Link
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::attribute_status_claim_refuses_no_execute_link_and_bad_mtime
+
+guard: a replayed point cannot turn into an ordinary file
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: if !self.ledger.follows(status.status) {
+change: if !replay && !self.ledger.follows(status.status) {
+package: ironafs-client
+test: mount::crossings::lookup_absence_and_replay_of_a_replaced_mount_point_stop_at_different_calls
+
+guard: unsupported text at a new edge refuses without contacting the target
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: let target = target.ok_or(if recorded.is_some() {
+change: let target = target.ok_or(if recorded.is_none() {
+package: ironafs-client
+test: mount::crossings::unsupported_target_does_not_contact_second_volume
+
+guard: replay rejects a target outside the configured names
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: target.ok_or(if recorded.is_some() {
+change: target.ok_or(if recorded.is_some() && depth > 0 {
+package: ironafs-client
+test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
+
+guard: replay requires the same configured target slot
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: if recorded.is_some_and(|edge| edge.target != target) {
+change: if recorded.is_some_and(|edge| edge.target != target) && depth == 0 {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::replay_rejects_a_changed_slot_before_comparing_root_ids
+
+guard: the crossing depth cap includes the first edge past the limit
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: depth >= MAX_DEPTH || self.repeated(point, depth)
+change: depth > MAX_DEPTH || self.repeated(point, depth)
+package: ironafs-client
+test: mount::crossings::depth::depth_32_uses_169_tickets_for_an_unaligned_mebibyte
+
+guard: a crossing cannot revisit a completed point
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: self.repeated(point, depth)
+change: self.repeated(point, 0)
+package: ironafs-client
+test: mount::crossings::self_crossing_has_its_own_node_and_cannot_repeat_the_same_edge
+
+guard: a file request refuses directory status before file assembly
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: if let Err(error) = require_kind(status, ObjectKind::File, single) {
+change: if let Err(error) = require_kind(status, ObjectKind::File, single) && status.status.kind() != ObjectKind::Directory {
+package: ironafs-client
+test: listing::path::path_refusals_send_only_the_calls_needed_to_decide
+
+guard: opening a directory refuses link status before planning
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: Self::OpenDirectory => {
+change: Self::OpenDirectory if status.status.kind() == ObjectKind::Link => Ok(()), Self::OpenDirectory => {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+guard: a new directory claim refuses a link before fetching
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: (Link, _) | (_, Link) => Err(ListingError::LinkOrMount),
+change: (Link, Directory) => Ok(()), (Link, _) | (_, Link) => Err(ListingError::LinkOrMount),
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_length_refusal_before_any_fetch
+
+# Two-name route trial.
+
+guard: validate reader generation before I/O
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: context.credential != (config.context.0, config.generation.0)
+change: false
+package: ironafs-client
+test: mount::crossings::routes::geometry_and_reader_precede_io
+
+guard: refuse multiple file addresses before startup
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: = (config.file_addresses, names) else {
+change: = (config.file_addresses.get(..1).unwrap_or_default(), names) else {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::bound_reload_stops_even_while_anonymous_is_allowed
+
+guard: retain the ordinary start path without trial checks or samples
+file: crates/ironafs-client/src/mount.rs
+anchor: let root = Self::start_root(
+change: if !owner.has_trial() { owner.bind_routes(&config, &["vol.only1","vol.only2"], (1,1))?; } let root = Self::start_root(
+package: ironafs-client
+test: mount::crossings::routes::old_starts_keep_their_traces
+
+guard: a changed permitted scope is still a lasting owner refusal
+file: crates/ironafs-client/src/owner.rs
+anchor: self.permit() != Some(trial.context)
+change: self.permit().is_none()
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::bound_reload_stops_even_while_anonymous_is_allowed
+
+guard: the fresh charge precedes staging
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: a.reserve(FRESH).ok()
+change: a.reserve(FRESH-1).ok()
+package: ironafs-client
+test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
+
+guard: a miss stages only with room
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let _ = store.stage().map_err(refused)?;
+change: let _ = store;
+package: ironafs-client
+test: mount::crossings::routes::cold_then_borrow_then_drop_before_end
+
+guard: startup installs an empty store and serving begins on the first qualification
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: .begin_request(room, RequestMode::Serving)
+change: .begin_request(room, RequestMode::Startup)
+package: ironafs-client
+test: mount::crossings::routes::cold_then_borrow_then_drop_before_end
+
+guard: finish every begun request at request end
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: drop(store.finish_request());
+change: let _ = store;
+package: ironafs-client
+test: mount::crossings::routes::cold_then_borrow_then_drop_before_end
+
+guard: stop ends retained slots before the owed write
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: if previous.is_none() {
+change: if previous.is_some() {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::stop_closes_before_unlink_and_clock_cutoff_wins
+
+guard: removing a link immediately retires its pairs
+file: crates/ironafs-client/src/owner.rs
+anchor: self.retire_route(id);
+change: let _ = id;
+package: ironafs-client
+test: mount::crossings::routes::expiry_on_handoff_or_wait_cancels_and_retires
+
+guard: stage only the reached name
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: trial.pending = Some(context.slot);
+change: trial.pending = Some(VolumeSlot::Binding);
+package: ironafs-client
+test: mount::crossings::routes::binding_hit_second_miss_then_two_hits_and_replay
+
+guard: only an actual first hand-off supplies the entry stamp
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let request = if sent == Io::WouldBlock {
+change: let request = if sent == Io::WouldBlock { if let (Some(t),Some(at),Some(r)) = (ticket.as_mut(),pre,self.trial.as_mut()) { t.record_first_send(at, self.network); let _ = r.sent(t); }
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
+
+guard: compare the whole same-hold repeat margin
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if self.has_trial() && action.kind == SendKind::Request {
+change: if false && self.has_trial() && action.kind == SendKind::Request {
+package: ironafs-client
+test: mount::crossings::routes::repeat_rechecks_route_margin
+
+guard: allow equality at the route hand-off margin
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: end.remaining(now.boot) < margin
+change: end.remaining(now.boot) <= margin
+package: ironafs-client
+test: mount::crossings::routes::repeat_rechecks_route_margin
+
+guard: the first send reaches the store before the entry reply
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: && trial.sent(&ticket).is_err()
+change: && false
+package: ironafs-client
+test: mount::crossings::routes::cold_then_borrow_then_drop_before_end
+
+guard: a changed network defeats fresh location proof
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: network != self.network
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::location_fence_before_address_after_admit_and_on_refused_address
+
+guard: fence both doubts even without a borrow
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: sent.doubt != now.doubt
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::location_fence_before_address_after_admit_and_on_refused_address
+
+guard: reject regressed boot time on a location ticket
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: sent.boot > now.boot
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::location_fence_before_address_after_admit_and_on_refused_address
+
+guard: reject regressed awake time on a location ticket
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: sent.awake > now.awake
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::location_fence_before_address_after_admit_and_on_refused_address
+
+guard: check earlier location stamps before dependent work
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: for ticket in earlier {
+change: for ticket in earlier.iter().filter(|t| t.server != Server::Location) {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::location_fence_before_address_after_admit_and_on_refused_address
+
+guard: claim binds each ticket to the original first send
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: !self.trial || observation.ticket.same_send(ticket)
+change: true
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
+
+guard: a checked difference finishes just the mismatched handle
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: ledger.finished |= reason == IdentityRefusal::Open;
+change: ledger.finished = false;
+package: ironafs-client
+test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
+
+guard: the old handle cannot authorize a newer route
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: Ok(IdentityCheck {
+change: let open = None; Ok(IdentityCheck {
+package: ironafs-client
+test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
+
+guard: reserve the final second of a borrowed route before kind calls
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: kind_interval(request, now, self.margin, self.route_end())
+change: kind_interval(request, now, self.margin, None)
+package: ironafs-client
+test: mount::crossings::routes::kinds_reserve_a_second_of_the_borrow
+
+guard: skip optional work below the minimum
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: interval < MIN_INTERVAL
+change: false
+package: ironafs-client
+test: mount::crossings::routes::kinds_reserve_a_second_of_the_borrow
+
+guard: the file volume must belong to the selected slot
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: location.root.volume != volume
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::verify_destination_before_status_or_fetch
+
+guard: the file destination must match that slot
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: self.qualified(self.current_slot) != Some(location)
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::verify_destination_before_status_or_fetch
+
+guard: a data plan must match its recorded status before sending
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: !matches!(file.record,StatusRecord::Known(status) if plan.matches_status(status))
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::verify_destination_before_status_or_fetch
+
+guard: a settled timeout or oversize keeps its original verdict
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: if let Outcome::Failed(failure, sent) = outcome
+change: if let Outcome::Failed(failure, sent) = outcome && self.route_end().is_none()
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::staged_failures_outlive_route_expiry
+
+guard: abort keeps the working file link
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: bad_reply || self.handed
+change: matches!(outcome, Outcome::Aborted(..)) || bad_reply || self.handed
+package: ironafs-client
+test: mount::crossings::routes::retirement::file_failure_keeps_pair_only_on_matched_abort
+
+guard: route expiry alone gives stale for cancelled calls
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: || self.route_vetoed(call.id)
+change: || false
+package: ironafs-client
+test: mount::crossings::routes::expiry_on_handoff_or_wait_cancels_and_retires
+
+guard: retire a deferred loss at settlement
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if let Some(id) = self.deferred_file_retirement.take() {
+change: if let Some(id) = self.deferred_file_retirement.take() && false {
+package: ironafs-client
+test: mount::crossings::routes::deferred_kind_loss_survives_until_replacement_write
+
+guard: keep the borrow through claim even with less than three seconds remaining
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if self.selected(context, &live).ok() != Some(Some(choice.source)) {
+change: if self.route_end().is_some() || self.selected(context, &live).ok() != Some(Some(choice.source)) {
+package: ironafs-client
+test: mount::crossings::routes::kinds_reserve_a_second_of_the_borrow
+
+guard: a second selection cannot reset the active borrowed end
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: self.end = (end < deadline).then_some(end);
+change: self.end = (self.choices[1].is_none() && end < deadline).then_some(end);
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::second_hit_preserves_the_earliest_guard
+
+guard: guard the live wait by the route end
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: .filter(|_| self.active.as_ref().is_some_and(|c| c.outcome.is_none()))
+change: .filter(|_| false)
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::post_and_wait_cancel_before_the_next_turn
+
+guard: veto at the existing post sample before dispatch
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: && let Some(now) = post.or(pre)
+change: && let Some(now) = pre
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::post_and_wait_cancel_before_the_next_turn
+
+guard: cancel all dependent live calls including later chunks
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: trial.veto = Some(id);
+change: trial.veto = self.active.as_ref().filter(|call|call.planning.is_none()).map(|_|id);
+package: ironafs-client
+test: mount::crossings::routes::every_later_chunk_and_target_location_call_observes_the_end
+
+guard: a route veto cannot block an eligible server response
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let idle_reply_due = match &self.acceptor {
+change: if self.guard_routes(now).is_err() {return;} let idle_reply_due = match &self.acceptor {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::response_and_both_acks_are_independent_of_borrow
+
+guard: pace ACKs must not depend on the borrow
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if action.kind == SendKind::Request && self.has_trial() {
+change: if self.has_trial() {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::response_and_both_acks_are_independent_of_borrow
+
+guard: completion ACKs must not depend on the borrow
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if action.completion {
+change: if action.completion && self.guard_routes(now).is_err(){return Err((CallError::Stale,false));} if action.completion {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::response_and_both_acks_are_independent_of_borrow
+
+guard: a failed qualification cancels the charged candidate
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: trial.cancel_candidate();
+change: let _ = trial;
+package: ironafs-client
+test: mount::crossings::routes::aborted_entry_releases_candidate_before_error_write
+
+guard: entering Closing fences the store without waiting for stop
+file: crates/ironafs-client/src/owner.rs
+anchor: self.close_routes();
+change: let _ = self.trial.as_ref();
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::entering_closing_alone_releases_both_slot_and_candidate
+
+guard: dropping the runner discards the covered request and finishes its receipt
+file: crates/ironafs-client/src/mount.rs
+anchor: if self.owner.has_trial() {
+change: if false && self.owner.has_trial() {
+package: ironafs-client
+test: mount::crossings::routes::no_room_held_on_local_refusal_failed_start_or_stopped_drop
+
+guard: unavailable live facts stop the owner
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: self.latch(OwnerStop::OwnerRefusal);
+change: let _ = error;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::missing_scope_stops_even_in_an_active_call
+
+guard: consume choices at the exact proof cursor
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: choice.cursor != self.next
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
+
+guard: bind each choice to the reached slot
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: ctx.slot != slot
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
+
+guard: claim preserves opening authority
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: ctx.opening != self.expected.opening
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
+
+guard: the final ticket fence still applies after refused address admission
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.check_fresh(ticket, now)?;
+change: self.fence_ticket(ticket)?;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::location_fence_before_address_after_admit_and_on_refused_address
+
+guard: count a borrowed difference once
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if let Some(Source::Borrowed(Err(reason))) = source {
+change: if let Some(Source::Borrowed(Err(reason))) = source { if matches!(reason, IdentityRefusal::Open | IdentityRefusal::Recorded | IdentityRefusal::Earlier) { self.idle_change(); }
+package: ironafs-client
+test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
+
+guard: count a fresh difference once
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if finished {
+change: ledger.finished |= finished; if false && finished {
+package: ironafs-client
+test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
+
+guard: check freshness after decoding and before using a location reply
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: if self.has_trial() {
+change: if false && self.has_trial() {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::location_fence_before_address_after_admit_and_on_refused_address
+
+guard: route expiry must not trigger the process cutoff
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if self.guard_routes(now).is_err()
+change: if self.guard_routes(now).is_err() {self.stop(crate::SendCutoff::Mark);} if self.guard_routes(now).is_err()
+package: ironafs-client
+test: mount::crossings::routes::expiry_on_handoff_or_wait_cancels_and_retires
+
+guard: cancel without erasing a real hand-off
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if self.route_guard(id, now, Duration::ZERO).is_err() {
+change: if self.route_guard(id, now, Duration::ZERO).is_err() {if let Some(call)=self.active.as_mut(){call.handed=false;}
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::post_and_wait_cancel_before_the_next_turn
+
+guard: guard the first attempt against the route margin
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: self.route_guard(action.call, now, margin)
+change: self.route_guard(action.call, now, Duration::ZERO)
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::first_attempt_has_the_same_margin_without_retiring_unsent_work
+
+guard: suppress hints for a different volume
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: ids.iter().any(|id| Some(id.volume) != ticket.volume)
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::verify_destination_before_status_or_fetch
+
+guard: require safety funding before I/O
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: || self.account.is_none()
+change: || false
+package: ironafs-client
+test: mount::crossings::routes::geometry_and_reader_precede_io
+
+guard: require idle service before I/O
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: || self.idle.is_none()
+change: || false
+package: ironafs-client
+test: mount::crossings::routes::geometry_and_reader_precede_io
+
+guard: match the file peer before I/O
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: *limit.endpoint(Server::File).ip() != *address
+change: false
+package: ironafs-client
+test: mount::crossings::routes::geometry_and_reader_precede_io
+
+guard: period loss invalidates active route checks even without a file ticket
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let end = request.check(live, deadline)?;
+change: let end = match request.check(live,deadline) {Ok(end)=>end,Err(_) =>return Ok(())};
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::period_loss_and_unlink_invalidate_a_borrow
+
+guard: a failed handed call retires even after a route veto
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: if call.must_retire(&outcome, bad_discard) {
+change: if !self.route_vetoed(call.id) && call.must_retire(&outcome, bad_discard) {
+package: ironafs-client
+test: mount::crossings::routes::expiry_on_handoff_or_wait_cancels_and_retires
+
+guard: D takes precedence when both ends have passed at claim
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let now = self.claim_sample(deadline)?;
+change: let now = self.claim_sample(deadline).map_err(|e| if self.route_end().is_some(){PublishError::Stale}else{e})?;
+package: ironafs-client
+test: mount::crossings::routes::expiry_at_claim_and_original_deadline
+
+guard: an ordinary stop wins over the borrow veto
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: || self.stopped().is_some()
+change: || false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::stop_closes_before_unlink_and_clock_cutoff_wins
+
+guard: clock failure still cuts off at E
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: let (saved_boot, saved_awake) = self.due();
+change: let (saved_boot, saved_awake) = self.due(); if self.route_end().is_some_and(|e| Some(e.instant())==saved_boot) {return Ok(());}
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::stop_closes_before_unlink_and_clock_cutoff_wins
+
+guard: kind silence cannot retire before the replacement write
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: self.deferred_file_retirement = Some(link.wire.handle);
+change: self.retire_route(link.wire.handle); self.deferred_file_retirement = Some(link.wire.handle);
+package: ironafs-client
+test: mount::crossings::routes::deferred_kind_loss_survives_until_replacement_write
+
+guard: do not take a receipt before the first nonlocal qualification
+file: crates/ironafs-client/src/owner.rs
+anchor: self.finish_ingress_sample(stamp)?;
+change: self.finish_ingress_sample(stamp)?; if let Some(store) = self.trial.as_mut().and_then(|t| t.store.as_mut()) && let Some(r) = self.account.and_then(|a| a.reserve(2_440_344).ok()) {let _ = store.begin_request(r,ironafs_cache::routes::RequestMode::Serving);}
+package: ironafs-client
+test: mount::crossings::routes::no_room_held_on_local_refusal_failed_start_or_stopped_drop
+
+guard: a count change still defeats a file ticket on a hit
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: .is_some_and(|fence| fence != (self.count, self.period))
+change: .is_some_and(|fence| fence.1 != self.period)
+package: ironafs-client
+test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_without_retiring_bare_pairs
+
+guard: a refused fresh receipt must bypass even with a warm slot
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if let Some(room) = self.account.and_then(|a| a.reserve(FRESH).ok()) {
+change: if let Some(room) = self.account.and_then(|a| a.reserve(FRESH).or_else(|_| a.reserve(1)).ok()) {
+package: ironafs-client
+test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
+
+guard: a second name location call also sees a veto
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if let Some(trial) = &mut self.trial {
+change: if let Some(trial) = &mut self.trial && self.active.as_ref().is_some_and(|c| c.link.kind == Server::File) {
+package: ironafs-client
+test: mount::crossings::routes::every_later_chunk_and_target_location_call_observes_the_end
+
+guard: refusing an old handle leaves the valid pair in place
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: .map(|pick| Some(pick.location))
+change: .map(|pick| Some(pick.location)).inspect_err(|_| self.close_routes())
+package: ironafs-client
+test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
+
+# Two-name route settlement and claim.
+
+guard: mark the veto on the crossed repeat prefix even when retirement is unconditional
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: trial.veto = Some(action.call);
+change: let _ = trial;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::crossed_repeat_retires_the_unanswered_file_call
+
+guard: check earlier tickets again before a same-hold repeat
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: .and_then(|()| self.check_earlier(earlier, now, true))
+change: .and_then(|()| Ok(()))
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::crossed_repeat_retires_the_unanswered_file_call
+
+guard: a failed admission must leave no checked address
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.admit_route(
+change: if let Some((ledger, _)) = &mut live { ledger.checked = true; } self.admit_route(
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::file_admission_failure_discards_unpaired_address_and_stage
+
+guard: discard staging after file admission failure
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: request.cancel_candidate();
+change: let _ = &mut request;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::file_admission_failure_discards_unpaired_address_and_stage
+
+guard: retire malformed 527 before the next freshness sample
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let decoded = self.checked_reply(
+change: self.fresh_after_decode(&ticket)?; let decoded = self.checked_reply(
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::malformed_location_retires_before_freshness
+
+guard: retire malformed 533 before the next freshness sample
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: let addresses = self.checked_reply(
+change: if let Some(ticket) = &result.ticket { self.fresh_after_decode(ticket)?; } let addresses = self.checked_reply(
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::malformed_location_retires_before_freshness
+
+guard: clear the prefix decision before second name selection
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: ledger.checked = false;
+change: let _ = ledger.checked;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::failed_second_selection_forgets_the_previous_file_decision
+
+guard: consume the second choice even when both qualifications are fresh
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: if self.ledger.routes.iter().any(Option::is_some) {
+change: if self.choices < self.ledger.routes.iter().flatten().count() {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::verify_requires_a_choice_for_each_fresh_qualification
+
+guard: roll back identity on a stop while binding
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: .inspect_err(|_| self.route_identity = None)
+change: .inspect_err(|_| ())
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::stopped_binding_rolls_back_identity
+
+guard: include network changes in live borrowed facts
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: fn guard(&mut self, live: &LiveRoute) -> Result<(), VfsError> {
+change: fn guard(&mut self, live: &LiveRoute) -> Result<(), VfsError> { let live = &LiveRoute { network: 0, ..*live };
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::live_borrow_requires_both_clocks_network_and_location
+
+guard: carry boot doubt to the active borrow
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: fn guard_routes(&mut self, now: Stamp) -> Result<(), PublishError> {
+change: fn guard_routes(&mut self, mut now: Stamp) -> Result<(), PublishError> { now.doubt.boot = 0;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::live_borrow_requires_both_clocks_network_and_location
+
+guard: carry awake doubt to the active borrow
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: .and_then(|()| self.route_facts(|_| Some(now)))
+change: .and_then(|()| self.route_facts(|_| {let mut stamp = now; stamp.doubt.awake = 0; Some(stamp)}))
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::live_borrow_requires_both_clocks_network_and_location
+
+guard: invalidate a borrow on boot regression
+file: crates/ironafs-cache/src/routes.rs
+anchor: && self.address_sent.boot <= now.boot
+change: && true
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::live_borrow_requires_both_clocks_network_and_location
+
+guard: invalidate a borrow on awake regression
+file: crates/ironafs-cache/src/routes.rs
+anchor: && self.address_sent.awake <= now.awake
+change: && true
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::live_borrow_requires_both_clocks_network_and_location
+
+guard: retire a pair on location unlink even while the file link lives
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: store.retire_link(id.0);
+change: if self.file_connection.is_none() {store.retire_link(id.0);}
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::live_borrow_requires_both_clocks_network_and_location
+
+guard: recheck the earlier location tickets before taking on-time hints
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: self.has_trial() && self.check_earlier(tickets, now, true).is_err()
+change: false && self.check_earlier(tickets, now, true).is_err()
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::on_time_kinds_recheck_the_fresh_location_prefix
+
+guard: a pending user cancellation precedes the borrow veto
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if !self.has_trial() {
+change: if let Some(c) = self.active.as_ref().filter(|c| c.cancel.is_set()) {let _ = self.route_guard(c.id, now, Duration::ZERO);} if !self.has_trial() {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::user_cancel_precedes_expired_route
+
+guard: keep the first possible 527 hand-off when both attempts are uncertain
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if let Some(mut ticket) = ticket {
+change: if let Some(mut ticket) = ticket { let mut bracket = bracket; if matches!(sent, Io::Error(_)) { bracket.pre = bracket.post; }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::uncertain_entry_uses_the_first_possible_hand_off
+
+guard: verify the retained pending 527 on a fresh refusal
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: context.qualify(proof.entry).is_err() && {
+change: false && {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::replay_needs_the_pending_refusal_or_original_borrow
+
+guard: revalidate a refused borrow through claim
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: Source::Borrowed(_) => {
+change: Source::Borrowed(Err(_)) => continue, Source::Borrowed(_) => {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::replay_needs_the_pending_refusal_or_original_borrow
+
+guard: reject extra choices after replay
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: if proof.choices != self.routes.iter().flatten().count()
+change: if false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
+
+guard: compare ordered choices to the original selections
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if trial.choices != ledger.routes {
+change: if trial.choices.iter().flatten().count() != ledger.routes.iter().flatten().count() {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::second_hit_preserves_the_earliest_guard
+
+guard: match the saved handle in each qualification
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: ctx.handle != self.expected.handle
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
+
+guard: match the expected root in each qualification
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: ctx.expected != expected
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
+
+guard: match the recorded binding location for the second name
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: ctx.binding != *VolumeSlot::Binding.get(&self.locations)
+change: false
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::verify_requires_a_choice_for_each_fresh_qualification
+
+guard: discard a checked request on an unaccepted device write
+file: crates/ironafs-client/src/mount.rs
+anchor: if self.stopped.is_some() =>
+change: if true =>
+package: ironafs-client
+test: mount::crossings::routes::failed_write_after_a_successful_claim_discards_the_request
+
+guard: refuse installation after losing the startup file link
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let trial = self.trial.as_mut().ok_or(VfsError::Stale)?;
+change: if live.file.is_none() {return Ok(());} let trial = self.trial.as_mut().ok_or(VfsError::Stale)?;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::installation_requires_the_startup_file_link
+
+guard: close the store against later service
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: store.close();
+change: let _ = store;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::closed_store_refuses_another_request
+
+# Single-name route trial.
+
+guard: use the single lookup grammar even with spaces and colons
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: super::Lookup::new(name, name, super::vl::Version::ReadWrite)
+change: if !ironafs_proto::fs::valid_mount_volume_name(name) { return Err(VfsError::OutOfRange); } super::Lookup::new(name, name, super::vl::Version::ReadWrite)
+package: ironafs-client
+test: mount::crossings::routes::single::configured_name_keeps_spaces_and_colons
+
+guard: validate the actual single name before any I/O
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let name = binding.as_bytes();
+change: let name = b"valid";
+package: ironafs-client
+test: mount::crossings::routes::geometry_and_reader_precede_io
+
+guard: bind the configured name first
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if binding.as_bytes() != config.volume {
+change: if false {
+package: ironafs-client
+test: mount::crossings::routes::geometry_and_reader_precede_io
+
+guard: reject a third configured name before any I/O
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: [second] if super::valid_pair
+change: [second, ..] if super::valid_pair
+package: ironafs-client
+test: mount::crossings::routes::geometry_and_reader_precede_io
+
+guard: one name installs one slot
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: Store::One(trial.new_routes(account, &live)?)
+change: Store::Two(trial.new_routes(account, &live)?)
+package: ironafs-client
+test: mount::crossings::routes::single::configured_name_keeps_spaces_and_colons
+
+guard: keep a single trial on the ledger for startup and service
+file: crates/ironafs-client/src/mount.rs
+anchor: Self::start_mount(owner, config, Some(second), mint, random, cancel)?;
+change: Self::start_mount(owner, config, (!second.is_empty()).then_some(second), mint, random, cancel)?;
+package: ironafs-client
+test: mount::crossings::routes::single::configured_name_keeps_spaces_and_colons
+
+guard: prepare only the binding root for one name
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let target = (!single).then_some(second);
+change: let target = Some(second);
+package: ironafs-client
+test: mount::crossings::routes::single::startup_claim_precedes_kind
+
+guard: claim the deadline after single startup preparation fails
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if single && prepared.is_err() {
+change: if false {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::failed_preparation_still_claims_the_deadline_and_unbinds
+
+guard: claim single startup before deciding the root kind
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.claim_crossing(request, &tickets)?;
+change: if single { root_directory(root, false)?; } self.claim_crossing(request, &tickets)?;
+package: ironafs-client
+test: mount::crossings::routes::single::startup_claim_precedes_kind
+
+guard: refuse a single file root even with a clean drain
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if single {
+change: if false {
+package: ironafs-client
+test: mount::crossings::routes::single::startup_claim_precedes_kind
+
+guard: discard the trial binding when startup fails
+file: crates/ironafs-client/src/mount.rs
+anchor: .inspect_err(|_| owner.unbind_routes())?;
+change: .inspect_err(|_| ())?;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::failed_preparation_still_claims_the_deadline_and_unbinds
+
+guard: file OPEN requires accepted lookup authority even at the binding root
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: let identity = tables.open_identity(node, kind)?;
+change: let identity = tables.identity(node)?;
+package: ironafs-client
+test: mount::crossings::routes::single::opening_needs_lookup_and_complete_values_even_on_bypass
+
+guard: carry opening into entry qualification for both open operations
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: Self::Caller(_, opened) => (opened.is_some(), None),
+change: Self::Caller(_, _) => (false, None),
+package: ironafs-client
+test: mount::crossings::routes::single::opening_needs_lookup_and_complete_values_even_on_bypass
+
+guard: opening requires the read-only value before address resolution
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: require_open_values: self.opening || self.handle.is_some(),
+change: require_open_values: self.handle.is_some(),
+package: ironafs-client
+test: mount::crossings::routes::single::opening_needs_lookup_and_complete_values_even_on_bypass
+
+guard: plan the single read range before the receipt
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: check_range(length)?;
+change: let _ = length;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_plans_range_and_id_before_qualification
+
+guard: validate the single object before beginning qualification
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: fs::FetchStatus::new(input.file)?;
+change: let _ = input.file;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_plans_range_and_id_before_qualification
+
+guard: retire an exclusively held file server even on entry refusal
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let retirement = self.retire_changed_file(evidence.server, None);
+change: let retirement = self.retire_changed_file(None, None);
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_retires_a_changed_server_or_address_even_on_refusal
+
+guard: retire an exclusively held file address even on address refusal
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.retire_changed_file(None, resolved)?;
+change: self.retire_changed_file(None, None)?;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_retires_a_changed_server_or_address_even_on_refusal
+
+guard: one name never follows a no-execute link
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: !self.single() && needs_mount_text(status)
+change: needs_mount_text(status)
+package: ironafs-client
+test: mount::crossings::routes::single::lookup_never_fetches_mount_text
+
+guard: claim the same no-text refusal for one name
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: if !self.ledger.follows(status.status) {
+change: if !super::super::needs_mount_text(status.status) {
+package: ironafs-client
+test: mount::crossings::routes::single::lookup_never_fetches_mount_text
+
+guard: check the size of a wrong-kind object before the single kind refusal
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: if single && status.status.kind() != expected && status.status.kind() != Link {
+change: if false {
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: apply single file size order during OPEN and READ
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: let single = self.crossing.as_ref().is_some_and(crossing::Ledger::single);
+change: let single = false;
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: replay file size order before the wrong-kind refusal
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: ObjectKind::File, self.ledger.single()
+change: ObjectKind::File, false
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: apply single size order to directory OPEN
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: operation.status_decision(status, ledger.single())?;
+change: operation.status_decision(status, false)?;
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: replay the size refusal at directory OPEN
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: operation.status_decision(status, self.ledger.single())?;
+change: operation.status_decision(status, false)?;
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: apply single size order to a directory holder
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: crossing::directory_plan(record, ledger.replaying_edge(), ledger.single())?
+change: crossing::directory_plan(record, ledger.replaying_edge(), false)?
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: replay the single directory holder size refusal
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: directory_plan(holder.record, replay, self.ledger.single())?
+change: directory_plan(holder.record, replay, false)?
+package: ironafs-client
+test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
+
+guard: allow the single status to retry its own crossing
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: || owner.single_trial() {
+change: {
+package: ironafs-client
+test: mount::crossings::routes::single::retry_own_crossing_once_but_never_a_crossed_parent
+
+guard: crossing the parent bars a retry before the next id
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.crossing_fence(earlier, call.cancel.as_ref())
+change: self.crossing_fence(&[], call.cancel.as_ref())
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_checks_parent_before_spending_another_call_id
+
+guard: a cancelled single status is not a crossed success
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && matches!(outcome, Outcome::Completed(_))
+change: && true
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_does_not_retry_a_cancelled_status
+
+guard: a crossed malformed status cannot repeat
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && !bad_discard
+change: && true
+package: ironafs-client
+test: mount::crossings::routes::single::crossed_status_needs_a_decodable_reply_and_has_only_one_retry
+
+guard: a second crossing cannot trigger a third status
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && !call.retried
+change: && true
+package: ironafs-client
+test: mount::crossings::routes::single::crossed_status_needs_a_decodable_reply_and_has_only_one_retry
+
+guard: retain a single OPEN attribute error for the last check
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: if local_failure || matches!(outcome, Err(VfsError::Busy)) {
+change: if local_failure || matches!(outcome, Err(VfsError::Busy | VfsError::Protocol)) {
+package: ironafs-client
+test: mount::crossings::routes::single::invalid_time_still_holds_the_open_proof_through_claim
+
+guard: finish clears the previous single choice
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: trial.choices = [None; 2];
+change: let _ = trial.choices;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_drops_old_choices_and_rejects_a_missing_one
+
+guard: a missing sole choice is not a fresh bypass
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: trial.choices != ledger.routes
+change: ledger.routes.iter().any(Option::is_some) && trial.choices != ledger.routes
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_drops_old_choices_and_rejects_a_missing_one
+
+# Required and optional call retirement.
+
+guard: a crossed data plan still retires the handed trial call
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.handed && matches!(outcome, Outcome::Failed(..))
+change: self.handed && matches!(outcome, Outcome::Failed(..)) && self.link.kind != Server::File
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::trial_crossed_fetch_data_retires
+
+guard: a network change after 533 hand-off retires the location link
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: matches!(outcome, Outcome::Failed(..))
+change: matches!(outcome, Outcome::Failed(..)) && self.link.kind != Server::Location
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::trial_crossed_address_retires
+
+guard: plain single retires unanswered data without a sending mark
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: let _ = self.retire(call.link.wire.handle);
+change: if self.send_limit.is_some() { let _ = self.retire(call.link.wire.handle); }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::single_crossed_fetch_data_retires
+
+guard: plain two-volume retires a lost planned call without a store
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: call.must_retire(&outcome, bad_discard)
+change: call.must_retire(&outcome, bad_discard) && (call.planning.is_none() || self.has_trial())
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::two_volume_crossed_fetch_data_retires
+
+guard: silent service retires a lost planned call without idle service
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.retire(call.link.wire.handle)
+change: if self.send_limit.is_some() && self.idle.is_none() { Ok(()) } else { self.retire(call.link.wire.handle) }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::silent_crossed_fetch_data_retires
+
+guard: idle service retires the file link without a route veto
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: if call.must_retire(&outcome, bad_discard)
+change: if (self.idle.is_none() || self.route_vetoed(call.id)) && call.must_retire(&outcome, bad_discard)
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::idle_crossed_fetch_data_retires
+
+guard: network veto during a kind call keeps the file link through the write
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: if settlement.is_err() {
+change: if settlement.is_err() || self.route_vetoed(call.id) {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::kind_network_veto_waits_for_write
+
+guard: a crossed kind repeat still retires after possible hand-off
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: self.deferred_file_retirement = Some(call.link.wire.handle);
+change: if call.accepted.is_some() { self.deferred_file_retirement = Some(call.link.wire.handle); }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::kind_repeat_veto_waits_for_write
+
+guard: a late malformed kind reply still costs its link
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: call.must_retire(&outcome, malformed)
+change: call.must_retire(&outcome, false && malformed)
+package: ironafs-client
+test: owner::kinds::tests::f78_late_completion_checks_framing_without_taking_hints
+
+guard: a handed kind timeout records silence before settlement
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: || !call.must_retire(result, false)
+change: || true
+package: ironafs-client
+test: owner::kinds::tests::f78_noncompletion_ack_at_kind_deadline_records_silence
+
+guard: a local repeat margin before the kind deadline cannot record silence
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: if check_time(call.deadline, now?, Duration::ZERO)
+change: if check_time(call.deadline, now?, self.margin)
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::kind_repeat_margin_is_not_silence
+
+guard: a real deadline still records kind silence at equality
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: == Err(NotSentCause::Deadline) =>
+change: != Err(NotSentCause::Deadline) =>
+package: ironafs-client
+test: owner::kinds::tests::f74_f77_internal_kind_cancel_records_the_refusal
+
+guard: retiring a file link clears its pending retirement
+file: crates/ironafs-client/src/owner.rs
+anchor: if self.deferred_file_retirement == Some(id) {
+change: if self.deferred_file_retirement.is_none() {
+package: ironafs-client
+test: owner::kinds::tests::retiring_a_deferred_kind_link_allows_a_fresh_file_send
+
+guard: dropping a plain mount settles a pending file retirement
+file: crates/ironafs-client/src/mount.rs
+anchor: if self.owner.has_trial() {
+change: if !self.owner.has_trial() { return; } if self.owner.has_trial() {
+package: ironafs-client
+test: owner::listing::tests::prepared::dropping_plain_mount_retires_a_deferred_kind_link
+
+# Kept-route acceptance checks.
+
+guard: replay checks the planning grant for mount text
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: let decision = require_grant(file, operation, required);
+change: let decision = if operation == Operation::ReadMountText && file.data.is_none() { Ok(()) } else { require_grant(file, operation, required) };
+package: ironafs-client
+test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
+
+guard: the replayed root remains a directory
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: StatusRecord::Known(root) if root.status.kind() == ObjectKind::Directory => Ok(root.status),
+change: StatusRecord::Known(root) if replay || root.status.kind() == ObjectKind::Directory => Ok(root.status),
+package: ironafs-client
+test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
+
+guard: search still requires a grant after route replay
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: self.observe_grant(grant, true)?;
+change: if operation != CrossingOperation::Search { self.observe_grant(grant, true)?; }
+package: ironafs-client
+test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
+
+guard: the address hand-off cannot date the pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: let end = BootDeadline::after(entry_sent.boot, AGE)?.min(self.routes.sending_mark);
+change: let end = BootDeadline::after(address_sent.boot, AGE)?.min(self.routes.sending_mark);
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
+
+guard: the completed pair cannot be dated from its reply
+file: crates/ironafs-cache/src/routes.rs
+anchor: let end = BootDeadline::after(entry_sent.boot, AGE)?.min(self.routes.sending_mark);
+change: let end = BootDeadline::after(live.sample?.boot, AGE)?.min(self.routes.sending_mark);
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
+
+guard: a hit cannot renew the stored route end
+file: crates/ironafs-cache/src/routes.rs
+anchor: place.borrow = Some(Borrow { serial, refusal });
+change: if let Some(pair) = place.kept.as_mut().and_then(|kept| kept.slot.storage.first_mut()) { pair.end = BootDeadline::after(now, AGE).unwrap_or(pair.end); } place.borrow = Some(Borrow { serial, refusal });
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
+
+guard: selection uses its own margin
+file: crates/ironafs-cache/src/routes.rs
+anchor: end.remaining(now) < SELECTION_MARGIN
+change: end.remaining(now) < Duration::from_millis(50)
+package: ironafs-client
+test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
+
+guard: a later complete send replaces the unborrowed pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: if let Some(kept) = &mut place.kept {
+change: if place.kept.is_some() { return Ok(false); } if let Some(kept) = &mut place.kept {
+package: ironafs-cache
+test: routes::tests::first_send_order_and_borrow_prevent_wrong_replacement
+
+guard: an earlier boot send cannot replace a live pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: if (pair.entry_sent.boot, pair.serial) <= (old.entry_sent.boot, old.serial)
+change: if pair.serial <= old.serial
+package: ironafs-cache
+test: routes::tests::first_send_order_and_borrow_prevent_wrong_replacement
+
+guard: a duplicate call cannot replace its own pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: && pair.location_connection == old.location_connection)
+change: && false && pair.location_connection == old.location_connection)
+package: ironafs-cache
+test: routes::tests::first_send_order_and_borrow_prevent_wrong_replacement
+
+guard: one configured name cannot occupy two route slots
+file: crates/ironafs-cache/src/routes.rs
+anchor: !valid || names.iter().take(i).any(|prior| prior == name)
+change: !valid || names.iter().take(i).any(|_prior| false)
+package: ironafs-cache
+test: routes::tests::constructor_checks_count_names_and_peer_without_charging
+
+guard: route refresh cannot widen a directory handles retained right
+file: crates/ironafs-client/src/mount_tables/handles.rs
+anchor: if kept == right {
+change: if kept == right || kept == KeptRight::List {
+package: ironafs-client
+test: mount::crossings::routes::fences::refresh_preserves_published_nodes_handles_and_the_right_ceiling
+
+guard: a stop after claim still permits accepted settlement
+file: crates/ironafs-client/src/mount.rs
+anchor: match (core::mem::replace(&mut active.stage, Stage::Settled), reply) {
+change: if self.stopped.is_some() { self.settlement_failed = true; return; } match (core::mem::replace(&mut active.stage, Stage::Settled), reply) {
+package: ironafs-client
+test: mount::crossings::routes::lifecycle::an_owed_reply_uses_the_stop_cause_and_claimed_replies_can_settle
+
+guard: rebind stays terminal with a borrowed route
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: | Self::Rebind
+change: /* omit rebind */
+package: ironafs-client
+test: mount::crossings::routes::lifecycle::an_owed_reply_uses_the_stop_cause_and_claimed_replies_can_settle
+
+guard: repeated stop keeps its first Closing result
+file: crates/ironafs-client/src/mount.rs
+anchor: return stopped;
+change: let _ = stopped;
+package: ironafs-client
+test: mount::crossings::routes::lifecycle::an_owed_reply_uses_the_stop_cause_and_claimed_replies_can_settle
+
+guard: the held route reply drains before comparison
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let drained = self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline));
+change: let drained: Result<(), PublishError> = Ok(());
+package: ironafs-client
+test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_without_retiring_bare_pairs
+
+guard: a full final drain refuses even harmless input
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: if receives == DRAIN_LIMIT {
+change: if receives == DRAIN_LIMIT { return Ok(()); } if receives == DRAIN_LIMIT {
+package: ironafs-client
+test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_without_retiring_bare_pairs
+
+guard: a short pause clock failure stays terminal after recovery
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: if outcome == PauseOutcome::ClockFailed || self.sample_clock().is_err() {
+change: if self.sample_clock().is_err() {
+package: ironafs-client
+test: idle_wait::f96b_pause_doubt_rise_alone_is_terminal_even_with_a_good_return_sample
+
+guard: a handoff cannot rebuild the original call deadline
+file: crates/ironafs-rx/src/machine.rs
+anchor: let failure = bracket.failure(call.deadline);
+change: if let Some(pre) = bracket.pre { call.deadline = ironafs_time::Deadline::boot_after(&pre, &pre, core::time::Duration::from_secs(20)).unwrap_or(call.deadline); } let failure = bracket.failure(call.deadline);
+package: ironafs-rx
+test: machine::lifecycle::late_or_missing_bracket_has_one_verdict_and_never_admits_data
+
+guard: a clock fault still reaches outgoing Rx at count capacity
+file: crates/ironafs-client/src/owner.rs
+anchor: self.step_machine(Input::ClockFault, None);
+change: /* omit outgoing ClockFault */
+package: ironafs-client
+test: owner::idle_wait::tests::f96b_pause_fault_reaches_both_rx_roles_at_count_capacity
+
+guard: a replayed holder checks its planning grant
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: self.observe_grant(operation, false)?;
+change: if !ledger.replaying_edge() || operation != Operation::Lookup { self.observe_grant(operation, false)?; }
+package: ironafs-client
+test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
+
+guard: fresh route proof cannot be attached to an older file ticket
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: observation.ticket.binds(ticket)
+change: (self.trial || observation.ticket.binds(ticket))
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
+
+guard: identity finish is immediate; no post-settlement finish path exists in MountRunner
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: if outcome.finished {
+change: if outcome.finished && outcome.answer.is_ok() {
+package: ironafs-client
+test: mount::crossings::routes::identity::second_name_hit_finishes_only_the_open_with_old_values
+
+guard: a file call failure cannot be taken as location link failure
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: let verdict = self.verdict(&call, &outcome, fence.earlier());
+change: if call.link.kind == Server::File && matches!(&outcome, Outcome::Aborted(..) | Outcome::Failed(..)) { if let Some(location) = self.location_connection { let _ = self.retire(location); } } let verdict = self.verdict(&call, &outcome, fence.earlier());
+package: ironafs-client
+test: mount::crossings::routes::retirement::file_failure_keeps_pair_only_on_matched_abort
+
+guard: a failed file call cannot trigger location refresh
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: .map_err(|error| ListingError::call(procedure, &error))
+change: .map_err(|error| { if procedure_server(procedure) == Server::File { if let (Some(location), Ok(lookup)) = (self.location_connection, Lookup::new(request.volume, request.volume, vl::Version::ReadWrite)) { let _ = self.entry_reply(request, location, lookup, ListingFence::Checked(&[])); } } ListingError::call(procedure, &error) })
+package: ironafs-client
+test: mount::crossings::routes::retirement::file_failure_keeps_pair_only_on_matched_abort
+
+guard: a malformed file reply retires its own file link
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: if reply.is_err() {
+change: if reply.is_err() && self.file_connection.is_none_or(|(file, _)| file != connection) {
+package: ironafs-client
+test: mount::crossings::routes::retirement::file_failure_keeps_pair_only_on_matched_abort
+
+guard: rebind stops serving rather than merely changing the reply class
+file: crates/ironafs-client/src/owner/idle.rs
+anchor: fn record_stop(&mut self, cause: OwnerStop) -> bool {
+change: fn record_stop(&mut self, cause: OwnerStop) -> bool { if cause == OwnerStop::Rebind { return false; }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::live_borrow_requires_both_clocks_network_and_location
+
+guard: draining a receive loss cannot preserve file evidence
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if let Io::Error(kind) = received
+change: if let Io::Error(kind) = received && false
+package: ironafs-client
+test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_without_retiring_bare_pairs
+
+guard: a borrowed listing also checks the period half of its file fence
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: .is_some_and(|fence| fence != (self.count, self.period))
+change: .is_some_and(|fence| fence.0 != self.count)
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::borrowed_listing_period_is_checked_at_claim
+
+guard: child exit releases the binding node and handle holds
+file: crates/ironafs-client/src/mount_tables.rs
+anchor: impl MountTables {
+change: impl Drop for MountTables { fn drop(&mut self) { core::mem::forget(core::mem::replace(&mut self.handles.records, ironafs_budget::SortedMap::new())); core::mem::forget(core::mem::replace(&mut self.nodes.records, ironafs_budget::SortedMap::new())); } } impl MountTables {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::start_routes_releases_binding_holds_before_child_exit
+
+# Kept-route lab program and adapter/owner boundary (ADR 0021).
+guard: F94 unsupported transport cannot reach device receive
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: return self.wait_failed(IdleWaitFailure::Unsupported);
+change: return IdleStep::ReadDevice;
+package: ironafs-rx-lab
+test: mount::adapter::tests::f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported
+
+guard: F94 a quiet timeout cannot reach device receive
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: Ok(WaitMount::TimedOut) => return IdleStep::TurnAgain,
+change: Ok(WaitMount::TimedOut) => return IdleStep::ReadDevice,
+package: ironafs-rx-lab
+test: mount::adapter::tests::f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported
+
+guard: F94 a UDP-only wake cannot reach device receive
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: if device.readable || device.error || device.hangup {
+change: if device.readable || device.error || device.hangup || udp.readable {
+package: ironafs-rx-lab
+test: mount::adapter::tests::f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported
+
+guard: F94 the idle wait rests the helper
+file: crates/ironafs-rx-lab/src/mount/helper.rs
+anchor: self.device.waiting();
+change: self.device.waiting(); if self.serving == Serving::Idle { return; }
+package: ironafs-rx-lab
+test: mount::tests::f97b_helper_rests_then_bounds_held_idle_closing
+
+guard: F97a owner stop closes the socket before the owed read reply
+file: crates/ironafs-client/src/owner.rs
+anchor: close_transport(&mut self.io);
+change: drop(close_transport);
+package: ironafs-rx-lab
+test: mount::adapter::tests::sockets::f97a_read_stop_purges_a_callback_and_completion_ack
+
+guard: F97b stopping from idle arms the helper before Closing
+file: crates/ironafs-rx-lab/src/mount/helper.rs
+anchor: self.device.stopping();
+change: self.device.stopping(); if self.serving == Serving::Idle { return; }
+package: ironafs-rx-lab
+test: mount::tests::f97b_helper_rests_then_bounds_held_idle_closing
+
+guard: F97c stop after a claim lets one device write complete
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: let entries = reply.directory_entries();
+change: if self.idle_service && let Some(cause) = core.stopped() { return Err(FrameEnd::Stop(cause, None)); } let entries = reply.directory_entries();
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_finishes_a_claimed_device_write_before_honouring_stop
+
+guard: F97c an already received release finishes during ordinary stop
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: }) => Some(self.release(core, fh, kind, node, reply)),
+change: }) => { let _ = (fh, kind, node, reply); None },
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_finishes_received_release_and_forget_during_stop
+
+guard: F97c an already received forget finishes during ordinary stop
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: Some(Owed::Binding(operation)) => {
+change: Some(Owed::Binding(operation)) => { if cause == StopCause::Signal { return DirectEnded { offered: self.offered, negotiated: self.negotiated, stopped, writes_accepted }; }
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_finishes_received_release_and_forget_during_stop
+
+guard: F97e a short final write fails without retry
+file: crates/ironafs-fuse/src/driver.rs
+anchor: written,
+change: written: { let _ = device.send(bytes); written },
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_does_not_retry_a_short_final_device_reply
+
+guard: F97f device hangup still gets one receive
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: if device.readable || device.error || device.hangup {
+change: if device.readable || device.error {
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_device_hints_require_one_receive_and_signal_wins
+
+guard: F97f ENODEV is a clean device end
+file: crates/ironafs-fuse/src/driver.rs
+anchor: Err(error) if is_enodev(&error) => Ok(Received::End(EndReason::DeviceGone)),
+change: Err(error) if is_enodev(&error) => Err(DriverError::Receive(error)),
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_device_hints_require_one_receive_and_signal_wins
+
+guard: F97f a latched stop wins over a receive error or device end
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: let cause = StopCause::first(core.stopped(), cause);
+change: let cause = StopCause::first(None, cause);
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_device_hints_require_one_receive_and_signal_wins
+
+guard: F97f an invalid device is a wait failure before receive
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: if device.invalid {
+change: if device.invalid { return IdleStep::ReadDevice; } if device.invalid {
+package: ironafs-rx-lab
+test: mount::adapter::tests::f97f_binding_wait_failure_stops_without_receiving_or_retrying
+
+guard: F97f a descriptor or stop channel I/O failure ends the first wait
+file: crates/ironafs-client/src/owner/idle_wait.rs
+anchor: return self.wait_failed(IdleWaitFailure::Io(kind));
+change: return IdleStep::TurnAgain;
+package: ironafs-rx-lab
+test: mount::adapter::tests::f97f_binding_wait_failure_stops_without_receiving_or_retrying
+
+guard: F97h DESTROY cannot write before Closing
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: let stopped = core.stop(cause);
+change: let mut owed = owed; if cause == StopCause::Destroy && let Some(Owed::Reply(reply)) = owed.take() { writes_accepted &= self.submit(device, reply).is_ok(); } let stopped = core.stop(cause);
+package: ironafs-rx-lab
+test: mount::adapter::tests::sockets::f97h_destroy_closes_the_socket_before_the_device_reply
+
+guard: VR1 the adapter actually installs the kept-route store
+file: crates/ironafs-client/src/mount.rs
+anchor: runner.owner.install_routes()?;
+change: if names.is_empty() { runner.owner.install_routes()?; }
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_routes_cold_and_repeat_requests_by_name
+
+guard: F97g a Closing veto precludes a successful device end
+file: crates/ironafs-rx-lab/src/mount.rs
+anchor: ) && ended.stopped.closing_clean
+change: ) && (ended.stopped.closing_clean || ended.stopped.cause == StopCause::DeviceEnd)
+package: ironafs-rx-lab
+test: mount::tests::f97f_child_success_requires_a_clean_device_end_and_accepted_writes
+
+# Hosted-only plants. Build and run each ignored case in the hosted mount
+# fixture after applying just its replacement.
+# F93 | crates/ironafs-fuse/src/driver/direct.rs
+# Replace 'probe = IdleProbe::Empty;' with
+# 'break (StopCause::DeviceEnd, None, false, true);'.
+# Test withdrawal::kept_routes_serve_the_request_after_a_withdrawn_device_read.
+# F97g | crates/ironafs-rx-lab/src/mount/linux/timed.rs
+# Replace 'else if status.success() {' with
+# 'else if status.success() || status.signal() == Some(15) {'.
+# Test lab_shutdown::kept_routes_outside_unmount_succeeds_and_signal_fails.
+# VR1.a6/a7 and VR1.f6 | crates/ironafs-rx-lab/src/bin/*/main.rs
+# Flip KEEP_ROUTES independently in the ordinary main and the trial main.
+# Test lab::cold_and_repeat_listing_count_calls_through_both_programs.
+# VR1 mode evidence | crates/ironafs-rx-lab/src/mount/linux/entry.rs
+# Remove the serving child's 'mount mode' diagnostic.
+# Test lab::cold_and_repeat_listing_count_calls_through_both_programs.
+# VR1 command surface (Linux userspace) | crates/ironafs-rx-lab/src/mount/linux/entry.rs
+# Delete '!KEEP_ROUTES && ' from each model-command guard, one at a time.
+# Test mount_programs::routes_executable_refuses_model_commands.
+
+# Final kept-route review plants. Each replacement was applied alone.
+
+guard: VR8 a known open difference takes effect despite failure while recording a choice
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if let Some(Source::Borrowed(Err(reason))) = source {
+change: if let Some(Source::Borrowed(Err(reason))) = source { if reason == IdentityRefusal::Open { return Err(ListingError::Allocation); }
+package: ironafs-client
+test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
+
+guard: A10 a shallow request reserves its full ticket capacity at admission
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: reserve_proof(tickets, slots)?;
+change: reserve_proof(tickets, 1)?;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::crossing_workspace_reserves_only_the_admitted_path
+
+guard: A10 a maximum-depth request reserves every ticket before qualification
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: reserve_proof(tickets, slots)?;
+change: reserve_proof(tickets, if slots == 169 { slots - 1 } else { slots })?;
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::tickets_and_fixed_proof_slots_refuse_one_past_then_release
+
+guard: A10 a nonempty replay reserves the depth cap at once
+file: crates/ironafs-client/src/mount_tables/chains.rs
+anchor: .try_reserve_exact(MAX_DEPTH)
+change: .try_reserve_exact(1)
+package: ironafs-client
+test: mount_tables::chains::tests::records_and_bytes_refuse_one_past_and_recover_after_last_user
+
+# F88 allocation path, with a private decode probe.
+# In crates/ironafs-proto/src/codec/fs/bulk.rs, before 'let mut kinds = Vec::new();' add
+# assert!(bytes.len() != self.reply_cap(), "discarded kind reply reached allocating decode");
+# With that probe alone, owner::kinds::tests::f74_f88_local_end_keeps_only_well_framed_completed_replies passes.
+# In crates/ironafs-client/src/owner/kinds.rs, change 'request.validate(&reply.bytes).is_err()' to 'request.decode(&reply.bytes).is_err()'.
+# The same test fails with "discarded kind reply reached allocating decode".
+
+guard: F74 a discarded kind reply still needs valid outer framing to keep the link
+file: crates/ironafs-proto/src/codec/fs/bulk.rs
+anchor: self.walk(bytes, |_| {}).map(|_| ())
+change: Ok(())
+package: ironafs-client
+test: owner::kinds::tests::f74_f88_local_end_keeps_only_well_framed_completed_replies
+
+guard: VR9 ended pairs release their charge before fresh funding is attempted
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: with_store!(store, |store| store.reap(&live));
+change: let _ = live;
+package: ironafs-client
+test: mount::crossings::routes::admission::ended_storage_funds_the_fresh_receipt_even_when_the_new_entry_aborts
+
+guard: VR2 a borrowed success samples the route end at claim after the final drain
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(now))?;
+change: let mut route_at = now; if self.route_end().is_some_and(|end| end.has_passed(now.boot)) { route_at.boot = ironafs_time::BootInstant::from_nanos(now.boot.as_nanos().saturating_sub(2)); } self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(route_at))?; let now = route_at;
+package: ironafs-client
+test: mount::crossings::routes::expiry_at_claim_and_original_deadline
+
+guard: VR6 borrowed object refusals and EOF sample the route end at claim
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(now))?;
+change: let mut route_at = now; if self.route_end().is_some_and(|end| end.has_passed(now.boot)) { route_at.boot = ironafs_time::BootInstant::from_nanos(now.boot.as_nanos().saturating_sub(2)); } self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(route_at))?; let now = route_at;
+package: ironafs-client
+test: mount::crossings::routes::fences::object_refusals_and_read_end_require_the_borrow_through_claim
+
+guard: VR2 the earlier of two route ends is checked again at claim
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(now))?;
+change: let mut route_at = now; if self.route_end().is_some_and(|end| end.has_passed(now.boot)) { route_at.boot = ironafs_time::BootInstant::from_nanos(now.boot.as_nanos().saturating_sub(2)); } self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(route_at))?; let now = route_at;
+package: ironafs-client
+test: mount::crossings::routes::earliest_of_two_borrows_wins_in_both_orders
+
+# Claim-boundary repeat for reverse only.
+# In the private copy, filter the case table in crates/ironafs-client/tests/it/mount/crossings/routes.rs
+# by changing 'for (renew, offset) in [false, true]' to 'for (renew, offset) in [true]'. The baseline passes.
+# Apply the same claim-time replacement below. The test fails with 'claim at 35000000000'.
+
+# Claim-boundary repeat for EOF only.
+# In the private copy, filter the case table in crates/ironafs-client/tests/it/mount/crossings/routes/fences.rs
+# by changing '["absent", "denied", "eof", "empty"]' to '["eof"]'. The baseline passes.
+# Apply the same claim-time replacement below. The test fails with 'claim at 30000000000'.
+
+guard: F95 the fresh DATA retry keeps its original deadline
+file: crates/ironafs-rx/src/machine.rs
+anchor: self.ready(now.awake, matches!(input, Input::Writable), sink);
+change: for call in self.live.values_mut().filter_map(|conn| conn.call.as_mut()) { if call.request.as_ref().and_then(|request| request.retry).is_some_and(|at| at <= now.awake) { call.deadline = ironafs_time::Deadline::boot_after(&now, &now, core::time::Duration::from_secs(20)).unwrap(); } } self.ready(now.awake, matches!(input, Input::Writable), sink);
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::f95_fresh_retry_keeps_the_arrival_deadline
+
+guard: F95 the one-name DATA retry keeps its original deadline
+file: crates/ironafs-rx/src/machine.rs
+anchor: self.ready(now.awake, matches!(input, Input::Writable), sink);
+change: for call in self.live.values_mut().filter_map(|conn| conn.call.as_mut()) { if call.request.as_ref().and_then(|request| request.retry).is_some_and(|at| at <= now.awake) { call.deadline = ironafs_time::Deadline::boot_after(&now, &now, core::time::Duration::from_secs(20)).unwrap(); } } self.ready(now.awake, matches!(input, Input::Writable), sink);
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::f95_one_name_retry_keeps_the_arrival_deadline
+
+guard: F95 the two-name DATA retry keeps its original deadline
+file: crates/ironafs-rx/src/machine.rs
+anchor: self.ready(now.awake, matches!(input, Input::Writable), sink);
+change: for call in self.live.values_mut().filter_map(|conn| conn.call.as_mut()) { if call.request.as_ref().and_then(|request| request.retry).is_some_and(|at| at <= now.awake) { call.deadline = ironafs_time::Deadline::boot_after(&now, &now, core::time::Duration::from_secs(20)).unwrap(); } } self.ready(now.awake, matches!(input, Input::Writable), sink);
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::f95_two_names_retry_keeps_the_arrival_deadline
+
+guard: VR8 a borrowed pair exposes a known server UUID difference to the old open
+file: crates/ironafs-cache/src/routes.rs
+anchor: let decision = self.compare_entry(index, identity, pair.values(), true);
+change: let values = pair.values(); let values = if let (Some((rw, ro, _)), Some((_, _, opened))) = (values.complete(), identity.open.and_then(RouteValues::complete)) { RouteValues::checked(rw, ro.0, Some(opened)) } else { values }; let decision = self.compare_entry(index, identity, values, true);
+package: ironafs-client
+test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
+
+guard: VR8 a refused open and its cookies finish before the device write
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: if outcome.finished {
+change: if outcome.finished && false {
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::borrowed_identity_refusal_reaches_the_device_even_on_a_short_write
+
+guard: VR8 a short identity-refusal write cannot settle as accepted
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: let result = self.submit(device, reply);
+change: let result: Result<(), DriverError> = self.submit(device, reply).or(Ok(()));
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::borrowed_identity_refusal_reaches_the_device_even_on_a_short_write
+
+guard: F92 a borrowed answer drains through the final packet classification
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let drained = self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline));
+change: let drained = if self.has_trial() { Ok(()) } else { self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline)) };
+package: ironafs-rx-lab
+test: mount::adapter::tests::f92_final_drain_through_the_runner_fences_loss_breaks_and_floods
+
+guard: F97c a held policy refusal closes the transport before writing Stale
+file: crates/ironafs-rx-lab/src/mount/adapter.rs
+anchor: let transport = self.close_transport.take();
+change: let transport = self.close_transport.take().map(|_| (|_: &mut D| {}) as fn(&mut D));
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::policy_refusal_of_a_borrowed_answer_closes_before_the_stale_write
+
+guard: F97c a held policy refusal discards the answer before writing Stale
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: if matches!(&owed, Some(Owed::Error { answered: true, .. })) {
+change: if stopped.cause != StopCause::OwnerRefusal && matches!(&owed, Some(Owed::Error { answered: true, .. })) {
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::policy_refusal_of_a_borrowed_answer_closes_before_the_stale_write
+
+guard: F97c withdrawal at a held check reaches the owner
+file: crates/ironafs-client/src/mount.rs
+anchor: self.owner.close(crate::Close::Policy(None));
+change: let _ = &self.owner;
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::policy_refusal_of_a_borrowed_answer_closes_before_the_stale_write
+
+guard: VR5 and VR9 idle reaping releases a prior-period pair before fresh funding
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.store.retire_prior_period(live, None);
+change: let _ = live;
+package: ironafs-cache
+test: routes::tests::idle_period_loss_releases_the_pair_before_fresh_funding
 # First read-only mount: the submission fence and optional kind work.
 
 guard: a claimed device error obeys the same submission order as a value

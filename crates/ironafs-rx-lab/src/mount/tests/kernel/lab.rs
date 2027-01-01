@@ -24,8 +24,20 @@ const CELL: &str = "test.invalid";
 const SHORT_PARENT: &str = "mount::tests::kernel::lab::short_parent";
 const PARENT_LOSS: &str = "mount::tests::kernel::lab::socket_parent_loss_inside_namespace";
 
+pub(super) const ROUTES_PROGRAM: &str = "ironafs-rx-mount-routes";
+
 fn lab_command(fixture: &Fixture, peers: &Peers, ids: ChildIds, second: Option<&str>) -> Command {
-    let mut command = Command::new(fixture.mount.parent().unwrap().join(PROGRAM));
+    lab_program(fixture, peers, ids, second, PROGRAM)
+}
+
+pub(super) fn lab_program(
+    fixture: &Fixture,
+    peers: &Peers,
+    ids: ChildIds,
+    second: Option<&str>,
+    program: &str,
+) -> Command {
+    let mut command = Command::new(fixture.root().join(program));
     command
         .arg("mount-lab")
         .arg(&fixture.mount)
@@ -474,4 +486,85 @@ fn sending_mark_ends_a_pending_crossing_and_detaches() {
     assert!(!is_mounted(&fixture.mount).unwrap());
     assert_client_failed(&request_output(request));
     peers.assert_quiet(Some(mark));
+}
+
+#[test]
+#[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
+fn cold_and_repeat_listing_count_calls_through_both_programs() {
+    let fixture = Fixture::new();
+    let mut ordinary = None;
+    for program in [PROGRAM, ROUTES_PROGRAM] {
+        let peers = Peers::start();
+        let mut parent = Some(fixture.spawn(
+            &mut lab_program(&fixture, &peers, IDS, None, program),
+            true,
+            true,
+        ));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fixture.wait_until_mounted();
+            // Startup calls are outside the listing measurements.
+            let startup = peers.wait_for_root_start();
+            let cold_names = names(&fixture, &fixture.mount);
+            let (cold, after_cold) = peers.calls_since(startup);
+            let repeat_names = names(&fixture, &fixture.mount);
+            let (repeat, _) = peers.calls_since(after_cold);
+            assert_eq!(cold_names, repeat_names);
+            assert_eq!(cold_names.len(), 10);
+            eprintln!("{program} cold {cold:?}, repeat {repeat:?}");
+            // The page and EOF use two fetches and one fitted kind batch.
+            // The system's ls can add status-only requests. All four listings
+            // must match the ordinary cold status count, with a minimum of five.
+            let (status_calls, cold_pairs, repeat_pairs) = if program == PROGRAM {
+                let status_calls = cold.get(&132).copied().unwrap_or_default();
+                assert!(
+                    status_calls >= 5,
+                    "{program} cold listing has only {status_calls} status calls"
+                );
+                ordinary = Some((cold_names, status_calls));
+                (status_calls, status_calls, status_calls)
+            } else {
+                let (ordinary_names, status_calls) =
+                    ordinary.as_ref().expect("ordinary program runs first");
+                assert_eq!(ordinary_names, &cold_names);
+                (*status_calls, 1, 0)
+            };
+            let expected = |pairs| {
+                let mut calls = std::collections::BTreeMap::from([
+                    (132, status_calls),
+                    (65_536, 1),
+                    (65_537, 2),
+                ]);
+                if pairs != 0 {
+                    calls.extend([(527, pairs), (533, pairs)]);
+                }
+                calls
+            };
+            assert_eq!(
+                cold,
+                expected(cold_pairs),
+                "{program} cold listing procedure counts"
+            );
+            assert_eq!(
+                repeat,
+                expected(repeat_pairs),
+                "{program} repeat listing procedure counts"
+            );
+            fixture.unmount(&[]);
+            let output = retained_output(&mut parent, WITNESS_WAIT);
+            assert!(output.status.success(), "{output:?}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            let lines = stderr.lines().collect::<Vec<_>>();
+            if program == ROUTES_PROGRAM {
+                assert_eq!(lines.first(), Some(&"mount mode: kept volume routes"));
+                assert!(lines.contains(&"mount mode: kept volume routes (serving child)"));
+            } else {
+                assert!(!stderr.contains("mount mode:"));
+            }
+            assert!(!is_mounted(&fixture.mount).unwrap());
+        }));
+        fixture.cleanup([parent]);
+        if let Err(failure) = result {
+            std::panic::resume_unwind(failure);
+        }
+    }
 }

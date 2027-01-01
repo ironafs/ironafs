@@ -8,7 +8,7 @@ use ironafs_rx::packet::DropReason;
 use super::*;
 use crate::script::{QUESTION, UnexpectedCutoff};
 
-fn root_attributes(rig: &Rig, mount: &mut Runner<'_, '_>) -> Completion {
+pub(super) fn root_attributes(rig: &Rig, mount: &mut Runner<'_, '_>) -> Completion {
     let (env, caller) = rig.caller(mount);
     mount.answer(
         &env,
@@ -43,6 +43,7 @@ fn limited_mount_cannot_use_idle_data_for_the_next_location_call() {
         "idle location DATA displaced the fresh entry: {answer:?}"
     );
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    drop(mount);
     assert_eq!(owner.suspect_count(), 0);
 }
 
@@ -71,6 +72,7 @@ fn limited_mount_discards_matching_idle_file_data_on_the_kept_connection() {
         "idle file DATA displaced the fresh status: {answer:?}"
     );
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    drop(mount);
     assert_eq!(owner.suspect_count(), 0);
 }
 
@@ -104,6 +106,7 @@ fn limited_mount_drops_idle_identity_and_counts_a_possible_break() {
             .all(|bytes| bytes[21] & 1 != 0),
         "mount answered an idle callback"
     );
+    drop(mount);
     assert_eq!(
         owner.incoming_counts().dropped(DropReason::NoService),
         0,
@@ -127,5 +130,6 @@ fn limited_mount_refuses_a_full_idle_queue_without_sending() {
         VfsError::Stale
     );
     assert_eq!(rig.script.unread(), 1, "the drain read beyond its limit");
+    drop(mount);
     assert_eq!(owner.suspect_count(), 1024);
 }

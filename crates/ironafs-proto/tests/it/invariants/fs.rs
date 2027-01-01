@@ -464,6 +464,10 @@ fn check_bulk(bytes: &[u8]) {
     for count in [1, 3, InlineBulkStatus::MAX_IDS] {
         let request = InlineBulkStatus::new(ids.get(..count).unwrap()).unwrap();
         let got = request.decode(bytes);
+        assert_eq!(
+            request.validate(bytes),
+            got.as_ref().map(|_| ()).map_err(|error| *error)
+        );
         if bytes.len() != 32 + 96 * count {
             assert_eq!(got.unwrap_err().kind, ReplyInvalid);
         } else if word(bytes, 0) as usize != count || word(bytes, 1 + 21 * count) as usize != count

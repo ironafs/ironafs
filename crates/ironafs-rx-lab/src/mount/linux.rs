@@ -38,6 +38,8 @@ use super::{
     serve_prepared,
 };
 
+mod entry;
+pub use entry::run_mount_program;
 mod timed;
 
 #[cfg(all(test, target_env = "gnu"))]

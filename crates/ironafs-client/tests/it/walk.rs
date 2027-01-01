@@ -114,7 +114,7 @@ fn context(cell: &CellName, configuration: u64) -> Policy<'_> {
     let context = Context {
         cell,
         protocol: Protocol::Afs3,
-        configuration,
+        configuration: u128::from(configuration).to_be_bytes(),
         credential: (1, 1),
     };
     Policy::new(context, None, None, false, false)

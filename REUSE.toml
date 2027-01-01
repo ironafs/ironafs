@@ -25,6 +25,7 @@ path = [
   "docs/reviews/evidence/269/measure-356.txt",
   "docs/reviews/evidence/41-promise/*.txt",
   "docs/reviews/evidence/632/hosted-results/*/fuse-readiness.jsonl",
+  "docs/reviews/evidence/41-kept-routes/alloc-observer.patch",
   "docs/reviews/evidence/66-storage/alloc-observer.patch",
   "crates/xtask/tests/fixtures/cell/apt-update-*.txt",
   "crates/xtask/tests/fixtures/cell/dpkg-query-*.txt",

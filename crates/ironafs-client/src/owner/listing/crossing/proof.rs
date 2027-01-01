@@ -178,6 +178,8 @@ struct EdgeProof {
 }
 
 pub(crate) struct Ledger {
+    pub(super) routes: super::routes::Choices,
+    pub(super) trial: bool,
     observations: Vec<Observation>,
     edges: Vec<EdgeProof>,
     pub(super) names: Names,
@@ -189,20 +191,30 @@ pub(crate) struct Ledger {
     pub(in crate::owner::listing) kind: Option<CrossingOperation>,
 }
 
-// Include the replay record and edge proof in the request's byte allowance.
-const _: () = assert!(
-    MAX_TICKETS * (size_of::<Observation>() + size_of::<Ticket>())
-        + (MAX_DEPTH + 1) * size_of::<EdgeProof>()
-        + MAX_DEPTH * size_of::<Edge>()
-        + size_of::<CrossingCheck>()
-        + size_of::<CrossingClaim>()
-        + ironafs_vfs::MAX_NAME_BYTES
-        <= PROOF_BYTES
-);
+// CrossingCheck includes both inline route choices. Count the replay and edge buffers too.
+const PROOF_SIZE: usize = MAX_TICKETS * (size_of::<Observation>() + size_of::<Ticket>())
+    + (MAX_DEPTH + 1) * size_of::<EdgeProof>()
+    + MAX_DEPTH * size_of::<Edge>()
+    + size_of::<CrossingCheck>()
+    + size_of::<CrossingClaim>()
+    + ironafs_vfs::MAX_NAME_BYTES;
+const _: () = assert!(PROOF_SIZE <= PROOF_BYTES);
+
+fn reserve_proof<T>(storage: &mut Vec<T>, slots: usize) -> Result<(), ListingError> {
+    storage
+        .try_reserve_exact(slots)
+        .map_err(|_| ListingError::Allocation)?;
+    if storage.capacity() != slots {
+        return Err(ListingError::Allocation);
+    }
+    Ok(())
+}
 
 impl Ledger {
     pub(super) fn new(binding: &[u8], second: &[u8]) -> Self {
         Self {
+            routes: [None; 2],
+            trial: false,
             observations: Vec::new(),
             edges: Vec::new(),
             names: Names::new(binding, second),
@@ -219,17 +231,42 @@ impl Ledger {
         self.operation = Some((self.observations.len(), fid));
     }
 
-    pub(crate) fn reserve(&mut self, tickets: &mut Vec<Ticket>) -> Result<(), ListingError> {
-        self.checked = false;
-        if tickets.len() >= MAX_TICKETS {
+    pub(super) fn reserve_workspace(
+        &mut self,
+        tickets: &mut Vec<Ticket>,
+        operation: CrossingOperation,
+        depth: usize,
+    ) -> Result<(), ListingError> {
+        if depth > MAX_DEPTH {
             return Err(ListingError::CallLimit);
         }
-        tickets
-            .try_reserve_exact(1)
-            .map_err(|_| ListingError::Allocation)?;
-        self.observations
-            .try_reserve_exact(1)
-            .map_err(|_| ListingError::Allocation)
+        let lookup = operation == CrossingOperation::Lookup;
+        let crossing = depth != 0 || lookup && !self.single();
+        let calls = match operation {
+            CrossingOperation::Lookup if crossing => 5,
+            CrossingOperation::Lookup => 3,
+            CrossingOperation::Read { .. } => 5,
+            CrossingOperation::Link | CrossingOperation::ReadDirectory(_) => 2,
+            _ => 1,
+        };
+        // One pair of location calls per name, and up to five calls per edge.
+        let slots = 2 + 2 * usize::from(crossing) + 5 * depth + calls;
+        if slots > MAX_TICKETS {
+            return Err(ListingError::CallLimit);
+        }
+        reserve_proof(tickets, slots)?;
+        reserve_proof(&mut self.observations, slots)?;
+        reserve_proof(&mut self.edges, depth + usize::from(lookup))
+    }
+
+    pub(crate) fn reserve(&mut self, tickets: &Vec<Ticket>) -> Result<(), ListingError> {
+        self.checked = false;
+        if tickets.len() >= tickets.capacity()
+            || self.observations.len() >= self.observations.capacity()
+        {
+            return Err(ListingError::CallLimit);
+        }
+        Ok(())
     }
 
     pub(crate) fn push(&mut self, ticket: &Ticket, evidence: Evidence) {
@@ -257,7 +294,39 @@ impl Ledger {
         agreement.unwrap_or(Ok(()))
     }
 
+    pub(in crate::owner::listing) fn destination(
+        &self,
+        location: Location,
+        volume: ironafs_proto::VolumeId,
+    ) -> Result<(), ListingError> {
+        if location.root.volume != volume || self.qualified(self.current_slot) != Some(location) {
+            return Err(ListingError::VolumeMismatch);
+        }
+        Ok(())
+    }
+
+    pub(in crate::owner::listing) fn fetch_target(
+        &self,
+        location: Location,
+        planning: &Ticket,
+        plan: FetchPlan,
+    ) -> Result<(), ListingError> {
+        let file = self.planning(planning)?;
+        self.destination(location, file.fid.volume)?;
+        if file.slot != self.current_slot
+            || file.location != location
+            || !matches!(file.record,StatusRecord::Known(status) if plan.matches_status(status))
+        {
+            return Err(ListingError::VolumeMismatch);
+        }
+        Ok(())
+    }
+
     pub(crate) fn planned_file(&self, ticket: &Ticket) -> Result<FileId, ListingError> {
+        self.planning(ticket).map(|file| file.fid)
+    }
+
+    fn planning(&self, ticket: &Ticket) -> Result<&FileObservation, ListingError> {
         self.observations
             .iter()
             .rev()
@@ -265,8 +334,9 @@ impl Ledger {
                 if let Evidence::File(file) = &observation.evidence
                     && file.data.is_none()
                     && observation.ticket.binds(ticket)
+                    && (!self.trial || observation.ticket.same_send(ticket))
                 {
-                    return Some(file.fid);
+                    return Some(file);
                 }
                 None
             })
@@ -312,7 +382,8 @@ impl Ledger {
     }
 
     pub(super) fn locations(&self) -> [Option<LocationEvidence>; 2] {
-        let mut values = [None; 2];
+        let mut values = [VolumeSlot::Binding, VolumeSlot::Second]
+            .map(|slot| self.hit(slot).map(|p| p.evidence));
         for observation in &self.observations {
             if let Evidence::Entry(entry) = observation.evidence {
                 *entry.context.slot.get_mut(&mut values) = Some(entry.entry.evidence);
@@ -327,11 +398,17 @@ impl Ledger {
         expected: Option<FileId>,
     ) -> EntryContext {
         let context = self
-            .observations
+            .routes
             .first()
-            .and_then(|observed| match observed.evidence {
-                Evidence::Entry(entry) => Some(entry.context),
-                _ => None,
+            .and_then(Option::as_ref)
+            .map(|choice| choice.context)
+            .or_else(|| {
+                self.observations
+                    .first()
+                    .and_then(|observed| match observed.evidence {
+                        Evidence::Entry(entry) => Some(entry.context),
+                        _ => None,
+                    })
             })
             .unwrap_or_else(|| EntryContext::startup(None));
         EntryContext {
@@ -346,7 +423,31 @@ impl Ledger {
         self.qualified(VolumeSlot::Binding)
     }
 
+    pub(super) fn fresh(&self, cursor: usize) -> Option<(EntryProof, &Ticket)> {
+        let item = self.observations.get(cursor)?;
+        let Evidence::Entry(entry) = item.evidence else {
+            return None;
+        };
+        Some((entry, &item.ticket))
+    }
+
+    fn hit(&self, slot: VolumeSlot) -> Option<super::routes::Pick> {
+        let super::routes::Source::Borrowed(Ok(pick)) = self
+            .routes
+            .iter()
+            .flatten()
+            .find(|choice| choice.context.slot == slot)?
+            .source
+        else {
+            return None;
+        };
+        Some(pick)
+    }
+
     pub(super) fn qualified(&self, wanted: VolumeSlot) -> Option<Location> {
+        if let Some(pick) = self.hit(wanted) {
+            return Some(pick.location);
+        }
         self.observations.iter().find_map(|observation| {
             let Evidence::Address {
                 slot,
@@ -386,12 +487,9 @@ impl Ledger {
         name: &[u8],
         recorded_point: Option<FileId>,
     ) -> Result<(), ListingError> {
-        if self.edges.len() > MAX_DEPTH {
+        if self.edges.len() >= self.edges.capacity() {
             return Err(ListingError::CallLimit);
         }
-        self.edges
-            .try_reserve_exact(1)
-            .map_err(|_| ListingError::Allocation)?;
         // The component uses the same bounded storage as a recorded edge.
         let component = Edge::new(holder, name, holder, VolumeSlot::Binding, holder)
             .map_err(|_| ListingError::VolumeMismatch)?;
@@ -454,7 +552,29 @@ impl Ledger {
             .count()
     }
 
-    pub(super) fn repeated(&self, point: FileId, before: usize) -> bool {
+    /// Check the recorded destination before testing the path limits.
+    pub(super) fn check_target(
+        &self,
+        target: Option<VolumeSlot>,
+        recorded: Option<&Edge>,
+        point: FileId,
+        depth: usize,
+    ) -> Result<VolumeSlot, ListingError> {
+        let target = target.ok_or(if recorded.is_some() {
+            ListingError::VolumeMismatch
+        } else {
+            ListingError::LinkOrMount
+        })?;
+        if recorded.is_some_and(|edge| edge.target != target) {
+            return Err(ListingError::VolumeMismatch);
+        }
+        if depth >= MAX_DEPTH || self.repeated(point, depth) {
+            return Err(ListingError::LinkOrMount);
+        }
+        Ok(target)
+    }
+
+    fn repeated(&self, point: FileId, before: usize) -> bool {
         self.edges.iter().take(before).any(|edge| {
             edge.completed
                 .is_some_and(|(earlier, _, _)| earlier == point)

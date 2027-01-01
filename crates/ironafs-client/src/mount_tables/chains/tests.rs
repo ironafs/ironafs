@@ -58,7 +58,10 @@ fn records_and_bytes_refuse_one_past_and_recover_after_last_user() {
         Some(VfsError::Busy)
     );
     assert_eq!(chains.full, 1);
-    assert_eq!(chains.replay(last).unwrap().len(), 2);
+    let replay = chains.replay(last).unwrap();
+    assert_eq!(replay.len(), 2);
+    assert_eq!(replay.capacity(), MAX_DEPTH);
+    assert_eq!(chains.replay(ChainId::EMPTY).unwrap().capacity(), 0);
     chains.drop_user(last);
     let retry = chains.reserve_edge(ChainId(1), &edge(100_001)).unwrap();
     assert!(retry.id > last);

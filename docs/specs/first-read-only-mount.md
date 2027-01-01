@@ -457,9 +457,9 @@ a server snapshot.
    - DESTROY, or an INIT that is refused. The reply that only names our major
      version refuses nothing: another INIT follows;
    - a write that was not accepted;
-   - the owner's refusal because the policy no longer permits a connection, a
-     count or period of the silent mount is used up, or a closing failed:
-     `Stale` for the request in hand `[ADR 0015, point 2: Firm]`;
+   - the owner's refusal because the policy no longer permits a connection,
+     the silent mount exhausts its count, period or network generation, or
+     Closing fails. The request in hand gets `Stale` `[ADR 0015, point 2: Firm]`;
    - a driver that reports more entries than the page had (A7);
    - the in-process test stop (5.5, point 5);
    - the wait reports a wait failure (seams 5.7a, point 6);
@@ -755,7 +755,7 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    pub enum StopCause {
        DeviceEnd, ReceiveError, Destroy, RefusedInit, UnacceptedWrite,
        OwnerRefusal, DriverFailure, Signal, WaitFailure,
-       ClockFailed, CountExhausted, PeriodExhausted, Rebind,
+       ClockFailed, CountExhausted, PeriodExhausted, NetworkExhausted, Rebind,
    }
    pub struct Stopped {
        pub cause: StopCause,
@@ -1692,8 +1692,8 @@ The fit and cookie rules apply to both kinds.
    point 11 in place of this point's silence and point 7's discard.
    Its receive-loss rule also applies during point 5's drain.
    A failed full sample, a wait that returns `ClockFailed` (also when only
-   a doubt count rose during the wait), an exhausted count or period,
-   or a needed rebind is a **terminal stop**. It ends the
+   a doubt count rose during the wait), an exhausted count, period or
+   network generation, or a needed rebind is a **terminal stop**. It ends the
    owner and serving process by 5.4, points 4 and 5 (F96 and F97).
    On clock failure advance the count before discard and give both Rx
    roles `ClockFault`. Latch the veto on clock failure or exhaustion.
@@ -1756,13 +1756,18 @@ real-server permission.
    review can. By C15, point 5 (Firm), a kernel whose mappings are not settled
    "does not qualify".
 3. **Where the code lives** `[OWN]`. The runner is in `ironafs-client`; the
-   mount program is in the unpublished `ironafs-rx-lab`, on which no shipped
-   crate may depend; `serve_direct` is compiled outside tests for that program
-   alone. `ironafsd` uses none of it. Before it mounts, the mount program says
-   that what it shows is not authenticated. In the lab trial of ADR 0019,
+   lab mount programs are in the unpublished `ironafs-rx-lab`, on which no
+   shipped crate may depend; `serve_direct` is compiled outside tests for those
+   programs. `ironafsd` uses none of it. Before mounting, each lab mount program
+   says that what it shows is not authenticated. In the lab trial of ADR 0019,
    it also identifies the retained anonymous mode. The separate route trial
    identifies its mode and follows the gates in ADR 0021. The combined build
    also follows ADR 0022 and is limited to one volume without crossing replay.
+   A separate build is a Cargo program target of its own over the shared
+   library. Compilation fixes its retention mode: fresh, kept routes, or
+   in later trials, listings under ADR 0019 or the combined build under
+   ADR 0022. No argument, environment variable, feature or configuration
+   changes that mode.
 4. **User documentation** `[ADR 0016, point 2: Firm]` comes with the mount
    program. It says that access and change times are not known; that every reply
    has the modification time in their place; that STATX also marks them as
@@ -2228,6 +2233,8 @@ F41 what is refused.
 ### 10.5 Acceptance cases
 
 #### Kept volume routes
+
+Use separate builds as defined in [§5.11, point 3](#511-where-it-may-run).
 
 Run each plant separately on the direct owner with models and older checks
 in place. Assert in pure state where owner checks could mask a plant. Run

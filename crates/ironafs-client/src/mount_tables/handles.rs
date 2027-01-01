@@ -88,6 +88,15 @@ impl Locations {
         ]))
     }
 
+    pub(crate) fn route(self, slot: VolumeSlot) -> Option<ironafs_cache::routes::RouteValues> {
+        let copy = (*slot.get(&self.0))?;
+        Some(ironafs_cache::routes::RouteValues::checked(
+            copy.read_write,
+            copy.read_only.0,
+            Some(copy.server),
+        ))
+    }
+
     pub(crate) fn compare(
         self,
         slot: VolumeSlot,

@@ -10,6 +10,7 @@ use ironafs_client::SendCutoff;
 
 mod depth;
 mod matrix;
+mod routes;
 
 use crate::{
     script::{PanicCutoff, UnexpectedCutoff, answer, callback},
@@ -385,9 +386,16 @@ fn text_status(rig: &Rig, text: &[u8], masks: [u32; 2]) -> Vec<u8> {
 }
 
 fn queue_selection(rig: &Rig) {
+    rig.queue(&[]);
+    queue_holder(rig, TARGET);
+}
+
+fn queue_holder(rig: &Rig, target: &[u8]) {
     let (holder, directory) = rig.directory(21);
-    let text = text_status(rig, TARGET, [8; 2]);
-    rig.queue(&[&holder, &directory, &text, &data_body(TARGET, &text)]);
+    let text = text_status(rig, target, [8; 2]);
+    for body in [&holder, &directory, &text, &data_body(target, &text)] {
+        rig.fs(body);
+    }
 }
 
 fn queue_edge(rig: &Rig, second: &[u8]) {
@@ -1170,6 +1178,49 @@ fn malformed_target_location_is_a_call_failure_even_if_holder_breaks() {
     queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
     entry(lookup(&rig, &mut mount, ROOT));
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
+}
+
+#[test]
+fn lookup_absence_and_replay_of_a_replaced_mount_point_stop_at_different_calls() {
+    let rig = Rig::new();
+    let mut owner = rig.owner();
+    qualified_start(&rig);
+    let mut mount = start(&rig, &mut owner).unwrap();
+    let (holder, directory) = rig.directory(21);
+    let before = rig.calls().len();
+    rig.queue(&[&holder, &directory]);
+    refused(
+        lookup_name(&rig, &mut mount, ROOT, b"missing"),
+        VfsError::NotFound,
+    );
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(&rig.calls()[before..], [527, 533, 132, 65537]);
+
+    queue_edge(&rig, &second_entry(&rig, VOLUME + 4));
+    let node = entry(lookup(&rig, &mut mount, ROOT));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    // At the first holder no earlier status can mask its kind check.
+    let before = rig.calls().len();
+    rig.queue(&[&rig.file_status(1)]);
+    refused(lookup(&rig, &mut mount, node), VfsError::Stale);
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    assert_eq!(&rig.calls()[before..], [527, 533, 132]);
+
+    // Keep the component and id. Only the status or target has changed.
+    for replacement in [None, Some(b"%elsewhere.".as_slice())] {
+        let before = rig.calls().len();
+        let expected: &[u32] = if let Some(text) = replacement {
+            let status = text_status(&rig, text, [8; 2]);
+            rig.queue(&[&holder, &directory, &status, &data_body(text, &status)]);
+            &[527, 533, 132, 65537, 132, 65537]
+        } else {
+            rig.queue(&[&holder, &directory, &rig.file_status(1)]);
+            &[527, 533, 132, 65537, 132]
+        };
+        refused(lookup(&rig, &mut mount, node), VfsError::Stale);
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        assert_eq!(&rig.calls()[before..], expected);
+    }
 }
 
 #[test]

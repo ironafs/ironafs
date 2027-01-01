@@ -118,7 +118,7 @@ fn lab_owner<'a, D: Datagram>(
     let context = Context {
         cell,
         protocol: Protocol::Afs3,
-        configuration: 1,
+        configuration: 1_u128.to_be_bytes(),
         credential: (1, 1),
     };
     let mark = BootInstant::from_nanos(1_000_000_000);
@@ -600,7 +600,7 @@ fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
     let context = Context {
         cell: &cell,
         protocol: Protocol::Afs3,
-        configuration: 1,
+        configuration: 1_u128.to_be_bytes(),
         credential: (1, 1),
     };
     let mut owner = Owner::new(

@@ -17,14 +17,14 @@ use ironafs_vfs::NodeKind;
 
 use super::{
     Connection, Owner, SECOND,
-    calls::{Active, Call, CallError, PublishError, Ticket, check_time, rpc},
+    calls::{Active, Call, CallError, PublishError, Ticket, check_time},
 };
 use crate::{Context, Datagram, Server};
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(super) use tests::link_failure;
+pub(super) use tests::{link_failure, network_veto};
 
 const MIN_INTERVAL: Duration = Duration::from_millis(500);
 const RECORD_TTL: Duration = Duration::from_secs(3_600);
@@ -36,12 +36,18 @@ struct KindWindow {
     half: Duration,
 }
 
-fn kind_interval(request: Deadline, now: Stamp, margin: Duration) -> Option<Duration> {
+fn kind_interval(
+    request: Deadline,
+    now: Stamp,
+    margin: Duration,
+    route: Option<ironafs_time::BootDeadline>,
+) -> Option<Duration> {
     let own_end = now.boot.checked_add(SECOND)?;
     let reserve = u64::try_from(SECOND.as_nanos()).ok()?;
+    let end = request.boot_at()?;
     let request_end = BootInstant::from_nanos(
-        request
-            .boot_at()?
+        route
+            .map_or(end, |r| r.min(end))
             .instant()
             .as_nanos()
             .checked_sub(reserve)?,
@@ -166,6 +172,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         else {
             return (hints, None);
         };
+        if self.has_trial() && ids.iter().any(|id| Some(id.volume) != ticket.volume) {
+            return (hints, None);
+        }
         let link = match self.check_ticket_link(ticket, true) {
             Ok(Some(link)) => link,
             Ok(None) => return (hints, None),
@@ -232,7 +241,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         request: Deadline,
         now: Stamp,
     ) -> Result<Option<KindWindow>, NotSentCause> {
-        let Some(interval) = kind_interval(request, now, self.margin) else {
+        let Some(interval) = kind_interval(request, now, self.margin, self.route_end()) else {
             return Ok(None);
         };
         let Ok(ticks) = u64::try_from(interval.as_nanos()) else {
@@ -292,35 +301,49 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 _ => Batch::Stop,
             };
         }
-        self.drive_call(tickets, |owner| owner.take_kind_batch(&request))
+        self.drive_call(tickets, |owner| owner.take_kind_batch(&request, tickets))
     }
 
-    fn take_kind_batch(&mut self, request: &InlineBulkStatus<'_>) -> Option<Batch> {
+    fn take_kind_batch(
+        &mut self,
+        request: &InlineBulkStatus<'_>,
+        tickets: &[Ticket],
+    ) -> Option<Batch> {
         self.finish_close();
         self.active.as_ref()?.outcome.as_ref()?;
         self.drain_sends(&[]);
         let mut call = self.active.take()?;
         let outcome = call.outcome.take()?;
-        let now = self.kind_settlement(&call, &outcome);
-        let decoded = match &outcome {
-            Outcome::Completed(reply) => Some(request.decode(&reply.bytes)),
-            _ => None,
-        };
-        let (now, late) = match now {
-            Ok(settled) => settled,
-            Err(cause) => {
-                self.retire_refused_call(
-                    &call,
-                    &outcome,
-                    &rpc(cause, call.handed),
-                    decoded.as_ref().is_some_and(Result::is_err),
-                );
-                return Some(Batch::Local(cause));
+        let settlement = self.kind_settlement(&call, &outcome);
+        let mut decoded = None;
+        let malformed = match &outcome {
+            Outcome::Completed(reply) if settlement.is_err() => {
+                request.validate(&reply.bytes).is_err()
             }
+            Outcome::Completed(reply) => {
+                let result = request.decode(&reply.bytes);
+                let malformed = result.is_err();
+                decoded = Some(result);
+                malformed
+            }
+            _ => false,
+        };
+        if call.must_retire(&outcome, malformed) {
+            if settlement.is_err() {
+                // A local refusal already ends the page. No claim needs its link.
+                let _ = self.retire(call.link.wire.handle);
+            } else {
+                self.deferred_file_retirement = Some(call.link.wire.handle);
+            }
+        }
+        let (now, late) = match settlement {
+            Ok(settled) => settled,
+            Err(cause) => return Some(Batch::Local(cause)),
         };
         let batch = match decoded {
             Some(Err(_)) => {
-                self.defer_kind_failure(call.link, KindFailure::Skip, Some(now));
+                self.kind_records
+                    .record(call.link.into(), KindFailure::Skip, now.boot);
                 Batch::Stop
             }
             Some(Ok(_))
@@ -331,17 +354,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
             {
                 Batch::Stop
             }
+            Some(Ok(_)) if self.has_trial() && self.check_earlier(tickets, now, true).is_err() => {
+                Batch::Stop
+            }
             Some(Ok(_)) if late => Batch::Late,
             Some(Ok(Ok(kinds))) => Batch::Accepted(kinds),
             Some(Ok(Err(_))) => Batch::Doubtful,
-            None => {
-                if let Outcome::Failed(failure, sent) = outcome
-                    && self.deferred_file_retirement != Some(call.link.wire.handle)
-                {
-                    self.retire_refused_call(&call, &outcome, &call.failure(failure, sent), false);
-                }
-                Batch::Stop
-            }
+            None => Batch::Stop,
         };
         Some(batch)
     }
@@ -398,11 +417,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
         &self,
         id: CallId,
         result: &Outcome,
+        now: Option<Stamp>,
     ) -> Option<(Connection<'a>, KindFailure)> {
         let call = self.active.as_ref()?;
         if call.id != id
             || call.kind_hand_off.is_none()
-            || !call.handed
+            || !call.must_retire(result, false)
             || call.cancel.is_set()
             || self
                 .check(Server::File, Some(call.link.wire), true)
@@ -424,7 +444,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return None;
         };
         let failure = match call.failure(*failure, *sent) {
-            CallError::Rpc(RpcError::NoReply(NoReplyCause::PeerLost | NoReplyCause::Deadline)) => {
+            CallError::Rpc(RpcError::NoReply(NoReplyCause::PeerLost)) => KindFailure::Silence,
+            // The send margin can end a repeat before the kind deadline.
+            CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline))
+                if check_time(call.deadline, now?, Duration::ZERO)
+                    == Err(NotSentCause::Deadline) =>
+            {
                 KindFailure::Silence
             }
             CallError::Rpc(RpcError::NoReply(

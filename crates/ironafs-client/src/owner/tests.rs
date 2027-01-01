@@ -76,8 +76,12 @@ pub(crate) struct StopOnRepeat(AtomicUsize, Flag);
 
 impl StopOnRepeat {
     pub(crate) fn arm(&self) {
+        self.arm_after(1);
+    }
+
+    pub(in crate::owner) fn arm_after(&self, clear_probes: usize) {
         self.1.fire();
-        self.0.store(1, Ordering::Relaxed);
+        self.0.store(clear_probes + 1, Ordering::Relaxed);
     }
 }
 
@@ -85,11 +89,11 @@ impl ironafs_time::Watch for StopOnRepeat {
     fn is_set(&self) -> bool {
         match self.0.load(Ordering::Relaxed) {
             0 => false,
-            1 => {
-                self.0.store(2, Ordering::Relaxed);
+            1 => self.1.is_set(),
+            remaining => {
+                self.0.store(remaining - 1, Ordering::Relaxed);
                 false
             }
-            _ => self.1.is_set(),
         }
     }
 
@@ -132,7 +136,7 @@ impl Site {
         let context = Context {
             cell: &self.cell,
             protocol: Protocol::Afs3,
-            configuration: 1,
+            configuration: 1_u128.to_be_bytes(),
             credential: (1, 1),
         };
         Owner::new(
@@ -948,4 +952,69 @@ fn funded_owner_refuses_to_replace_its_callback_storage() {
         NotSentCause::Admission
     );
     assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn network_generation_advances_without_changing_non_idle_suspicion() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    for network in 1..=2 {
+        owner.network_changed();
+        assert_eq!(owner.network, network);
+        assert_eq!(owner.suspect_count(), 0);
+    }
+}
+
+#[test]
+fn network_generation_exhaustion_vetoes_both_service_modes() {
+    let site = Site::new();
+    for idle in [false, true] {
+        let mut owner = site.owner();
+        if idle {
+            owner = owner.with_idle_service(Arc::new(Flag::default())).unwrap();
+        }
+        let file = open(&mut owner, Server::File);
+        owner.network = u64::MAX - 1;
+        owner.network_changed();
+        assert_eq!(owner.network, u64::MAX);
+        assert_eq!(owner.stopped(), None);
+        assert_eq!(owner.suspect_count(), u64::from(idle));
+        owner.network_changed();
+        assert_eq!(owner.network, u64::MAX);
+        assert_eq!(owner.stopped(), idle.then_some(OwnerStop::NetworkExhausted));
+        assert_eq!(owner.terminal(), idle);
+        assert_eq!(owner.suspect_count(), 2 * u64::from(idle));
+        assert_eq!(
+            owner.begin(site.read(file, Server::File, Duration::from_secs(1))),
+            Err(RpcError::NotSent(NotSentCause::Closed))
+        );
+    }
+}
+
+#[test]
+fn network_overflow_preserves_stop_rank_and_counts_once() {
+    for (prior, expected) in [
+        (None, OwnerStop::NetworkExhausted),
+        (Some(OwnerStop::Signal), OwnerStop::NetworkExhausted),
+        (Some(OwnerStop::Rebind), OwnerStop::Rebind),
+    ] {
+        let site = Site::new();
+        let mut owner = site
+            .owner()
+            .with_idle_service(Arc::new(Flag::default()))
+            .unwrap();
+        if let Some(cause) = prior {
+            owner.request_stop(cause);
+            owner.network_changed();
+            assert_eq!(owner.network, 1);
+            assert_eq!(owner.count, 1);
+        }
+        owner.network = u64::MAX;
+        for _ in 0..2 {
+            owner.network_changed();
+            assert_eq!(owner.stopped(), Some(expected));
+            assert_eq!(owner.network, u64::MAX);
+            assert_eq!(owner.count, 1);
+        }
+    }
 }

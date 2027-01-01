@@ -22,7 +22,7 @@ pub struct Context<'a> {
     /// Cell protocol.
     pub protocol: Protocol,
     /// Cell configuration generation.
-    pub configuration: u64,
+    pub configuration: [u8; 16],
     /// Durable owner context and credential generation.
     pub credential: (u64, u64),
 }

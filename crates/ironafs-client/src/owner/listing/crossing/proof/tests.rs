@@ -196,6 +196,18 @@ fn queue_operation(
 }
 
 #[test]
+fn replay_rejects_a_changed_slot_before_comparing_root_ids() {
+    prepared(|_, check| {
+        let edge = &check.replay[1];
+        let other = Some(check.replay[0].target);
+        assert_eq!(
+            check.ledger.check_target(other, Some(edge), edge.point, 1),
+            Err(ListingError::VolumeMismatch)
+        );
+    });
+}
+
+#[test]
 fn range_claim_binds_each_exact_span_to_its_plan_call_count_ticket_and_volume() {
     let operation = CrossingOperation::Read {
         offset: 17,
@@ -334,6 +346,7 @@ fn claim_rejects_entries_the_read_write_decoder_cannot_produce() {
     for index in [0, 6] {
         for (change, kind) in [
             ("missing UUID with site", None),
+            ("impossible row", None),
             ("non-offline refusal", Some(ErrorKind::UnknownFileType)),
             ("offline volume ID with known ID", Some(ErrorKind::Offline)),
             (
@@ -369,7 +382,33 @@ fn claim_rejects_entries_the_read_write_decoder_cannot_produce() {
                     }
                     Err(error.into())
                 } else {
-                    entry.entry.evidence.server = None;
+                    if change == "impossible row" {
+                        entry.entry.site.as_mut().unwrap().1.row = 1;
+                        entry.route.as_mut().unwrap().1.row = 1;
+                        let volume = entry.entry.evidence.read_write_id.unwrap();
+                        for observation in &mut check.ledger.observations {
+                            match &mut observation.evidence {
+                                Evidence::Address {
+                                    entry_index, site, ..
+                                } if *entry_index == index => {
+                                    site.row = 1;
+                                }
+                                Evidence::File(file) if file.location.root.volume == volume => {
+                                    file.location.site.row = 1;
+                                }
+                                Evidence::Entry(other) => {
+                                    if let Some(binding) = &mut other.context.binding
+                                        && binding.root.volume == volume
+                                    {
+                                        binding.site.row = 1;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else {
+                        entry.entry.evidence.server = None;
+                    }
                     Ok(())
                 };
                 let result = claim_with(owner, check, false, None, outcome);
@@ -574,7 +613,10 @@ fn claim_status(
     owner.check_crossing(
         check,
         (deadline, &mut false),
-        (b"vol.only1", b"vol.only2"),
+        (
+            b"vol.only1",
+            if owner.single_trial() { &[] } else { SECOND },
+        ),
         fixture::FILE,
         &CrossingClaim {
             decision: CrossingDecision {
@@ -588,6 +630,50 @@ fn claim_status(
         },
         || Ok(()),
     )
+}
+
+#[test]
+fn claim_requires_the_exact_kind_or_length_refusal_before_any_fetch() {
+    let read = CrossingOperation::Read {
+        offset: 0,
+        length: 1,
+    };
+    let page = CrossingOperation::ReadDirectory(None);
+    let open = CrossingOperation::OpenDirectory;
+    let oversized = 2_147_221_505;
+    let link = CrossingOperation::Link;
+    let bad_length = ListingError::Plan(ironafs_proto::Error {
+        procedure: Procedure::FetchData64,
+        kind: ironafs_proto::ErrorKind::ReplyInvalid,
+        field: "link target",
+    });
+    for (operation, kind, length, mode, refusal) in [
+        (read, 2, 2048, 0o755, ListingError::FileExpected),
+        (read, 3, 1, 0o755, ListingError::LinkOrMount),
+        (page, 1, oversized, 0o644, ListingError::DirectoryExpected),
+        (page, 3, 1, 0o755, ListingError::LinkOrMount),
+        (open, 3, 1, 0o755, ListingError::LinkOrMount),
+        (link, 3, 0, 0o644, ListingError::LinkOrMount),
+        (link, 3, 0, 0o755, bad_length),
+        (link, 3, 4096, 0o755, bad_length),
+    ] {
+        prepared(|owner, mut check| {
+            // A new file id isolates the operation from replay agreement.
+            let fid = range_file();
+            let mut bytes = status_body(&Frames::new(0), kind, length, [8; 2]);
+            patch(&mut bytes, 36, mode);
+            final_status(&mut check, fid, operation).record =
+                ironafs_proto::fs::FetchStatus::new(fid)
+                    .unwrap()
+                    .decode_record(&bytes)
+                    .unwrap();
+            assert_eq!(
+                claim_status(owner, check, fid, operation, Err(refusal)),
+                Ok(()),
+                "kind {kind}, length {length}, mode {mode:o}, expected {refusal:?}"
+            );
+        });
+    }
 }
 
 #[test]
@@ -754,13 +840,7 @@ fn start_mount<'mount, 'owner>(
     cap_draw: &'mount SeededRng,
     cancel: Arc<Flag>,
 ) -> MountRunner<'mount, 'owner, Script> {
-    let [binding, second] = crossing_entries(frames);
-    for (call, entry) in [(1, binding), (3, second)] {
-        queue_location(&owner.io, frames, &entry, call);
-    }
-    for call in [1, 2] {
-        queue_body(&owner.io, call, endpoint(2), holder);
-    }
+    queue_start(&owner.io, frames, 2, holder);
     MountRunner::start_two_volumes(
         owner,
         MountConfig {
@@ -781,6 +861,30 @@ fn start_mount<'mount, 'owner>(
     .unwrap()
 }
 
+fn with_crossing_mount(
+    idle: bool,
+    configure: impl FnOnce(&mut Owner<'_, Script>),
+    test: impl FnOnce(&mut MountRunner<'_, '_, Script>, &Time, &Script, &Frames, &[u8]),
+) {
+    let frames = Frames::new(0);
+    let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
+    let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536);
+    if idle {
+        owner = owner.with_idle_service(Arc::new(Flag::default())).unwrap();
+    }
+    configure(&mut owner);
+    let cap_draw = SeededRng::new(42);
+    let (_, holder) = fixture::crossing::full_holder(&frames);
+    let mut mount = start_mount(
+        &mut owner,
+        &frames,
+        &holder,
+        &cap_draw,
+        Arc::new(Flag::default()),
+    );
+    test(&mut mount, &time, &io, &frames, &holder);
+}
+
 fn arrival(mount: &mut MountRunner<'_, '_, Script>, id: u64) -> (Envelope, CallerCap) {
     let env = Envelope {
         binding: MOUNT_BINDING,
@@ -791,6 +895,15 @@ fn arrival(mount: &mut MountRunner<'_, '_, Script>, id: u64) -> (Envelope, Calle
         env,
         mount.attest(Attestation::FuseUid { uid: 1000 }).unwrap(),
     )
+}
+
+fn queue_start(io: &Script, frames: &Frames, count: usize, root_status: &[u8]) {
+    for (call, entry) in [1, 3].into_iter().zip(crossing_entries(frames)).take(count) {
+        queue_location(io, frames, &entry, call);
+    }
+    for call in [1, 2].into_iter().take(count) {
+        queue_body(io, call, endpoint(2), root_status);
+    }
 }
 
 fn queue_location(io: &Script, frames: &Frames, entry: &[u8], call: u32) {
@@ -815,50 +928,67 @@ fn queue_crossing_selection(
 }
 
 #[test]
-fn f97c_a_crossing_refusal_reuses_the_successful_deadline_check() {
-    let frames = Frames::new(0);
-    let (time, random, cell_name, io) = (Time::new(), Draw::new(), cell(), fixture::driver());
-    let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536)
-        .with_idle_service(Arc::new(Flag::default()))
-        .unwrap();
-    let cap_draw = SeededRng::new(42);
-    let [binding, _] = crossing_entries(&frames);
-    let (_, holder) = fixture::crossing::full_holder(&frames);
-    let mut mount = start_mount(
-        &mut owner,
-        &frames,
-        &holder,
-        &cap_draw,
-        Arc::new(Flag::default()),
-    );
-    io.would_block();
-    queue_location(&io, &frames, &binding, 5);
-    queue_body(&io, 3, endpoint(2), &holder);
-    let (env, caller) = arrival(&mut mount, 1);
-    let node = mount.root();
-    assert!(
-        mount
-            .answer(
-                &env,
-                MountRequest::GetAttributes {
-                    caller: &caller,
-                    node
+fn f97c_crossing_refusal_preserves_the_request_deadline() {
+    use crate::OwnerStop;
+    use std::time::Duration;
+
+    for (idle, expected_check) in [
+        (true, Some(VfsError::Stale)),
+        (false, Some(VfsError::TimedOut)),
+        (false, Some(VfsError::Stale)),
+        (false, None),
+    ] {
+        with_crossing_mount(
+            idle,
+            |owner| owner.network = u64::MAX,
+            |mount, time, io, frames, holder| {
+                let [binding, _] = crossing_entries(frames);
+                io.would_block();
+                queue_location(io, frames, &binding, 5);
+                queue_body(io, 3, endpoint(2), holder);
+                let (env, caller) = arrival(mount, 1);
+                let node = mount.root();
+                assert!(
+                    mount
+                        .answer(
+                            &env,
+                            MountRequest::GetAttributes {
+                                caller: &caller,
+                                node
+                            }
+                        )
+                        .outcome
+                        .is_ok()
+                );
+                if idle {
+                    let file = mount.test_owner().file_connection.unwrap().0;
+                    mount.test_owner().close(Close::Connection(file));
+                    assert_eq!(
+                        mount.check_idle(HeldReply::Answer),
+                        Err(OwnerStop::OwnerRefusal)
+                    );
+                    assert_eq!(mount.stopped(), Some(OwnerStop::OwnerRefusal));
+                    let stopped = mount.stop(OwnerStop::OwnerRefusal, |_| {
+                        time.advance(Duration::from_secs(20));
+                    });
+                    assert_eq!(stopped.error, expected_check);
+                } else {
+                    mount.test_owner().network_changed();
+                    if let Some(expected) = expected_check {
+                        if expected == VfsError::TimedOut {
+                            time.advance(Duration::from_secs(21));
+                        }
+                        assert_eq!(mount.check(HeldReply::Answer), Err(expected));
+                        mount.settle(SettledReply::NotAccepted);
+                        assert!(mount.end());
+                    } else {
+                        let stopped = mount.stop(OwnerStop::OwnerRefusal, |_| {});
+                        assert_eq!(stopped.error, Some(VfsError::Stale));
+                    }
                 }
-            )
-            .outcome
-            .is_ok()
-    );
-    let file = mount.test_owner().file_connection.unwrap().0;
-    mount.test_owner().close(Close::Connection(file));
-    assert_eq!(
-        mount.check_idle(HeldReply::Answer),
-        Err(crate::OwnerStop::OwnerRefusal)
-    );
-    assert_eq!(mount.stopped(), Some(crate::OwnerStop::OwnerRefusal));
-    let stopped = mount.stop(crate::OwnerStop::OwnerRefusal, |_| {
-        time.advance(std::time::Duration::from_secs(20));
-    });
-    assert_eq!(stopped.error, Some(VfsError::Stale));
+            },
+        );
+    }
 }
 
 #[test]
@@ -872,31 +1002,22 @@ fn f97c_runner_preserves_the_first_ordinary_cause_and_its_error() {
     ];
     for first in causes {
         for later in causes {
-            let frames = Frames::new(0);
-            let (time, random, cell_name, io) =
-                (Time::new(), Draw::new(), cell(), fixture::driver());
-            let mut owner = owner_with_budget(&time, &random, &cell_name, io, 65_536)
-                .with_idle_service(Arc::new(Flag::default()))
-                .unwrap();
-            let cap_draw = SeededRng::new(42);
-            let (_, holder) = fixture::crossing::full_holder(&frames);
-            let mut mount = start_mount(
-                &mut owner,
-                &frames,
-                &holder,
-                &cap_draw,
-                Arc::new(Flag::default()),
+            with_crossing_mount(
+                true,
+                |_| (),
+                |mount, _, _, _, _| {
+                    mount.arrive(RequestId(1)).unwrap();
+                    mount.test_owner().request_stop(first);
+                    let stopped = mount.stop(later, |_| ());
+                    assert_eq!(stopped.cause, Some(first), "{first:?} then {later:?}");
+                    let error = if first == OwnerStop::OwnerRefusal {
+                        VfsError::Stale
+                    } else {
+                        VfsError::Interrupted
+                    };
+                    assert_eq!(stopped.error, Some(error), "{first:?} then {later:?}");
+                },
             );
-            mount.arrive(RequestId(1)).unwrap();
-            mount.test_owner().request_stop(first);
-            let stopped = mount.stop(later, |_| ());
-            assert_eq!(stopped.cause, Some(first), "{first:?} then {later:?}");
-            let error = if first == OwnerStop::OwnerRefusal {
-                VfsError::Stale
-            } else {
-                VfsError::Interrupted
-            };
-            assert_eq!(stopped.error, Some(error), "{first:?} then {later:?}");
         }
     }
 }
@@ -1022,17 +1143,44 @@ fn cancel_during_checked_status_verdict_prevents_id_reservations() {
 }
 
 #[test]
+fn crossing_workspace_reserves_only_the_admitted_path() {
+    use CrossingOperation::{Link, Lookup, Status};
+    for (second, depth, operation, calls, edges) in [
+        (&b""[..], 0, Status, 3, 0),
+        (b"", 0, Lookup, 5, 1),
+        (b"vol.only2", 0, Lookup, 9, 1),
+        (b"vol.only2", 0, Link, 4, 0),
+        (b"vol.only2", 3, Status, 20, 3),
+    ] {
+        let mut ledger = Ledger::new(b"vol.only1", second);
+        let mut tickets = Vec::new();
+        ledger
+            .reserve_workspace(&mut tickets, operation, depth)
+            .unwrap();
+        assert_eq!(tickets.capacity(), calls);
+        assert_eq!(ledger.observations.capacity(), calls);
+        assert_eq!(ledger.edges.capacity(), edges);
+    }
+}
+
+#[test]
 fn tickets_and_fixed_proof_slots_refuse_one_past_then_release() {
     prepared(|_, check| {
         let ticket = check.tickets[0].clone();
         for _ in 0..2 {
             let mut ledger = Ledger::new(b"vol.only1", b"vol.only2");
             let mut tickets = Vec::new();
-            for _ in 0..170 {
-                ledger.reserve(&mut tickets).unwrap();
+            ledger
+                .reserve_workspace(&mut tickets, CrossingOperation::Lookup, MAX_DEPTH)
+                .unwrap();
+            assert_eq!(tickets.capacity(), 169);
+            assert_eq!(ledger.observations.capacity(), 169);
+            assert_eq!(ledger.edges.capacity(), 33);
+            for _ in 0..169 {
+                ledger.reserve(&tickets).unwrap();
                 tickets.push(ticket.clone());
             }
-            assert_eq!(ledger.reserve(&mut tickets), Err(ListingError::CallLimit));
+            assert_eq!(ledger.reserve(&tickets), Err(ListingError::CallLimit));
             assert_eq!(MAX_TICKETS, 170);
             assert_eq!(PROOF_BYTES, 174_080);
             assert!(
@@ -1436,6 +1584,33 @@ fn earlier_tickets_are_checked_before_call_and_fetch_decoding() {
 }
 
 #[test]
+fn checked_call_reports_cancel_before_a_crossed_file_ticket() {
+    crossed_call_refusal(false, NotSentCause::Cancelled);
+}
+
+#[test]
+fn checked_call_reports_close_before_cancel_and_a_crossed_file_ticket() {
+    crossed_call_refusal(true, NotSentCause::Closed);
+}
+
+#[track_caller]
+fn crossed_call_refusal(close: bool, expected: NotSentCause) {
+    prepared(|owner, check| {
+        let frames = Frames::new(0);
+        let time = Time::new();
+        let cancel = Arc::new(Flag::default());
+        let request = inputs(&time, &frames, cancel.clone());
+        let connection = check.tickets[2].connection();
+        owner.advance_count();
+        cancel.fire();
+        if close {
+            owner.close(Close::Connection(connection));
+        }
+        refused_before_send(owner, &check, &request, expected);
+    });
+}
+
+#[test]
 fn checked_call_reports_expiry_before_an_earlier_stale_ticket() {
     prepared(|owner, check| {
         let frames = Frames::new(0);
@@ -1450,23 +1625,31 @@ fn checked_call_reports_expiry_before_an_earlier_stale_ticket() {
         )
         .unwrap();
         owner.period += 1;
-        let writes = owner.io.writes();
-        let result = owner.listing_call(
-            &request,
-            (check.tickets[2].connection(), Procedure::FetchStatus),
-            &[0; 16],
-            (16, 128),
-            (None, |_| true),
-            super::super::super::ListingFence::Checked(&check.tickets),
-        );
-        assert_eq!(
-            result.err(),
-            Some(ListingError::Publish(PublishError::Refused(
-                NotSentCause::Deadline
-            )))
-        );
-        assert_eq!(owner.io.writes(), writes);
+        refused_before_send(owner, &check, &request, NotSentCause::Deadline);
     });
+}
+
+#[track_caller]
+fn refused_before_send(
+    owner: &mut Owner<'_, Script>,
+    check: &CrossingCheck,
+    request: &crate::ListingRequest<'_>,
+    expected: NotSentCause,
+) {
+    let writes = owner.io.writes();
+    let result = owner.listing_call(
+        request,
+        (check.tickets[2].connection(), Procedure::FetchStatus),
+        &[0; 16],
+        (16, 128),
+        (None, |_| true),
+        super::super::super::ListingFence::Checked(&check.tickets),
+    );
+    assert_eq!(
+        result.err(),
+        Some(ListingError::Publish(PublishError::Refused(expected)))
+    );
+    assert_eq!(owner.io.writes(), writes);
 }
 
 #[test]
@@ -1641,3 +1824,5 @@ fn idle_crossing_check_and_claim_reject_stale_empty_or_receive_loss() {
         }
     }
 }
+
+mod trial;

@@ -242,12 +242,19 @@ impl Chains {
 
     pub(super) fn replay(&self, mut id: ChainId) -> Result<Vec<Edge>, VfsError> {
         let mut edges = Vec::new();
+        if id != ChainId::EMPTY {
+            edges
+                .try_reserve_exact(MAX_DEPTH)
+                .map_err(|_| VfsError::Busy)?;
+            if edges.capacity() != MAX_DEPTH {
+                return Err(VfsError::Busy);
+            }
+        }
         while id != ChainId::EMPTY {
             if edges.len() == MAX_DEPTH {
                 return Err(VfsError::Stale);
             }
             let record = self.records.get(&id).ok_or(VfsError::Stale)?;
-            edges.try_reserve_exact(1).map_err(|_| VfsError::Busy)?;
             edges.push(record.edge);
             id = record.prefix;
         }

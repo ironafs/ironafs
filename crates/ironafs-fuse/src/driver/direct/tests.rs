@@ -881,10 +881,13 @@ fn f96a_terminal_stop_and_terminal_escalation_discard_a_held_reply() {
         (StopCause::Signal, StopCause::CountExhausted),
         (StopCause::Signal, StopCause::PeriodExhausted),
         (StopCause::Signal, StopCause::Rebind),
+        (StopCause::Signal, StopCause::NetworkExhausted),
+        (StopCause::ClockFailed, StopCause::NetworkExhausted),
     ] {
         let (device, mut core) = pair([default_init_frame(), access_frame(2, 1, UID, 0)]);
         core.stop_on_check = Some((2, first, false));
         core.stop_in_closing = Some(closing);
+        core.stop_error = Some(VfsError::TimedOut);
         let binding = core.binding;
         let ended = serve_direct(&device, &mut core, binding).unwrap();
         let expected = if first == StopCause::Signal {
