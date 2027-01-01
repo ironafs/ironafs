@@ -3900,9 +3900,16 @@ test: mount::tests::blocking_process_closes_the_owner_and_reports_the_outcome
 guard: a blocking INIT refusal is written after Closing
 file: crates/ironafs-fuse/src/driver/direct.rs
 anchor: let stopped = core.stop(cause);
-change: let mut owed = owed; if !self.idle_service && cause == StopCause::RefusedInit && let Some(Owed::Reply(reply)) = owed.take() { if let Err(write) = self.submit(device, reply) { error = Some(write); } let _ = core.stopped(); } let stopped = core.stop(cause);
+change: let mut owed = owed; if !self.idle_service && cause == StopCause::RefusedInit && let Some(Owed::Reply(reply)) = owed.take() { if let Err(write) = self.submit(device, reply) { error = error.or(Some(write)); } let _ = core.stopped(); } let stopped = core.stop(cause);
 package: ironafs-fuse
 test: driver::direct::tests::blocking_destroy_and_refused_init_write_after_close
+
+guard: a refused stop reply write preserves the first driver error
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: error = error.or(Some(write));
+change: error = Some(write);
+package: ironafs-fuse
+test: driver::direct::tests::owed_stop_write_keeps_the_first_driver_error
 
 guard: a silent final Closing failure prevents process success on EOF
 file: crates/ironafs-rx-lab/src/mount.rs

@@ -1223,6 +1223,31 @@ fn blocking_destroy_and_refused_init_write_after_close() {
 }
 
 #[test]
+fn owed_stop_write_keeps_the_first_driver_error() {
+    let (mut device, mut core) = pair([frame(26, 1, 0, 0, &7_u32.to_le_bytes())]);
+    device.fault = Some((1, WriteFault::Error(5)));
+    let ended = serve_pair(&device, &mut core).unwrap();
+    assert_eq!(ended.stopped.cause, StopCause::RefusedInit);
+    assert_eq!(headers(&device), [(16, -5, 1)]);
+    assert!(!ended.writes_accepted);
+    assert!(matches!(
+        ended.error,
+        Some(DriverError::MalformedInit(Malformed::InitBody))
+    ));
+
+    let (mut device, mut core) = pair([default_init_frame(), destroy_frame(2)]);
+    device.fault = Some((2, WriteFault::Error(5)));
+    let ended = serve_pair(&device, &mut core).unwrap();
+    assert_eq!(ended.stopped.cause, StopCause::Destroy);
+    assert_eq!(headers(&device), [(80, 0, 1), (16, 0, 2)]);
+    assert!(!ended.writes_accepted);
+    assert!(matches!(
+        ended.error,
+        Some(DriverError::Send(error)) if error.raw_os_error() == Some(5)
+    ));
+}
+
+#[test]
 fn blocking_observes_stop_before_local_write_and_after_claimed_write() {
     for claimed in [false, true] {
         let request = if claimed {

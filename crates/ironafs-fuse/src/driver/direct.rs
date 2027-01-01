@@ -807,7 +807,7 @@ impl<'a> DirectState<'a> {
             if let Some(reply) = reply {
                 if let Err(write) = self.submit(device, reply) {
                     writes_accepted = false;
-                    error = Some(write);
+                    error = error.or(Some(write));
                 }
                 let _ = core.stopped();
             }

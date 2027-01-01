@@ -238,17 +238,16 @@ fn run_mount<D: Datagram>(
         Serving::Blocking,
         |device| {
             check();
-            let served = adapter::start(&mut owner, config, second, &SystemRandom).map(|runner| {
-                adapter::run_blocking_prepared(device, runner, close_transport, storage)
-            });
-            let result = match served {
-                Ok(ended) => ended.map_err(ServeError::from),
-                Err(error) => {
-                    device.stopping();
-                    close_owner(&mut owner);
-                    Err(ServeError::Setup(error))
-                }
-            };
+            let result = adapter::start(&mut owner, config, second, &SystemRandom)
+                .map_err(ServeError::Setup)
+                .and_then(|runner| {
+                    adapter::run_blocking_prepared(device, runner, close_transport, storage)
+                        .map_err(ServeError::from)
+                });
+            if result.is_err() {
+                device.stopping();
+                close_owner(&mut owner);
+            }
             check();
             result
         },
