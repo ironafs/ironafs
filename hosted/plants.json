@@ -128,5 +128,15 @@
    "mount::tests::kernel::lab_shutdown::kept_routes_outside_unmount_succeeds_and_signal_fails"
   ],
   "expect": "detach complaint or cutoff"
+ },
+ {
+  "name": "SILENT-write-before-closing",
+  "file": "crates/ironafs-fuse/src/driver/direct.rs",
+  "old": "let stopped = core.stop(cause);",
+  "new": "let mut owed = owed; if !self.idle_service && cause == StopCause::OwnerRefusal && matches!(owed, Some(Owed::Error { .. })) && let Some(Owed::Error { reply, answered }) = owed.take() { if answered { core.settle(Settled::NotAccepted); } if let Err(write) = self.submit(device, reply.into_error(Errno::ESTALE)) { error = Some(write); } let _ = core.stopped(); } let stopped = core.stop(cause);",
+  "cases": [
+   "mount::tests::kernel::outside_unmount"
+  ],
+  "expect": "panicked at"
  }
 ]
