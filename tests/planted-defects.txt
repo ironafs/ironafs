@@ -3902,7 +3902,7 @@ file: crates/ironafs-fuse/src/driver/direct.rs
 anchor: let stopped = core.stop(cause);
 change: let mut owed = owed; if !self.idle_service && cause == StopCause::RefusedInit && let Some(Owed::Reply(reply)) = owed.take() { if let Err(write) = self.submit(device, reply) { error = error.or(Some(write)); } let _ = core.stopped(); } let stopped = core.stop(cause);
 package: ironafs-fuse
-test: driver::direct::tests::blocking_destroy_and_refused_init_write_after_close
+test: driver::direct::tests::loop_ends
 
 guard: a refused stop reply write preserves the first driver error
 file: crates/ironafs-fuse/src/driver/direct.rs

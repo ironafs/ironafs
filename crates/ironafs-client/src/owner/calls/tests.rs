@@ -18,7 +18,7 @@ use crate::{
     Server,
     owner::{
         ipv4_peer,
-        tests::{Site, open},
+        tests::{Site, Socket, open},
     },
 };
 
@@ -30,24 +30,15 @@ impl Ticket {
     }
 }
 
-#[test]
-fn publication_checks_every_ticket_including_the_middle() {
-    let site = Site::new();
+fn file_tickets<const N: usize>(
+    site: &Site,
+    timeout: Duration,
+    calls: [(u64, Option<u64>); N],
+) -> (crate::Owner<'_, Socket>, [Ticket; N]) {
     let mut owner = site.owner();
     let connection = open(&mut owner, Server::File);
-    let deadline = site
-        .read(connection, Server::File, Duration::from_secs(120))
-        .deadline;
-    // On the wire a suspect count grows for the whole owner, so a crossing
-    // of only an interior ticket cannot be constructed by a datagram.
-    let tickets = [
-        (1, None),
-        (2, Some(1)),
-        (3, None),
-        (4, Some(3)),
-        (5, Some(3)),
-    ]
-    .map(|(call, planned_from)| Ticket {
+    let deadline = site.read(connection, Server::File, timeout).deadline;
+    let tickets = calls.map(|(call, planned_from)| Ticket {
         owner: owner.identity.clone(),
         wire: TicketLink::new(owner.links.get(&connection).unwrap().wire).unwrap(),
         server: Server::File,
@@ -59,6 +50,25 @@ fn publication_checks_every_ticket_including_the_middle() {
         first_send: None,
         deadline,
     });
+    (owner, tickets)
+}
+
+#[test]
+fn publication_checks_every_ticket_including_the_middle() {
+    let site = Site::new();
+    // On the wire a suspect count grows for the whole owner, so a crossing
+    // of only an interior ticket cannot be constructed by a datagram.
+    let (mut owner, tickets) = file_tickets(
+        &site,
+        Duration::from_secs(120),
+        [
+            (1, None),
+            (2, Some(1)),
+            (3, None),
+            (4, Some(3)),
+            (5, Some(3)),
+        ],
+    );
     let cancel = Flag::default();
     for (proofs, end, wrong_end) in [
         (&tickets[..], PublicationEnd::Data, PublicationEnd::Status),
@@ -138,25 +148,9 @@ fn publication_checks_every_ticket_including_the_middle() {
 fn cancellation_at_the_claim_sample_uses_the_original_deadline() {
     for (elapsed, expected) in [(1, NotSentCause::Cancelled), (3, NotSentCause::Deadline)] {
         let site = Site::new();
-        let mut owner = site.owner();
-        let connection = open(&mut owner, Server::File);
-        let deadline = site
-            .read(connection, Server::File, Duration::from_millis(2))
-            .deadline;
-        let ticket = Ticket {
-            owner: owner.identity.clone(),
-            wire: TicketLink::new(owner.links.get(&connection).unwrap().wire).unwrap(),
-            server: Server::File,
-            volume: None,
-            resolved: None,
-            call: CallId(1),
-            planned_from: None,
-            fileserver_fence: Some((owner.count, owner.period)),
-            first_send: None,
-            deadline,
-        };
+        let (owner, tickets) = file_tickets(&site, Duration::from_millis(2), [(1, None)]);
         site.advance(Duration::from_millis(elapsed));
-        cancel_at_publication_sample(owner, &[ticket], Some(deadline), expected);
+        cancel_at_publication_sample(owner, &tickets, Some(tickets[0].deadline), expected);
     }
 }
 

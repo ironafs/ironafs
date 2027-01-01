@@ -1191,38 +1191,6 @@ fn blocking_check_stop_closes_before_the_owed_write() {
 }
 
 #[test]
-fn blocking_destroy_and_refused_init_write_after_close() {
-    for (frames, cause, id) in [
-        (
-            vec![default_init_frame(), destroy_frame(2)],
-            StopCause::Destroy,
-            2,
-        ),
-        (vec![init_frame(1, 22, 0, 0)], StopCause::RefusedInit, 1),
-        (
-            vec![frame(26, 1, 0, 0, &7_u32.to_le_bytes())],
-            StopCause::RefusedInit,
-            1,
-        ),
-    ] {
-        let (device, mut core) = pair(frames);
-        let _ = serve_pair(&device, &mut core);
-        let events = lock(&device.events);
-        let close = events
-            .iter()
-            .position(|event| *event == Event::Close(cause));
-        let write = events
-            .iter()
-            .position(|event| *event == Event::Write(id))
-            .unwrap();
-        assert!(
-            close.is_some_and(|close| close < write),
-            "{cause:?}: {events:?}"
-        );
-    }
-}
-
-#[test]
 fn owed_stop_write_keeps_the_first_driver_error() {
     let (mut device, mut core) = pair([frame(26, 1, 0, 0, &7_u32.to_le_bytes())]);
     device.fault = Some((1, WriteFault::Error(5)));

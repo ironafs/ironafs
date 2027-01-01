@@ -3,48 +3,20 @@
 
 //! Linux process and mount-table guards.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
-use ironafs_test_support::{SeededClock, SeededRng};
-use ironafs_time::{
-    AwakeInstant, BootInstant, Clock, ClockError, Deadline, Stamp, Waited, WallTime, Watch,
+use ironafs_test_support::{SeededClock, SeededRng, lock};
+
+use super::*;
+use crate::mount::{
+    parent::tests::FailSampleClock,
+    tests::{CapturedChild, TempDir, UID, bounded_output, test_command},
 };
 
-use super::super::tests::{CapturedChild, TempDir, UID, bounded_output, test_command};
-use super::*;
-
-struct StartupClock {
-    inner: SeededClock,
-    stopping: AtomicBool,
-    closing_samples: AtomicUsize,
+struct StartupDevice<'a> {
+    clock: &'a FailSampleClock<'a>,
+    samples_at_stop: Mutex<Option<usize>>,
 }
-
-impl Clock for StartupClock {
-    fn boot(&self) -> Result<BootInstant, ClockError> {
-        self.inner.boot()
-    }
-
-    fn awake(&self) -> Result<AwakeInstant, ClockError> {
-        self.inner.awake()
-    }
-
-    fn wall(&self) -> Result<WallTime, ClockError> {
-        self.inner.wall()
-    }
-
-    fn sample(&self) -> Result<Stamp, ClockError> {
-        if self.stopping.load(Ordering::Relaxed) {
-            self.closing_samples.fetch_add(1, Ordering::Relaxed);
-        }
-        self.inner.sample()
-    }
-
-    fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
-        self.inner.wait(signal, deadline, cancel)
-    }
-}
-
-struct StartupDevice<'a>(&'a StartupClock);
 
 impl Device for StartupDevice<'_> {
     fn receive(&self, _: &mut [u8]) -> io::Result<usize> {
@@ -56,7 +28,8 @@ impl Device for StartupDevice<'_> {
     }
 
     fn stopping(&self) {
-        assert!(!self.0.stopping.swap(true, Ordering::Relaxed));
+        let previous = lock(&self.samples_at_stop).replace(self.clock.sample_calls());
+        assert!(previous.is_none());
     }
 }
 
@@ -64,7 +37,8 @@ impl Drop for StartupDevice<'_> {
     fn drop(&mut self) {
         // The failed handed call already retired the fileserver. Shutdown
         // samples Closing entry, location-link retirement and completed purge.
-        assert_eq!(self.0.closing_samples.load(Ordering::Relaxed), 3);
+        let samples_at_stop = lock(&self.samples_at_stop).unwrap();
+        assert_eq!(self.clock.sample_calls() - samples_at_stop, 3);
         writeln!(
             io::stdout().lock(),
             "startup closing completed before device drop"
@@ -77,11 +51,8 @@ impl Drop for StartupDevice<'_> {
 fn refused_start_finishes_closing_before_device_drop() {
     const CHILD: &str = "IRONAFS_MOUNT_STARTUP_CLOSING";
     if std::env::var_os(CHILD).is_some() {
-        let clock = StartupClock {
-            inner: SeededClock::from_seed(4),
-            stopping: AtomicBool::new(false),
-            closing_samples: AtomicUsize::new(0),
-        };
+        let base = SeededClock::from_seed(4);
+        let clock = FailSampleClock::new(&base, 0);
         let mut models = crate::model::Models::new().unwrap();
         models.set_silent(Some(crate::model::ENDPOINTS[1]));
         let account = Account::new(PROCESS_BYTES);
@@ -91,7 +62,10 @@ fn refused_start_finishes_closing_before_device_drop() {
             &SeededRng::new(9),
             |owner| {
                 run_mount(
-                    StartupDevice(&clock),
+                    StartupDevice {
+                        clock: &clock,
+                        samples_at_stop: Mutex::default(),
+                    },
                     owner,
                     &account,
                     adapter::model_config(UID),

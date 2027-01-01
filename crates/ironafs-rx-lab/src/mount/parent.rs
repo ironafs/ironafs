@@ -25,7 +25,7 @@ use super::limit::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// One parsed row of Linux `/proc/self/mountinfo`.
 #[derive(Debug, PartialEq, Eq)]
