@@ -240,7 +240,7 @@ clock or the file's time one known value at a time ([README](README.md),
 |---|---|---|---|---|---|---|---|---|---|
 | WT1 | a file's client modification time (`client_mtime`), at w13 of the status record | S3, 5.1.3, point 2 | 132, 65536 and 65537 | in | 32 bits, most significant octet first | unsettled; use the agreed range (5.3, point 7) | seconds since 1970-01-01T00:00:00Z | one second in w13; the represented value has zero nanoseconds | OBSERVED in [S3, 12.1, L16](vl-fs-read.md#121-observed-behaviour); full range, server handling of sub-second input and procedures 130 and 155 are UNVERIFIED |
 | WT2 | a file's server modification time (`server_mtime`), in the status record | S3, 5.1.3, point 2 | MISSING | in | MISSING | MISSING | MISSING | MISSING | compare w14 with an independently known server modification time (S3 Q7) |
-| WT3 | a callback promise's expiry, in a fileserver's reply | S1, 5.1.4 (S3, 5.1.3, point 3 and 5.4, point 10, give the handling) | `fs.fetch_status` and both fetches return one promise, the bulk calls one per file (S3, 5.1.4, points 4 to 6) | in | MISSING | MISSING | MISSING: whether a span or a timestamp on the server's clock (S1 Q1) | MISSING | the record's three words: `[K3 §3.1: UNVERIFIED]` in S1; layout MISSING (S1 Q1) |
+| WT3 | a callback promise's expiry, w1 in a fileserver's reply | S1, 5.1.4 (S3, 5.1.3, point 3 and 5.4, point 10, give the handling) | CB4 samples anonymous status (132) and whole-directory fetch (65537) replies. Other forms wait for WT3 evidence (S3, 5.1.4, points 4 to 6). | in | one 32-bit word in the three-word record (S3, 12.1, L6, OBSERVED) | MISSING (Q1, Q2) | fits a span in seconds for the CB4 forms and sample bounds (12.1) | whole seconds in the sampled word. Natural expiry remains open (Q1). | `[CB4 §12.1: OBSERVED]`. The gate for conversion remains open. |
 | WT4 | the same expiry, in each promise record of a break | S1, 5.1.3, point 1, and 5.1.4's last paragraph | `cb.callback` (204), an incoming request; `cb.ext_callback` (65543) is not read at all until its layout is captured (S1, 5.1.2) | in | as WT3 | as WT3 | as WT3 | as WT3 | decoded for its bounds only; never converted (5.1.2) |
 | WT5 | the server's current time, in the keepalive's reply | S2, 5.1.4 and 5.8 | `fs.get_time` (153) | in | MISSING: one field, or a seconds part and a sub-second part (S2 Q1) | MISSING | MISSING | MISSING | the reply's layout: MISSING (S2 Q1); the procedure number: UNVERIFIED (S2, 5.1.2) |
 
@@ -319,7 +319,8 @@ specification's. Each is `[OWN]` under C38 unless it names its source.
    agreed-range entry under point 7. Leads alone (UNVERIFIED) supply
    no conversion (README, "Labelling claims"). For the combined trial,
    [ADR 0022 gate 2](../adr/0022-kept-directory-names.md#gates) can qualify
-   a WT3 span only for its evidenced forms and word range.
+   a WT3 span only for its evidenced forms and word range. The
+   CB4 samples in 12.1 bound the evidence for that entry.
 3. **Widening is explicit.** A field the row calls signed is widened by
    sign extension; one it calls unsigned is widened by zero extension.
    The choice comes from the row's constant, never from the Rust type the
@@ -788,6 +789,7 @@ This specification's own choices:
 | S6 | DECISION | The volume incarnation specification, `volume-incarnation.md` (#78), draft of 2026-11-21: section 2 (point 3), 5.1.1, 5.7 (point 3) and 13 (Q2) | 5.1, 5.2 |
 | S7 | DECISION | The seams specification, `seams-and-scheduling.md` (#71), draft of 2026-11-21 (the seam types revision): 5.3, points 1 and 2 (`Stamp`, `Deadline`, `DeadlineError` and its three values, `FromAfterNow`'s rule), and 5.4 (`Reply` and its optional `first_sent`) | 2, 5.3, 5.5 |
 | B1 | OBSERVED | `observe-1`, 2026-12-28, one anonymous stock client and two servers of one release. [Callback promise observations, CB3](callbacks.md#121-observed-behaviour) | 12.1, 13 |
+| CB4 | OBSERVED | [Directory promise measurement](../reviews/2026-12-31-41-promise-measurement.md), 2026-12-31 UTC, one anonymous stock client on each of two releases | 5.1.1, 5.3, 12.1, 13 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) row `[DES-019]`, recomputed on 2026-11-21; rows `[DES-051]` and `[DES-063]`, cited only for the reserved rows WR2 and WR4, as leads | 1, 5.2, 5.3, 10 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C3, C6, C26, C32, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O12, O40 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N25, N31 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 5, 7, 8, 9, 11 |
 | D2 | DECISION | ADR 0006 (Rx unprotected packets), decision 2, point 1, as S4, 5.6, point 1, applies it | 5.2 |
@@ -819,8 +821,15 @@ The values, comparison counts and provenance are in
 [S3, 12.1, B6, L16](vl-fs-read.md#121-observed-behaviour).
 
 **WT3.** The arithmetic on promise word 1 in CB3 fits a remaining
-duration in seconds in the sampled replies. The combined trial waits
-for ADR 0022 gate 2. Other WT3 use waits for Q1. `[B1 §12.1: OBSERVED]`
+duration in seconds in the sampled replies. `[B1 §12.1: OBSERVED]`
+On 1.8.16.1-1 and 1.8.13.2-1, CB4 sampled w0 = 1 and w2 = 2 in
+anonymous 132 status and 65537 whole-directory fetch replies. In those
+samples, w1 fit spans of 14,424–14,522 s on read/write volumes and
+7,207–7,319 s on the read-only volume. Each release sent a directory
+break after a forward step larger than the stated length. Each
+grant predated the step by more than 30 s. `[CB4 §12.1: OBSERVED]`
+The combined trial waits for ADR 0022 gate 2. Other WT3 use waits
+for Q1.
 
 ## 13. Open questions
 
@@ -836,9 +845,11 @@ for ADR 0022 gate 2. Other WT3 use waits for Q1. `[B1 §12.1: OBSERVED]`
   intervals to tell a span (the same value, or one that falls with elapsed
   time until it is renewed, as in B1) from a timestamp (a value that grows
   with the server's clock). In B1, word 1 decreased with elapsed time
-  between steps of about 128 s on one release. Measure how word 1 follows
-  a controlled server clock change, what happens at the computed expiry,
-  and the same cases on a second server release. If WT3 is a timestamp,
+  between steps of about 128 s on one release. CB4 tested post-step
+  notification for an existing grant on both releases. Measure w1 in
+  fresh grants across controlled clock changes and measure natural
+  expiry on both releases. Backward steps, exact expiry and clock-time
+  words are required before longer reliance. If WT3 is a timestamp,
   repeat the calls with the server's clock set to known values, including past
   2038-01-19T03:14:07Z where the venue allows it: the server chooses the
   expiry, so its width, epoch and signedness show only through how the
