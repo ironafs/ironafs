@@ -44,7 +44,8 @@ the unplaced-packet and gap checks still apply. The 26 printed unplaced
 packets per release meet the passage's conditions. The tables report no
 faults, drops or serial gaps. The independent readers, codex:gpt-6.2-sol
 and gemini:gemini-4-neon-high, judged the passage sound and agreed on all
-22 rows.
+22 rows. The first of them also wrote this record, so only the second is
+independent of it.
 
 ## Results
 
@@ -130,7 +131,7 @@ and **not shown**.
 | On two server releases record all three promise words from anonymous status and whole-directory replies for two directories and a child, with server and boot times. | Both releases record all three words, clock facts, status and whole fetches for d1 and d2, and child status. | shown |
 | Show the client is told of a change made more than 30 boot seconds after the last granting call was sent, without renewal. | Both control changes and the post-step d2 change on each release. | shown |
 | Run a no-step control and repeat after the server wall clock jumps forward past the promise’s stated end. | `ctrl` and the post-step d2 row in `fwd` on each release. | shown |
-| Change each watched object and the parent’s access list separately. | Under the controller's ruling, open to independent review, the preceding sentence names the watched objects. The runs changed d1, d2, c1 and the parent's access list separately. The script also sampled status for an extra child. | shown |
+| Change each watched object and the parent’s access list separately. | Under the controller's ruling, open to independent review, the preceding sentence names the watched objects. The runs changed d1, d2, c1 and the parent's access list separately. The script also sampled status for an extra child and for the read-only volume's root, directory and child. None of these was changed on its own; the read-only ones were covered by the volume release. | shown |
 | Repeat with a volume release. | Each `scope` release drew a volume break with three watched grants in scope. | shown |
 | Record the break tuples and whether each promise covers the object, other objects or the volume. | These tuples show exact-object breaks and a whole-volume release. The child change drew no parent or sibling tuple. Wider scope remains open. | shown |
 | Qualify only the evidenced forms and word range. | The samples bound a candidate entry. Evidence review and the WT3 entry must fix its admitted forms and range. | belongs to code |
