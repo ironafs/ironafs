@@ -27,7 +27,7 @@ use ironafs_vfs::{
     NodeId, Reply, RequestId, VfsError,
 };
 
-use super::{adapter::BINDING, serve};
+use super::{WatchdogStorage, adapter::BINDING, helper::Serving, serve_prepared};
 use ironafs_fuse::driver::{
     IdleProbe, LoopStep, StopCause, Stopped, serve_direct, serve_direct_blocking,
 };
@@ -58,7 +58,8 @@ struct Core {
     answered: bool,
     overreported: bool,
     before_answer: Box<dyn FnMut()>,
-    stop_at_check: Option<fn()>,
+    stop_at_check: Option<StopCause>,
+    on_stop: fn(),
     idle_wait: Option<Box<dyn FnMut(IdleProbe) -> LoopStep>>,
     hold_close: Option<Duration>,
 }
@@ -72,6 +73,7 @@ impl Core {
             overreported: false,
             before_answer: Box::new(|| {}),
             stop_at_check: None,
+            on_stop: || {},
             idle_wait: None,
             hold_close: None,
         }
@@ -128,11 +130,7 @@ impl DirectCore for Core {
     }
 
     fn check(&mut self, _held: Held) -> Result<Option<VfsError>, StopCause> {
-        if self.stop_at_check.is_some() {
-            Err(StopCause::OwnerRefusal)
-        } else {
-            Ok(None)
-        }
+        self.stop_at_check.map_or(Ok(None), Err)
     }
 
     fn settle(&mut self, reply: Settled) {
@@ -173,13 +171,11 @@ impl DirectCore for Core {
     }
 
     fn stop(&mut self, cause: StopCause) -> Stopped {
-        if let Some(close) = self.stop_at_check.take() {
-            close();
-        }
         if let Some(hold) = self.hold_close {
             closing_witness();
             thread::sleep(hold);
         }
+        (self.on_stop)();
         Stopped {
             cause,
             closing_clean: true,
@@ -188,6 +184,7 @@ impl DirectCore for Core {
     }
 }
 
+#[derive(Default)]
 struct Script {
     frames: Mutex<VecDeque<io::Result<Vec<u8>>>>,
     send_delay: Duration,
@@ -195,7 +192,17 @@ struct Script {
     idle: Duration,
     major_only: bool,
     receives: Mutex<usize>,
-    writes: Arc<Mutex<Vec<(u64, i32)>>>,
+    writes: Mutex<Vec<(u64, i32)>>,
+    expected: Vec<(u64, i32)>,
+    drop_delay: Duration,
+}
+
+impl Drop for Script {
+    fn drop(&mut self) {
+        thread::sleep(self.drop_delay);
+        assert_eq!(*lock(&self.writes), self.expected);
+        writeln!(io::stdout().lock(), "device dropped").unwrap();
+    }
 }
 
 impl Device for Script {
@@ -273,16 +280,7 @@ fn process_case() {
 fn run_process_case(case: &str) {
     let mut core = Core::new();
     let mut frames = VecDeque::from([Ok(init(7, 23))]);
-    let mut device = Script {
-        frames: Mutex::default(),
-        send_delay: Duration::ZERO,
-        send_short: false,
-        idle: Duration::ZERO,
-        major_only: false,
-        receives: Mutex::default(),
-        writes: Arc::default(),
-    };
-    let mut closing = Duration::ZERO;
+    let mut device = Script::default();
     let mut interval = INTERVAL;
     let mut expected = vec![(1, 0)];
     match case {
@@ -327,7 +325,7 @@ fn run_process_case(case: &str) {
             expected.push((2, -2));
             device.send_delay = Duration::from_secs(3);
         }
-        "close-hangs" => closing = Duration::from_secs(3),
+        "close-hangs" => core.hold_close = Some(Duration::from_secs(3)),
         "idle-closing" => {
             core.hold_close = Some(Duration::from_secs(3));
             frames.push_back(Err(io::ErrorKind::WouldBlock.into()));
@@ -349,8 +347,16 @@ fn run_process_case(case: &str) {
             frames.push_back(Ok(lookup(2)));
             core.end_after_answer = true;
             device.send_delay = Duration::from_millis(650);
-            closing = device.send_delay;
+            core.hold_close = Some(device.send_delay);
             expected.push((2, -2));
+        }
+        "closing-budget" => {
+            interval = Duration::from_secs(1);
+            frames.push_back(Ok(lookup(2)));
+            core.stop_at_check = Some(StopCause::OwnerRefusal);
+            device.send_delay = Duration::from_millis(650);
+            device.drop_delay = device.send_delay;
+            expected.push((2, -116));
         }
         "idle" => {
             device.idle = 2 * INTERVAL;
@@ -366,44 +372,27 @@ fn run_process_case(case: &str) {
         _ => panic!("unknown process case"),
     }
     *lock(&device.frames) = frames;
-    run_script(case, device, &mut core, interval, closing, &expected);
+    device.expected = expected;
+    run_script(case, device, core, interval);
 }
 
-fn run_script(
-    case: &str,
-    device: Script,
-    core: &mut Core,
-    interval: Duration,
-    closing: Duration,
-    expected: &[(u64, i32)],
-) -> ! {
-    let writes = device.writes.clone();
+fn run_script(case: &str, device: Script, mut core: Core, interval: Duration) -> ! {
+    let account = ironafs_budget::Account::new(ironafs_budget::PROCESS_BYTES);
+    let watchdog = WatchdogStorage::new(&account).unwrap();
     if case == "idle-closing" {
-        let account = ironafs_budget::Account::new(ironafs_budget::PROCESS_BYTES);
-        let watchdog = super::WatchdogStorage::new(&account).unwrap();
         super::serve_idle(device, interval, &watchdog, |device| {
-            Ok(serve_direct(device, core, BINDING)?)
+            Ok(serve_direct(device, &mut core, BINDING)?)
         });
     }
-    serve(
-        device,
-        interval,
-        core,
-        |core, device| {
-            if case == "start-refused" {
-                return Err(io::Error::from(io::ErrorKind::TimedOut).into());
-            }
-            if case == "start-hangs" {
-                thread::sleep(Duration::from_secs(3));
-            }
-            Ok(serve_direct_blocking(device, core, BINDING)?)
-        },
-        |_| {
-            thread::sleep(closing);
-            assert_eq!(lock(&writes).as_slice(), expected);
-            writeln!(io::stdout().lock(), "owner closed").unwrap();
-        },
-    );
+    serve_prepared(device, interval, &watchdog, Serving::Blocking, |device| {
+        if case == "start-refused" {
+            return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+        }
+        if case == "start-hangs" {
+            thread::sleep(Duration::from_secs(3));
+        }
+        Ok(serve_direct_blocking(device, &mut core, BINDING)?)
+    });
 }
 
 pub(super) fn test_command(name: &str) -> Command {
@@ -954,7 +943,7 @@ fn assert_process(case: &str, code: i32, closed: bool) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(code), "{case}: {stderr}");
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout).contains("owner closed\n"),
+        String::from_utf8_lossy(&output.stdout).contains("device dropped\n"),
         closed,
         "{case}"
     );
@@ -983,6 +972,11 @@ fn helper_ends_what_hangs() {
         assert_process(case, 124, false);
     }
     assert_process("fresh-close", 1, true);
+}
+
+#[test]
+fn closing_budget_covers_owed_write_and_device_close() {
+    assert_eq!(run("closing-budget").status.code(), Some(124));
 }
 
 #[test]
@@ -1016,9 +1010,10 @@ fn f97f_child_success_requires_a_clean_device_end_and_accepted_writes() {
                         error: None,
                     },
                     writes_accepted,
+                    error: None,
                 };
                 assert_eq!(
-                    super::idle_exit(ended).is_ok(),
+                    super::direct_exit(ended).is_ok(),
                     may_succeed && closing_clean && writes_accepted,
                     "{cause:?}, clean {closing_clean}, accepted {writes_accepted}",
                 );
@@ -1055,5 +1050,5 @@ fn helper_stays_armed_after_major_only_init_reply() {
     let trace = String::from_utf8_lossy(&output.stdout);
     assert!(trace.contains("sent major-only INIT reply\n"), "{output:?}");
     assert_eq!(output.status.code(), Some(124), "{output:?}");
-    assert!(!trace.contains("owner closed\n"), "{output:?}");
+    assert!(!trace.contains("device dropped\n"), "{output:?}");
 }

@@ -65,11 +65,18 @@ fn publication_checks_every_ticket_including_the_middle() {
         (&tickets[..3], PublicationEnd::Status, PublicationEnd::Data),
     ] {
         assert_eq!(
-            owner.publish_with(proofs, &cancel, end, None, |_, _, _, _| true, 5),
+            owner.publish_with(proofs, &cancel, end, (None, None), |_, _, _, _| true, 5),
             Ok(5)
         );
         assert_eq!(
-            owner.publish_with(proofs, &cancel, wrong_end, None, |_, _, _, _| true, 5),
+            owner.publish_with(
+                proofs,
+                &cancel,
+                wrong_end,
+                (None, None),
+                |_, _, _, _| true,
+                5
+            ),
             Err(PublishError::Stale),
             "wrong end for {} tickets",
             proofs.len(),
@@ -78,7 +85,7 @@ fn publication_checks_every_ticket_including_the_middle() {
             let mut changed = proofs.to_vec();
             changed[index].fileserver_fence = Some((owner.count + 1, owner.period));
             assert_eq!(
-                owner.publish_with(&changed, &cancel, end, None, |_, _, _, _| true, 5),
+                owner.publish_with(&changed, &cancel, end, (None, None), |_, _, _, _| true, 5),
                 Err(PublishError::Stale),
                 "ticket {index} of {}",
                 proofs.len(),
@@ -93,7 +100,7 @@ fn publication_checks_every_ticket_including_the_middle() {
             &unfinished,
             &cancel,
             PublicationEnd::Status,
-            None,
+            (None, None),
             |_, _, _, _| true,
             5
         ),
@@ -115,7 +122,7 @@ fn publication_checks_every_ticket_including_the_middle() {
                 proofs,
                 &cancel,
                 PublicationEnd::Data,
-                None,
+                (None, None),
                 |_, _, _, _| true,
                 5
             ),
@@ -124,17 +131,25 @@ fn publication_checks_every_ticket_including_the_middle() {
         );
     }
 
+    cancel_at_publication_sample(owner, &tickets, &cancel);
+}
+
+fn cancel_at_publication_sample(
+    owner: crate::Owner<'_, impl crate::Datagram>,
+    tickets: &[Ticket],
+    cancel: &Flag,
+) {
     // Isolate cancel during the sample in one publication check.
     let remaining = AtomicUsize::new(1);
     let clock = CancelOnSample {
         clock: owner.clock,
-        cancel: &cancel,
+        cancel,
         remaining: &remaining,
     };
     let mut sampled_owner = owner;
     sampled_owner.clock = &clock;
     assert!(matches!(
-        sampled_owner.publication(&tickets, &cancel, PublicationEnd::Data, None),
+        sampled_owner.publication(tickets, cancel, PublicationEnd::Data, (None, None), Ok(())),
         Err(PublishError::Refused(NotSentCause::Cancelled)),
     ));
 }
@@ -216,7 +231,7 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
             proofs,
             &cancel,
             PublicationEnd::Data,
-            Some(volume),
+            (Some(volume), None),
             |_, _, _, _| true,
             5,
         )
@@ -272,7 +287,7 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
             &tickets,
             &cancel,
             PublicationEnd::Data,
-            Some(volume),
+            (Some(volume), None),
             |_, _, _, _| true,
             5
         ),

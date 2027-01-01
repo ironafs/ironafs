@@ -193,6 +193,31 @@ fn silent_exhaustion_at_replacement_claim_replaces_busy() {
     silent_exhaustion_at_claim(HeldReply::Error, true);
 }
 
+#[test]
+fn silent_cancelled_legacy_answer_claims_the_original_deadline() {
+    use crate::{HeldReply, MountRunner};
+    use ironafs_test_support::SeededRng;
+    use ironafs_vfs::VfsError;
+
+    for (expired, expected) in [(false, VfsError::Interrupted), (true, VfsError::TimedOut)] {
+        with_prepared_directory_time(DirectoryRead::Child, |time, owner, mut check| {
+            let deadline = check.tickets.last().unwrap().deadline;
+            check.cancel = Arc::new(Flag::set());
+            let random = SeededRng::new(42);
+            let mut mount = MountRunner::test_held_read(owner, &random, deadline, check);
+            if expired {
+                time.advance(Duration::from_secs(120));
+            }
+            assert_eq!(
+                mount.check(HeldReply::Answer),
+                Err(expected),
+                "expired={expired}"
+            );
+            assert_eq!(mount.stopped(), None);
+        });
+    }
+}
+
 #[track_caller]
 fn with_prepared_directory_time(
     read: DirectoryRead,

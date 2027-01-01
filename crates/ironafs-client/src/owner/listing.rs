@@ -714,6 +714,14 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// or one whose time, tickets, policy or authority no longer permit it.
     /// The caller uses the error to replace the held answer.
     pub fn check_read(&mut self, check: ReadCheck) -> Result<(), LocatedError> {
+        self.check_read_at(check, None)
+    }
+
+    pub(crate) fn check_read_at(
+        &mut self,
+        check: ReadCheck,
+        deadline: Option<Deadline>,
+    ) -> Result<(), LocatedError> {
         self.used = true;
         let failure = |error| LocatedError {
             error: ListingError::Publish(error),
@@ -728,7 +736,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 &check.tickets,
                 check.cancel.as_ref(),
                 check.publication.end,
-                Some(check.location.root.volume),
+                (Some(check.location.root.volume), deadline),
                 |_, _, local, link| {
                     check
                         .publication

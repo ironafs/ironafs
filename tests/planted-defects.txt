@@ -3575,7 +3575,7 @@ test: mount::adapter::tests::trial::trial_finishes_received_release_and_forget_d
 guard: F97c an already received forget finishes during ordinary stop
 file: crates/ironafs-fuse/src/driver/direct.rs
 anchor: Some(Owed::Binding(operation)) => {
-change: Some(Owed::Binding(operation)) => { if cause == StopCause::Signal { return DirectEnded { offered: self.offered, negotiated: self.negotiated, stopped, writes_accepted }; }
+change: Some(Owed::Binding(operation)) => { if matches!(operation, BindingOp::Forget { .. }) { None } else { self.binding_op(core, &operation); None } } #[cfg(any())] Some(Owed::Binding(operation)) => {
 package: ironafs-rx-lab
 test: mount::adapter::tests::trial::trial_finishes_received_release_and_forget_during_stop
 
@@ -3624,7 +3624,7 @@ test: mount::adapter::tests::f97f_binding_wait_failure_stops_without_receiving_o
 guard: F97h DESTROY cannot write before Closing
 file: crates/ironafs-fuse/src/driver/direct.rs
 anchor: let stopped = core.stop(cause);
-change: let mut owed = owed; if cause == StopCause::Destroy && let Some(Owed::Reply(reply)) = owed.take() { writes_accepted &= self.submit(device, reply).is_ok(); } let stopped = core.stop(cause);
+change: let mut owed = owed; let mut early_write = Ok(()); if cause == StopCause::Destroy && let Some(Owed::Reply(reply)) = owed.take() { early_write = self.submit(device, reply); let _ = core.stopped(); } if let Err(write) = early_write { error = Some(write); } let stopped = core.stop(cause);
 package: ironafs-rx-lab
 test: mount::adapter::tests::sockets::f97h_destroy_closes_the_socket_before_the_device_reply
 
@@ -3867,8 +3867,8 @@ test: owner::listing::tests::prepared::silent_exhaustion_at_replacement_claim_re
 
 guard: the blocking driver closes the owner before writing the owed refusal
 file: crates/ironafs-fuse/src/driver/direct.rs
-anchor: state.finish_stop(device, core, cause, owed, true, true).1?;
-change: if let Some(Owed::Error { reply, .. }) = owed { state.submit(device, reply.into_error(Errno::ESTALE))?; } state.finish_stop(device, core, cause, None, true, true).1?;
+anchor: let stopped = core.stop(cause);
+change: let mut owed = owed; if !self.idle_service && cause == StopCause::OwnerRefusal && matches!(owed, Some(Owed::Error { .. })) && let Some(Owed::Error { reply, answered }) = owed.take() { if answered { core.settle(Settled::NotAccepted); } if let Err(write) = self.submit(device, reply.into_error(Errno::ESTALE)) { error = Some(write); } let _ = core.stopped(); } let stopped = core.stop(cause);
 package: ironafs-fuse
 test: driver::direct::tests::blocking_check_stop_closes_before_the_owed_write
 
@@ -3888,7 +3888,57 @@ test: mount::adapter::tests::silent_policy_refusal_closes_before_the_owed_write
 
 guard: a blocking core stop fails the serving process
 file: crates/ironafs-rx-lab/src/mount.rs
-anchor: EndReason::CoreStopped => Err(ServeError::CoreStopped),
-change: EndReason::CoreStopped => Ok(()),
+anchor: Err(ServeError::Stopped(ended))
+change: if ended.stopped.cause == StopCause::OwnerRefusal { Ok(()) } else { Err(ServeError::Stopped(ended)) }
 package: ironafs-rx-lab
 test: mount::tests::blocking_process_closes_the_owner_and_reports_the_outcome
+# Shared direct-loop shutdown and silent cancellation.
+
+guard: a blocking INIT refusal is written after Closing
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: let stopped = core.stop(cause);
+change: let mut owed = owed; if !self.idle_service && cause == StopCause::RefusedInit && let Some(Owed::Reply(reply)) = owed.take() { if let Err(write) = self.submit(device, reply) { error = Some(write); } let _ = core.stopped(); } let stopped = core.stop(cause);
+package: ironafs-fuse
+test: driver::direct::tests::blocking_destroy_and_refused_init_write_after_close
+
+guard: a silent final Closing failure prevents process success on EOF
+file: crates/ironafs-rx-lab/src/mount.rs
+anchor: ) && ended.stopped.closing_clean
+change: ) && (ended.stopped.closing_clean || ended.stopped.cause == StopCause::DeviceEnd)
+package: ironafs-rx-lab
+test: mount::adapter::tests::safety::blocking_process_cannot_succeed_after_failed_final_closing
+
+guard: the closing arm covers the final write through device drop
+file: crates/ironafs-rx-lab/src/mount.rs
+anchor: device.finish(exit_status(result))
+change: device.stopping(); device.finish(exit_status(result))
+package: ironafs-rx-lab
+test: mount::tests::closing_budget_covers_owed_write_and_device_close
+
+guard: the blocking loop observes stop before an unclaimed write
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: let observed = core.stopped();
+change: let observed = if self.idle_service { core.stopped() } else { None };
+package: ironafs-fuse
+test: driver::direct::tests::blocking_observes_stop_before_local_write_and_after_claimed_write
+
+guard: the blocking loop observes stop after settling a claimed write
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: break (cause, None, true, None);
+change: if idle_service { break (cause, None, true, None); }
+package: ironafs-fuse
+test: driver::direct::tests::blocking_observes_stop_before_local_write_and_after_claimed_write
+
+guard: cancellation before the silent legacy claim still checks the deadline
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.claim_deadline(deadline)?;
+change: let _ = deadline;
+package: ironafs-client
+test: owner::listing::tests::prepared::silent_cancelled_legacy_answer_claims_the_original_deadline
+
+guard: the blocking EOF process closes its owner transport
+file: crates/ironafs-rx-lab/src/mount/adapter.rs
+anchor: let transport = self.close_transport.take();
+change: let transport = self.close_transport.take().filter(|_| !self.blocking || cause != StopCause::DeviceEnd);
+package: ironafs-rx-lab
+test: mount::adapter::tests::safety::blocking_process_cannot_succeed_after_failed_final_closing

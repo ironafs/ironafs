@@ -21,8 +21,8 @@ use crate::mount::linux::{
 
 use super::{
     BINDING, CapturedChild, Command, Core, Device, Duration, GID, Stdio, UID, bounded_output,
-    bounded_output_while, env, io, serve, test_command, thread, validate_cut_off_diagnostic,
-    verify_detached_before_end,
+    bounded_output_while, env, io, serve_prepared, test_command, thread,
+    validate_cut_off_diagnostic, verify_detached_before_end,
 };
 
 mod acceptance;
@@ -471,9 +471,8 @@ fn serving_case() {
         _ => {}
     });
     let action = env::var(ACTION).unwrap();
-    if action == "owner-refusal" {
-        core.stop_at_check = Some(|| Fixture::paths().mark("closed"));
-    }
+    core.stop_at_check = (action == "owner-refusal").then_some(super::StopCause::OwnerRefusal);
+    core.on_stop = || Fixture::paths().mark("closed");
     let hold_write = action == "held-write";
     let interval = if matches!(action.as_str(), "self-open" | "held-write") {
         Duration::from_secs(2)
@@ -485,11 +484,14 @@ fn serving_case() {
         fixture: Fixture::paths(),
         hold_write,
     };
-    serve(
+    let account = ironafs_budget::Account::new(ironafs_budget::PROCESS_BYTES);
+    let watchdog = super::WatchdogStorage::new(&account).unwrap();
+    serve_prepared(
         device,
         interval,
-        &mut core,
-        |core, device| {
+        &watchdog,
+        super::Serving::Blocking,
+        |device| {
             fs::write(
                 fixture.signals.join("child-pid"),
                 std::process::id().to_string(),
@@ -500,9 +502,8 @@ fn serving_case() {
                 fixture.wait_for("refuse-start");
                 return Err(io::Error::from(io::ErrorKind::TimedOut).into());
             }
-            Ok(serve_direct_blocking(device, core, BINDING)?)
+            Ok(serve_direct_blocking(device, &mut core, BINDING)?)
         },
-        |_| fixture.mark("closed"),
     );
 }
 

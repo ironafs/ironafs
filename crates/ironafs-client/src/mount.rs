@@ -509,10 +509,13 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             (Stage::Answered { .. }, HeldReply::Answer, Some(ReadFence::Legacy(check)))
                 if idle || !(self.stop || self.owner.mount_refused()) =>
             {
-                let result = self.owner.check_read(check).map_err(|error| {
-                    self.stop |= lasting_refusal(error.error);
-                    listing_error(error.error)
-                });
+                let result = self
+                    .owner
+                    .check_read_at(check, (!idle).then_some(deadline))
+                    .map_err(|error| {
+                        self.stop |= lasting_refusal(error.error);
+                        listing_error(error.error)
+                    });
                 // An ordinary owner refusal can fence the drain before the
                 // one-volume check gets to sample the original deadline.
                 claim_time = !idle

@@ -28,7 +28,8 @@ pub(super) use super::parent::mount_entries_at;
 #[cfg(test)]
 use super::parent::{MountCheck, MountEntry, inspect_mount_table};
 use super::{
-    DETACH_WAIT, HELPER_INTERVAL, WatchdogStorage, adapter, close_owner,
+    DETACH_WAIT, HELPER_INTERVAL, ServeError, WatchdogStorage, adapter, close_owner,
+    helper::Serving,
     nonblocking::{LINUX_O_NONBLOCK, fdinfo_has_nonblocking},
     number,
     parent::{
@@ -234,19 +235,22 @@ fn run_mount<D: Datagram>(
         device,
         HELPER_INTERVAL,
         &watchdog,
-        &mut owner,
-        adapter::blocking_run(
-            config,
-            second,
-            &SystemRandom,
-            storage,
-            &check,
-            close_transport,
-        ),
-        |owner| {
+        Serving::Blocking,
+        |device| {
             check();
-            close_owner(owner);
+            let served = adapter::start(&mut owner, config, second, &SystemRandom).map(|runner| {
+                adapter::run_blocking_prepared(device, runner, close_transport, storage)
+            });
+            let result = match served {
+                Ok(ended) => ended.map_err(ServeError::from),
+                Err(error) => {
+                    device.stopping();
+                    close_owner(&mut owner);
+                    Err(ServeError::Setup(error))
+                }
+            };
             check();
+            result
         },
     )
 }

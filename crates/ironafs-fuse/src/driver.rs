@@ -163,8 +163,6 @@ pub enum EndReason {
     Eof,
     /// [`Device::receive`] or [`Device::send`] reported `ENODEV`.
     DeviceGone,
-    /// The direct core ended the loop after the current request.
-    CoreStopped,
 }
 
 /// Result of a `/dev/fuse` connection that ended without a driver error.

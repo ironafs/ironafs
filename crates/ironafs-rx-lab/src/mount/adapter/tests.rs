@@ -12,7 +12,7 @@ use std::{
 };
 
 use ironafs_client::{Io, MountEvents, Received, WaitMount};
-use ironafs_fuse::{Opcode, driver::EndReason};
+use ironafs_fuse::Opcode;
 use ironafs_rx::{
     Peer, ServiceId,
     machine::Local,
@@ -175,7 +175,11 @@ fn assert_attrs(writes: &[Vec<u8>], id: u64, lookup: bool, node: u64, length: u6
     assert_eq!(&attr[84..88], &[0; 4]);
 }
 
-fn scripted(device: &Script, clock: &dyn Clock, random: &dyn Rng) -> Result<Ended, DriverError> {
+fn scripted(
+    device: &Script,
+    clock: &dyn Clock,
+    random: &dyn Rng,
+) -> Result<DirectEnded, DriverError> {
     let link = ModelLink::new(Models::new().unwrap());
     with_model_owner(link, clock, random, |owner| {
         let result = run(
@@ -261,7 +265,10 @@ fn model_link_attributes_and_readlink_keep_mount_points_out() {
     ]);
     with_model_owner(ModelLink::new(models), &clock, &random, |owner| {
         let mut runner = start(owner, model_config(UID), None, &random).unwrap();
-        assert_eq!(run(&script, &mut runner).unwrap().reason, EndReason::Eof);
+        assert_eq!(
+            run(&script, &mut runner).unwrap().stopped.cause,
+            StopCause::DeviceEnd
+        );
         Ok(())
     })
     .unwrap();
@@ -376,7 +383,7 @@ fn driver_relays_requests_and_settles_delivered_entries() {
         frame(38, 21, 0, &[]),
     ]);
     let ended = scripted(&device, &SeededClock::from_seed(4), &SeededRng::new(9)).unwrap();
-    assert_eq!(ended.reason, EndReason::Destroy);
+    assert_eq!(ended.stopped.cause, StopCause::Destroy);
     let writes = lock(&device.writes);
     assert_eq!(writes.len(), 21);
     let mut init_out = [0; 64];
@@ -554,7 +561,6 @@ fn final_check_replaces_open_and_discards_its_handle() {
 fn short_write_rejects_original_and_stops_the_runner() {
     let mut script = Script::new([frame(1, 2, 1, b"one\0"), frame(3, 3, 1, &[0; 16])]);
     script.short = Some(2);
-    let witness = Script::new([frame(3, 9, 1, &[0; 16])]);
     let clock = SeededClock::from_seed(4);
     let random = SeededRng::new(9);
     with_model_owner(
@@ -564,20 +570,14 @@ fn short_write_rejects_original_and_stops_the_runner() {
         |owner| {
             let mut runner = start(owner, model_config(UID), None, &random).unwrap();
             assert!(matches!(
-                run(&script, &mut runner),
-                Err(DriverError::ShortSend {
+                run(&script, &mut runner).unwrap().error,
+                Some(DriverError::ShortSend {
                     expected: 144,
                     written: 143
                 })
             ));
             assert_eq!(runner.arrive(RequestId(8)).unwrap_err(), VfsError::Stale);
-            // The new loop sends INIT then sees the real runner's end flag.
-            assert_eq!(
-                run(&witness, &mut runner).unwrap().reason,
-                EndReason::CoreStopped
-            );
             assert_eq!(lock(&script.frames).len(), 1);
-            assert_eq!(lock(&witness.frames).len(), 1);
             assert_attrs(&lock(&script.writes), 2, true, 2, 1, 0o100_644);
             Ok(())
         },
@@ -625,17 +625,19 @@ fn silent_policy_refusal_closes_before_the_owed_write() {
             runner.close_transport = Some(IdleLink::close);
             runner.withdraw_policy = Some(withdraw.clone());
             runner.observe.0 = Some(&observe);
-            let ended = run(&device, &mut runner);
+            let ended = run(&device, &mut runner).unwrap();
+            assert_eq!(ended.stopped.cause, StopCause::OwnerRefusal);
             if short {
                 assert!(matches!(
-                    ended,
-                    Err(DriverError::ShortSend {
+                    ended.error,
+                    Some(DriverError::ShortSend {
                         expected: 16,
                         written: 15
                     })
                 ));
             } else {
-                assert_eq!(ended.unwrap().reason, EndReason::CoreStopped);
+                assert!(ended.writes_accepted);
+                assert!(ended.error.is_none());
             }
             assert_reply(
                 &lock(&device.writes),
@@ -1261,7 +1263,7 @@ fn check_wait_failure(trial: trial::Trial) {
                 assert_eq!(writes.len(), warmup.len() + 1);
                 assert_warmup_replies(&writes, &warmup);
                 assert_eq!(lock(&device.frames).len(), 1);
-                assert!(crate::mount::idle_exit(ended).is_err());
+                assert!(crate::mount::direct_exit(ended).is_err());
             });
             assert_eq!(closed.load(Ordering::Relaxed), 1);
         }
@@ -1871,7 +1873,7 @@ fn f97c_adapter_keeps_the_cause_selected_before_the_stop_hook() {
                     StopCause::Destroy
                 }
             );
-            assert_eq!(crate::mount::idle_exit(end).is_ok(), !before);
+            assert_eq!(crate::mount::direct_exit(end).is_ok(), !before);
             assert_eq!(
                 owner.stopped(),
                 Some(if before {
@@ -2170,8 +2172,9 @@ fn f76_f80_f87_nested_model_pages_measure_calls_and_recover_after_one_silence() 
                     &mut start(&mut owner, model_config(UID), None, &random).unwrap()
                 )
                 .unwrap()
-                .reason,
-                EndReason::Eof,
+                .stopped
+                .cause,
+                StopCause::DeviceEnd,
             );
             Ok(())
         })

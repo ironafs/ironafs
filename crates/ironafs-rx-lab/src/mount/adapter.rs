@@ -14,7 +14,7 @@ use ironafs_config::{CellName, Protocol};
 #[cfg(any(target_os = "linux", test))]
 use ironafs_fuse::driver::serve_direct_blocking_prepared;
 use ironafs_fuse::driver::{
-    Device, Direct, DirectCore, DirectEnded, DirectStorage, DriverError, Ended, HandleKind, Held,
+    Device, Direct, DirectCore, DirectEnded, DirectStorage, DriverError, HandleKind, Held,
     IdleProbe, LoopStep, Settled, StopCause, Stopped, serve_direct_prepared,
 };
 use ironafs_proto::fs::REPLY_MAX;
@@ -29,8 +29,6 @@ use crate::{
     listing::Never,
     model::{ENDPOINTS, FILE, LOCATION, ModelLink, VOLUME},
 };
-
-use super::ServeError;
 
 #[cfg(test)]
 mod tests;
@@ -176,31 +174,19 @@ pub(super) const BINDING: BindingId = BindingId(1);
 pub(super) fn run(
     device: &dyn Device,
     runner: &mut Runner<'_, '_, impl Datagram>,
-) -> Result<Ended, DriverError> {
+) -> Result<DirectEnded, DriverError> {
     ironafs_fuse::driver::serve_direct_blocking(device, runner, BINDING)
 }
 
-#[cfg(any(target_os = "linux", test))]
-pub(super) fn blocking_run<'a, 'owner, D: Datagram>(
-    config: MountConfig<'a>,
-    second: Option<&'a [u8]>,
-    random: &'a dyn Rng,
-    storage: DirectStorage<'a>,
-    check: impl Fn(),
+pub(super) fn run_blocking_prepared<D: Datagram>(
+    device: &dyn Device,
+    mut runner: Runner<'_, '_, D>,
     close_transport: fn(&mut D),
-) -> impl FnOnce(&mut Owner<'owner, D>, &dyn Device) -> Result<Ended, ServeError> {
-    move |owner, device| {
-        check();
-        let mut runner = start(owner, config, second, random).map_err(ServeError::Setup)?;
-        runner.blocking = true;
-        runner.close_transport = Some(close_transport);
-        Ok(serve_direct_blocking_prepared(
-            device,
-            &mut runner,
-            BINDING,
-            storage,
-        )?)
-    }
+    storage: DirectStorage<'_>,
+) -> Result<DirectEnded, DriverError> {
+    runner.blocking = true;
+    runner.close_transport = Some(close_transport);
+    serve_direct_blocking_prepared(device, &mut runner, BINDING, storage)
 }
 
 #[cfg(test)]
@@ -488,7 +474,6 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
         if let Some(stopped) = self.stopped {
             return Some(stopped.cause);
         }
-        self.close_transport?;
         let cause = self.mount.stopped().map(stop_cause);
         #[cfg(test)]
         if let (Some(observe), Some(cause)) = (self.observe.0, cause) {
