@@ -122,7 +122,7 @@ and **not shown**.
 
 | Gate 2 sentence | Shown by | Verdict |
 |---|---|---|
-| Until the evidence below is reviewed, no wire WT3 decoder or public way to mint a qualified promise may merge. | Merge restriction pending review. | no measurement asked |
+| Until the evidence below is reviewed, no wire WT3 decoder or public way to mint a qualified promise may merge. | Merge restriction before review. See [Review](#review). | no measurement asked |
 | A combined run may retain no directory grant, open proof, image or pin and serve no kept page or name answer. | Admission and retention on the combined revision, including KN1. | belongs to code |
 | Pure model work and the separate route-only trial can proceed. | Permission in the ADR. | no measurement asked |
 | CB3’s read/write samples fit spans of 1,802 to 14,524 s. | The earlier [CB3 record](../specs/callbacks.md#121-observed-behaviour). | shown |
@@ -131,18 +131,18 @@ and **not shown**.
 | On two server releases record all three promise words from anonymous status and whole-directory replies for two directories and a child, with server and boot times. | Both releases record all three words, clock facts, status and whole fetches for d1 and d2, and child status. | shown |
 | Show the client is told of a change made more than 30 boot seconds after the last granting call was sent, without renewal. | Both control changes and the post-step d2 change on each release. | shown |
 | Run a no-step control and repeat after the server wall clock jumps forward past the promise’s stated end. | `ctrl` and the post-step d2 row in `fwd` on each release. | shown |
-| Change each watched object and the parent’s access list separately. | Under the controller's ruling, open to independent review, the preceding sentence names the watched objects. The runs changed d1, d2, c1 and the parent's access list separately. The script also sampled status for an extra child and for the read-only volume's root, directory and child. None of these was changed on its own; the read-only ones were covered by the volume release. | shown |
+| Change each watched object and the parent’s access list separately. | The controller's ruling was open to independent review and GLM accepted it. The preceding sentence names d1, d2 and c1. The runs changed all three and the parent's access list separately. The script also watched an extra child and the read-only volume's root, directory and child. The read-only objects were covered by the release. | shown |
 | Repeat with a volume release. | Each `scope` release drew a volume break with three watched grants in scope. | shown |
 | Record the break tuples and whether each promise covers the object, other objects or the volume. | These tuples show exact-object breaks and a whole-volume release. The child change drew no parent or sibling tuple. Wider scope remains open. | shown |
-| Qualify only the evidenced forms and word range. | The samples bound a candidate entry. Evidence review and the WT3 entry must fix its admitted forms and range. | belongs to code |
+| Qualify only the evidenced forms and word range. | The review covers the sample bounds. The WT3 entry must enforce the admitted forms and range. | belongs to code |
 | An out-of-range word retains nothing. | KN6 must exercise zero, negative and both adjacent out-of-range words on the combined revision. | belongs to code |
 | If a forward jump makes the server forget promises, the reviewed result records that residual or closes the trial. | Both releases still broke the tested promise after the jump, so the condition did not arise. | no measurement asked |
 | Show checked boot conversion and refusal at equality at local claim. | [Wire-time T2, T3 and T7](../specs/wire-time.md#105-acceptance-cases) and [first mount KN2 and KN6](../specs/first-read-only-mount.md#kept-directory-names) on the combined revision. | belongs to code |
 | Measure backward steps, exact expiry and clock-time words before relying on promises for longer. | Condition for longer reliance. See [wire-time Q1](../specs/wire-time.md#13-open-questions). | no measurement asked |
 
-Every measurement sentence of gate 2 is now shown. The gate opens only
-when this record is reviewed and the code sentences are proved on the
-combined revision.
+Every measurement sentence of gate 2 is shown and has had an independent
+read. Landing this record leaves gate 2 closed until the code requirements
+are proved on the combined revision.
 
 ## Limits
 
@@ -154,5 +154,40 @@ expiry, lost break or backward step in these cases. The sample also
 leaves open other reply forms and words, signedness, the response of
 fresh grants to a wall-clock step, and behavior on other paths or
 releases. The documented sample range supplies no lifetime guarantee.
+
+## Review
+
+- **Authors.** `codex:gpt-6.2-sol` wrote the measurement record and
+  specification updates in `1ef1a80e`. `claude-code:claude-opus-5-6`
+  made the two fixes in `0d70644a`. Codex added this review section.
+- **Independent first seat, security and whole-change read.**
+  `glm:glm-5.3`, max effort, reviewed `1ef1a80e`. Blame at `0d70644a`
+  and the blamed commits' writing trailers show no GLM writing in the
+  record, evidence, licence annotation, ADR gate or edited callback and
+  wire-time sections.
+- **Second seat.** `gemini:gemini-4-neon-high`, high effort, by the
+  fallback in [workflow §2, “The second seat”](../workflow.md#2-roles-and-lanes).
+  Gemini was the second table reader. It wrote none of the text in this
+  change.
+
+| Seat and scope | Verdict |
+|---|---|
+| GLM, `1ef1a80e` | PASS 0/0/3, SECURITY PASS, WHOLE CHANGE PASS. The controller's ruling on “each watched object” was ACCEPTED. |
+| GLM, `0d70644a` and this review section | @@GLM2@@ |
+| Gemini, second seat | @@NEON@@ |
+
+Counts are blockers, majors and minors.
+
+| Finding at `1ef1a80e` | Disposition |
+|---|---|
+| Minor. The gate row omitted the watched read-only root, directory and child. | Fixed in `0d70644a`. The row now names them and their volume release. |
+| Minor. The record called both readers independent without saying one wrote the record. | Fixed in `0d70644a`. The method now discloses the author's role. GLM independently reproduced all 22 readings. |
+| Minor. The review read a dash as the call value for the type 13 packets. | Refuted by the published table. Lines 53–58 put the dash in connection and print zero in call and serial. [new-base.txt](evidence/41-promise/new-base.txt) |
+
+GLM checked the full diff and recomputed the results from the reduced
+tables. The review had no raw captures. The sequence in which the fetch
+columns were added and the readers' prior agreement are reported by the
+lab record. The type 13 reading rests on the packet fields in the tables
+and the reading rule.
 
 Written by codex:gpt-6.2-sol.
