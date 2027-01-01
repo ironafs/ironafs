@@ -634,7 +634,7 @@ fn text_fetch_checks_kind_execute_extent_and_version_and_keeps_ordinary_links() 
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
 }
 
-fn assert_finished(
+pub(super) fn assert_finished(
     rig: &Rig,
     mount: &mut Runner<'_, '_>,
     handle: &HandleCap,

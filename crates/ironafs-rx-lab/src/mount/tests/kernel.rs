@@ -21,8 +21,8 @@ use crate::mount::linux::{
 
 use super::{
     BINDING, CapturedChild, Command, Core, Device, Duration, GID, Stdio, UID, bounded_output,
-    bounded_output_while, env, io, serve, test_command, thread, validate_cut_off_diagnostic,
-    verify_detached_before_end,
+    bounded_output_while, env, io, serve_prepared, test_command, thread,
+    validate_cut_off_diagnostic, verify_detached_before_end,
 };
 
 mod acceptance;
@@ -428,11 +428,19 @@ impl Device for KernelDevice {
     }
 
     fn send(&self, reply: &[u8]) -> io::Result<usize> {
+        let stale = reply.get(4..8) == Some(&(-116_i32).to_le_bytes());
+        if stale {
+            assert!(self.fixture.signals.join("closed").exists());
+        }
         if self.hold_write && reply.len() == 16 {
             self.fixture.mark("writing");
             self.fixture.wait_for("write-released");
         }
-        self.file.send(reply)
+        let written = self.file.send(reply)?;
+        if stale && written == reply.len() {
+            self.fixture.mark("stale");
+        }
+        Ok(written)
     }
 }
 
@@ -463,6 +471,8 @@ fn serving_case() {
         _ => {}
     });
     let action = env::var(ACTION).unwrap();
+    core.stop_at_check = (action == "owner-refusal").then_some(super::StopCause::OwnerRefusal);
+    core.on_stop = |_| Fixture::paths().mark("closed");
     let hold_write = action == "held-write";
     let interval = if matches!(action.as_str(), "self-open" | "held-write") {
         Duration::from_secs(2)
@@ -474,11 +484,14 @@ fn serving_case() {
         fixture: Fixture::paths(),
         hold_write,
     };
-    serve(
+    let account = ironafs_budget::Account::new(ironafs_budget::PROCESS_BYTES);
+    let watchdog = super::WatchdogStorage::new(&account).unwrap();
+    serve_prepared(
         device,
         interval,
-        &mut core,
-        |core, device| {
+        &watchdog,
+        super::Serving::Blocking,
+        |device| {
             fs::write(
                 fixture.signals.join("child-pid"),
                 std::process::id().to_string(),
@@ -489,9 +502,8 @@ fn serving_case() {
                 fixture.wait_for("refuse-start");
                 return Err(io::Error::from(io::ErrorKind::TimedOut).into());
             }
-            Ok(serve_direct_blocking(device, core, BINDING)?)
+            Ok(serve_direct_blocking(device, &mut core, BINDING)?)
         },
-        |_| fixture.mark("closed"),
     );
 }
 
@@ -674,13 +686,19 @@ fn helper_ends_self_open() {
 #[ignore = "requires root and fixture-owned private Linux mount and PID namespaces"]
 fn outside_unmount() {
     let fixture = Fixture::new();
-    for action in ["idle", "busy"] {
-        for name in ["starting", "answering", "closed"] {
+    for action in ["idle", "busy", "owner-refusal"] {
+        for name in ["starting", "answering", "closed", "stale"] {
             let _ = fs::remove_file(fixture.signals.join(name));
         }
         let parent = fixture.parent(action);
         fixture.wait_for("starting");
         let reader = fixture.stat();
+        if action == "owner-refusal" {
+            fixture.wait_for("stale");
+            assert_client_failed(&request_output(reader));
+            assert_eq!(parent_status(parent), 1);
+            continue;
+        }
         if action == "busy" {
             fixture.wait_for("answering");
         } else {

@@ -120,8 +120,8 @@ fn policy_or_veto_ends_mount() {
         );
         assert_eq!(answer.outcome.unwrap_err(), VfsError::Stale, "{closing:?}");
         assert!(mount.stop, "answer did not latch {closing:?}");
-        assert_eq!(mount.check(HeldReply::Answer), Ok(()));
-        mount.settle(SettledReply::Accepted { entries: 0 });
+        assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
+        mount.settle(SettledReply::NotAccepted);
         // Exercise end's check as if the refusal had first arrived at settlement.
         mount.stop = false;
         assert!(mount.end(), "{closing:?}");
@@ -140,6 +140,25 @@ impl<'owner, D: Datagram> MountRunner<'_, 'owner, D> {
 
     pub(crate) fn test_last_ids(&self) -> (u64, u64, u64) {
         self.tables.test_last_ids()
+    }
+}
+
+impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
+    pub(crate) fn test_held_read(
+        owner: &'a mut Owner<'owner, D>,
+        random: &'a SeededRng,
+        deadline: Deadline,
+        check: crate::owner::ReadCheck,
+    ) -> Self {
+        let mut mount = runner(owner, random);
+        mount.arrive(RequestId(1)).unwrap();
+        let active = mount.request.as_mut().unwrap();
+        active.deadline = Some(deadline);
+        active.stage = Stage::Answered {
+            local_refusal: false,
+        };
+        active.check = Some(ReadFence::Legacy(check));
+        mount
     }
 }
 

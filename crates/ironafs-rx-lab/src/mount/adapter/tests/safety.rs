@@ -7,7 +7,9 @@ use ironafs_budget::PROCESS_BYTES;
 
 use super::*;
 use crate::mount::{
-    ServeError, WatchdogStorage, close_owner, serve_idle, serve_prepared,
+    ServeError, WatchdogStorage,
+    helper::Serving,
+    serve_idle, serve_prepared,
     tests::{CapturedChild, bounded_output, test_command},
 };
 
@@ -418,11 +420,15 @@ struct ExitDevice<'a> {
     closed: &'a AtomicUsize,
     frames: Mutex<VecDeque<io::Result<Vec<u8>>>>,
     fail_write: bool,
+    fail_closing: Option<&'a SeededClock>,
 }
 
 impl Device for ExitDevice<'_> {
     fn receive(&self, out: &mut [u8]) -> io::Result<usize> {
         let Some(bytes) = lock(&self.frames).pop_front().transpose()? else {
+            if let Some(clock) = self.fail_closing {
+                clock.set_failing(ironafs_time::ClockKind::Awake, true);
+            }
             return Ok(0);
         };
         out[..bytes.len()].copy_from_slice(&bytes);
@@ -456,20 +462,21 @@ fn guarded_exit_child() {
     let (mode, ending) = case.split_once('/').unwrap();
     let mut frames = VecDeque::from([Ok(init(7, 23))]);
     match ending {
-        "eof" => {}
+        "eof" | "closing-failed" => {}
         "read" => frames.push_back(Err(io::Error::from_raw_os_error(13))),
         "write" => frames.push_back(Ok(frame(25, 2, 1, &[0; 24]))),
         "init" => frames[0] = Ok(init(7, 22)),
         _ => panic!("unknown exit case"),
     }
     let closed = AtomicUsize::new(0);
+    let clock = SeededClock::from_seed(4);
     let device = ExitDevice {
         closed: &closed,
         frames: Mutex::new(frames),
         fail_write: ending == "write",
+        fail_closing: (ending == "closing-failed").then_some(&clock),
     };
     let account = Account::new(PROCESS_BYTES);
-    let clock = SeededClock::from_seed(4);
     let random = SeededRng::new(9);
     let cell = CellName::new(b"model.invalid").unwrap();
     let link = IdleLink {
@@ -496,19 +503,42 @@ fn guarded_exit_child() {
         let _ordinary = account
             .reserve(account.ceiling() - account.reserved())
             .unwrap();
-        serve_prepared(
-            device,
-            interval,
-            &watchdog,
-            &mut owner,
-            blocking_run(model_config(UID), None, &random, storage, || {}),
-            |owner| {
-                close_owner(owner);
-                closed.fetch_add(1, Ordering::Relaxed);
-            },
-        );
+        serve_prepared(device, interval, &watchdog, Serving::Blocking, |device| {
+            let runner =
+                start(&mut owner, model_config(UID), None, &random).map_err(ServeError::Setup)?;
+            let ended = run_blocking_prepared(device, runner, IdleLink::close, storage)?;
+            assert_eq!(closed.load(Ordering::Relaxed), 1);
+            assert_eq!(owner.closing_clean(), ending != "closing-failed");
+            assert_eq!(ended.stopped.closing_clean, owner.closing_clean());
+            if ending == "closing-failed" {
+                clock.set_failing(ironafs_time::ClockKind::Awake, false);
+                assert_eq!(
+                    owner.open(
+                        ironafs_client::Server::Location,
+                        ENDPOINTS[0],
+                        ServiceId(52),
+                        &ironafs_rx::NullClass,
+                    ),
+                    Err(ironafs_rx::RpcError::NotSent(
+                        ironafs_rx::NotSentCause::Closed
+                    )),
+                );
+            }
+            Ok(ended)
+        });
     })
     .unwrap();
+}
+
+#[test]
+fn blocking_process_cannot_succeed_after_failed_final_closing() {
+    let mut command = test_command("mount::adapter::tests::safety::guarded_exit_child");
+    command.env(EXIT_CASE, "blocking/closing-failed");
+    let child = CapturedChild::spawn_in(&std::env::temp_dir(), &mut command, true, true);
+    let output = bounded_output(child);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.ends_with(b"device dropped\n"), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("closing clean: false"));
 }
 
 #[test]

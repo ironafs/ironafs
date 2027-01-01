@@ -367,7 +367,7 @@ fn pair(requests: impl IntoIterator<Item = Vec<u8>>) -> (TestDevice, TestCore) {
     )
 }
 
-fn serve_pair(device: &TestDevice, core: &mut TestCore) -> Result<Ended, DriverError> {
+fn serve_pair(device: &TestDevice, core: &mut TestCore) -> Result<DirectEnded, DriverError> {
     serve_direct_blocking(device, core, core.binding)
 }
 
@@ -403,8 +403,8 @@ fn late_interrupt_ignored() {
         access_frame(upper, 1, UID, 0),
     ]);
     assert_eq!(
-        serve_pair(&device, &mut core).unwrap().reason,
-        EndReason::Eof
+        serve_pair(&device, &mut core).unwrap().stopped.cause,
+        StopCause::DeviceEnd
     );
     assert_eq!(
         headers(&device),
@@ -437,7 +437,9 @@ fn late_interrupt_ignored() {
             Write(upper),
             Settle(Settled::Accepted { entries: 0 }),
             End,
-            Receive
+            Receive,
+            Arm,
+            Close(StopCause::DeviceEnd),
         ]
     );
 }
@@ -494,13 +496,15 @@ fn unclear_write_ends_mount() {
                 core.checks.insert(3, VfsError::TimedOut);
             }
             device.fault = Some((target, fault));
-            let result = serve_pair(&device, &mut core);
+            let ended = serve_pair(&device, &mut core).unwrap();
+            assert!(!ended.writes_accepted);
+            let result = ended.error;
             match fault {
                 WriteFault::Error(number) => assert!(
-                    matches!(result, Err(DriverError::Send(error)) if error.raw_os_error() == Some(number))
+                    matches!(result, Some(DriverError::Send(error)) if error.raw_os_error() == Some(number))
                 ),
                 WriteFault::Interrupted => assert!(
-                    matches!(result, Err(DriverError::Send(error)) if error.kind() == io::ErrorKind::Interrupted)
+                    matches!(result, Some(DriverError::Send(error)) if error.kind() == io::ErrorKind::Interrupted)
                 ),
                 WriteFault::Short | WriteFault::Long => {
                     let length = headers(&device).last().unwrap().0 as usize;
@@ -510,20 +514,34 @@ fn unclear_write_ends_mount() {
                         length + 1
                     };
                     assert!(
-                        matches!(result, Err(DriverError::ShortSend { expected, written }) if expected == length && written == count)
+                        matches!(result, Some(DriverError::ShortSend { expected, written }) if expected == length && written == count)
                     );
                 }
             }
             assert_eq!(lock(&device.pending).len(), if step == 0 { 3 } else { 1 });
             let events = lock(&device.events);
-            let tail = if (1..=4).contains(&step) {
+            let tail = if step == 7 {
+                vec![
+                    Event::Arm,
+                    Event::Close(StopCause::Destroy),
+                    Event::Write(target),
+                    Event::End,
+                ]
+            } else if (1..=4).contains(&step) {
                 vec![
                     Event::Write(target),
                     Event::Settle(Settled::NotAccepted),
+                    Event::Arm,
                     Event::End,
+                    Event::Close(StopCause::UnacceptedWrite),
                 ]
             } else {
-                vec![Event::Write(target), Event::End]
+                vec![
+                    Event::Write(target),
+                    Event::Arm,
+                    Event::End,
+                    Event::Close(StopCause::UnacceptedWrite),
+                ]
             };
             assert!(
                 events.ends_with(&tail),
@@ -531,7 +549,10 @@ fn unclear_write_ends_mount() {
             );
         }
     }
+}
 
+#[test]
+fn short_open_write_does_not_record_the_new_handle() {
     let (mut device, mut core) = pair([]);
     device.fault = Some((3, WriteFault::Short));
     let account = Account::new(PROCESS_BYTES);
@@ -1134,19 +1155,120 @@ fn f97f_receive_end_and_error_preserve_an_observed_stop() {
 }
 
 #[test]
-fn blocking_check_stop_settles_the_discarded_answer() {
-    let (device, mut core) = pair([default_init_frame(), access_frame(2, 1, UID, 0)]);
-    core.stop_on_check = Some((2, StopCause::Signal, false));
-    assert_eq!(
-        serve_pair(&device, &mut core).unwrap().reason,
-        EndReason::CoreStopped
-    );
-    assert_eq!(headers(&device), [(80, 0, 1)]);
-    assert!(lock(&device.events).ends_with(&[
-        Event::Check(Held::Answer),
-        Event::Settle(Settled::NotAccepted),
-        Event::End,
-    ]));
+fn blocking_check_stop_closes_before_the_owed_write() {
+    for (request, held) in [
+        (access_frame(2, 1, UID, 0), Held::Answer),
+        (open_frame(2, FILE, UID, 0), Held::Error),
+    ] {
+        let (device, mut core) = pair([default_init_frame(), request]);
+        core.stop_on_check = Some((2, StopCause::OwnerRefusal, false));
+        let binding = core.binding;
+        let account = Account::new(PROCESS_BYTES);
+        let mut storage = DirectStorage::new(&account).unwrap();
+        // Exhaust the driver's handle numbers so OPEN encodes a local Busy.
+        storage.handles.next = None;
+        let ended = serve_direct_blocking_prepared(&device, &mut core, binding, storage).unwrap();
+        assert_eq!(ended.stopped.cause, StopCause::OwnerRefusal);
+        let events = lock(&device.events);
+        let close = events
+            .iter()
+            .position(|event| *event == Event::Close(StopCause::OwnerRefusal));
+        let write = events
+            .iter()
+            .position(|event| *event == Event::Write(2))
+            .unwrap();
+        assert!(close.is_some_and(|close| close < write), "{events:?}");
+        assert!(events.ends_with(&[
+            Event::Check(held),
+            Event::Arm,
+            Event::Close(StopCause::OwnerRefusal),
+            Event::Settle(Settled::NotAccepted),
+            Event::Write(2),
+            Event::End,
+        ]));
+        assert_eq!(headers(&device), [(80, 0, 1), (16, -116, 2)]);
+    }
+}
+
+#[test]
+fn blocking_destroy_and_refused_init_write_after_close() {
+    for (frames, cause, id) in [
+        (
+            vec![default_init_frame(), destroy_frame(2)],
+            StopCause::Destroy,
+            2,
+        ),
+        (vec![init_frame(1, 22, 0, 0)], StopCause::RefusedInit, 1),
+        (
+            vec![frame(26, 1, 0, 0, &7_u32.to_le_bytes())],
+            StopCause::RefusedInit,
+            1,
+        ),
+    ] {
+        let (device, mut core) = pair(frames);
+        let _ = serve_pair(&device, &mut core);
+        let events = lock(&device.events);
+        let close = events
+            .iter()
+            .position(|event| *event == Event::Close(cause));
+        let write = events
+            .iter()
+            .position(|event| *event == Event::Write(id))
+            .unwrap();
+        assert!(
+            close.is_some_and(|close| close < write),
+            "{cause:?}: {events:?}"
+        );
+    }
+}
+
+#[test]
+fn owed_stop_write_keeps_the_first_driver_error() {
+    let (mut device, mut core) = pair([frame(26, 1, 0, 0, &7_u32.to_le_bytes())]);
+    device.fault = Some((1, WriteFault::Error(5)));
+    let ended = serve_pair(&device, &mut core).unwrap();
+    assert_eq!(ended.stopped.cause, StopCause::RefusedInit);
+    assert_eq!(headers(&device), [(16, -5, 1)]);
+    assert!(!ended.writes_accepted);
+    assert!(matches!(
+        ended.error,
+        Some(DriverError::MalformedInit(Malformed::InitBody))
+    ));
+
+    let (mut device, mut core) = pair([default_init_frame(), destroy_frame(2)]);
+    device.fault = Some((2, WriteFault::Error(5)));
+    let ended = serve_pair(&device, &mut core).unwrap();
+    assert_eq!(ended.stopped.cause, StopCause::Destroy);
+    assert_eq!(headers(&device), [(80, 0, 1), (16, 0, 2)]);
+    assert!(!ended.writes_accepted);
+    assert!(matches!(
+        ended.error,
+        Some(DriverError::Send(error)) if error.raw_os_error() == Some(5)
+    ));
+}
+
+#[test]
+fn blocking_observes_stop_before_local_write_and_after_claimed_write() {
+    for claimed in [false, true] {
+        let request = if claimed {
+            access_frame(2, 1, UID, 0)
+        } else {
+            statfs_frame(2, 1)
+        };
+        let (mut device, mut core) = pair([default_init_frame(), request, statfs_frame(3, 1)]);
+        if claimed {
+            device.stop_on_write = Some((2, StopCause::Signal));
+        } else {
+            device.stop_on_receive = Some((2, StopCause::Signal));
+        }
+        let _ = serve_pair(&device, &mut core);
+        assert_eq!(
+            headers(&device),
+            [(80, 0, 1), (16, if claimed { 0 } else { -4 }, 2)]
+        );
+        assert_eq!(lock(&device.pending).len(), 1);
+        assert!(!lock(&device.events).contains(&Event::Turn));
+    }
 }
 
 #[test]
@@ -1230,8 +1352,8 @@ fn f98a_claimed_reply_is_written_and_settled_before_stop() {
 fn loop_ends() {
     let (device, mut core) = pair([default_init_frame()]);
     assert_eq!(
-        serve_pair(&device, &mut core).unwrap().reason,
-        EndReason::Eof
+        serve_pair(&device, &mut core).unwrap().stopped.cause,
+        StopCause::DeviceEnd
     );
     assert_eq!(core.ends, 1);
     for number in [2, 19, 5] {
@@ -1239,10 +1361,10 @@ fn loop_ends() {
         lock(&device.pending).insert(1, Err(io::Error::from_raw_os_error(number)));
         let result = serve_pair(&device, &mut core);
         if number == 19 {
-            assert_eq!(result.unwrap().reason, EndReason::DeviceGone);
+            assert_eq!(result.unwrap().stopped.cause, StopCause::DeviceEnd);
         } else {
             assert!(
-                matches!(result, Err(DriverError::Receive(error)) if error.raw_os_error() == Some(number))
+                matches!(result.unwrap().error, Some(DriverError::Receive(error)) if error.raw_os_error() == Some(number))
             );
         }
         assert_eq!(lock(&device.pending).len(), 1);
@@ -1257,7 +1379,7 @@ fn loop_ends() {
     ]);
     lock(&device.pending).push_front(Err(io::ErrorKind::Interrupted.into()));
     let ended = serve_pair(&device, &mut core).unwrap();
-    assert_eq!(ended.reason, EndReason::Destroy);
+    assert_eq!(ended.stopped.cause, StopCause::Destroy);
     assert_eq!(ended.negotiated.unwrap().minor(), 23);
     assert_eq!(headers(&device), [(20, 0, 1), (80, 0, 2), (16, 0, 3)]);
     assert_eq!(lock(&device.replies)[0][16..], 7u32.to_le_bytes());
@@ -1274,6 +1396,8 @@ fn loop_ends() {
             Event::Ready(23),
             Event::End,
             Event::Receive,
+            Event::Arm,
+            Event::Close(StopCause::Destroy),
             Event::Write(3),
             Event::End,
         ]
@@ -1285,15 +1409,24 @@ fn loop_ends() {
         (frame(26, 1, 0, 0, &7u32.to_le_bytes()), -5),
     ] {
         let (device, mut core) = pair([init, default_init_frame()]);
-        let result = serve_pair(&device, &mut core);
+        let ended = serve_pair(&device, &mut core).unwrap();
         assert!(match errno {
-            -71 => matches!(result, Err(DriverError::InitRefused { .. })),
-            _ => matches!(result, Err(DriverError::MalformedInit(Malformed::InitBody))),
+            -71 => matches!(ended.error, Some(DriverError::InitRefused { .. })),
+            _ => matches!(
+                ended.error,
+                Some(DriverError::MalformedInit(Malformed::InitBody))
+            ),
         });
         assert_eq!(headers(&device), [(16, errno, 1)]);
         assert_eq!(
             *lock(&device.events),
-            [Event::Receive, Event::Write(1), Event::End]
+            [
+                Event::Receive,
+                Event::Arm,
+                Event::Close(StopCause::RefusedInit),
+                Event::Write(1),
+                Event::End
+            ]
         );
     }
 
@@ -1304,8 +1437,8 @@ fn loop_ends() {
         let (device, mut core) = pair([default_init_frame(), request, statfs_frame(3, 1)]);
         core.stop_after = Some((2, StopCause::OwnerRefusal));
         assert_eq!(
-            serve_pair(&device, &mut core).unwrap().reason,
-            EndReason::CoreStopped
+            serve_pair(&device, &mut core).unwrap().stopped.cause,
+            StopCause::OwnerRefusal
         );
         let expected = if has_reply {
             vec![(80, 0, 1), (16, 0, 2)]
@@ -1398,8 +1531,8 @@ fn full_handle_map_refuses_open_until_release() {
         ]);
     let (device, mut core) = pair(requests);
     assert_eq!(
-        serve_pair(&device, &mut core).unwrap().reason,
-        EndReason::Eof
+        serve_pair(&device, &mut core).unwrap().stopped.cause,
+        StopCause::DeviceEnd
     );
     let expected = [(80, 0, 1)]
         .into_iter()
@@ -1438,10 +1571,7 @@ fn exhausted_handle_numbers_refuse_open_after_release() {
         release_frame(4, FILE, u64::MAX),
         open_frame(5, FILE, UID, 0),
     ] {
-        assert_eq!(
-            state.serve_frame(&device, &mut core, &request).unwrap(),
-            None
-        );
+        state.serve_frame(&device, &mut core, &request).unwrap();
     }
     assert_eq!(
         headers(&device),
@@ -1532,6 +1662,8 @@ fn readlink_attests_and_forwards_node_before_refusal() {
             Settle(Settled::Accepted { entries: 0 }),
             End,
             Receive,
+            Arm,
+            Close(StopCause::DeviceEnd),
         ]
     );
 }
@@ -1553,6 +1685,8 @@ fn statfs_is_refused_without_core_work() {
             Write(2),
             End,
             Receive,
+            Arm,
+            Close(StopCause::DeviceEnd),
         ]
     );
 }
@@ -1584,6 +1718,8 @@ fn batch_forget_forwards_each_record_without_arrival_or_reply() {
             Forget(NodeId(DIR), 7),
             End,
             Receive,
+            Arm,
+            Close(StopCause::DeviceEnd),
         ]
     );
 }
@@ -1668,7 +1804,7 @@ fn frame_error_ends_without_reply_or_another_receive() {
     ] {
         let (device, mut core) = pair([default_init_frame(), frame, access_frame(3, 1, UID, 0)]);
         assert!(
-            matches!(serve_pair(&device, &mut core), Err(DriverError::Frame(found)) if found == error)
+            matches!(serve_pair(&device, &mut core).unwrap().error, Some(DriverError::Frame(found)) if found == error)
         );
         assert_eq!(headers(&device), [(80, 0, 1)]);
         assert_eq!(lock(&device.pending).len(), 1);
@@ -1680,8 +1816,8 @@ fn request_before_init_gets_eio_and_can_negotiate() {
     use Event::*;
     let (device, mut core) = pair([getattr_frame(2, FILE, UID, None), default_init_frame()]);
     assert_eq!(
-        serve_pair(&device, &mut core).unwrap().reason,
-        EndReason::Eof
+        serve_pair(&device, &mut core).unwrap().stopped.cause,
+        StopCause::DeviceEnd
     );
     assert_eq!(headers(&device), [(16, -5, 2), (80, 0, 1)]);
     assert_eq!(
@@ -1695,6 +1831,8 @@ fn request_before_init_gets_eio_and_can_negotiate() {
             Ready(46),
             End,
             Receive,
+            Arm,
+            Close(StopCause::DeviceEnd),
         ]
     );
 }
@@ -1708,13 +1846,23 @@ fn second_init_gets_eio_and_ends_serving() {
         access_frame(3, 1, UID, 0),
     ]);
     assert!(matches!(
-        serve_pair(&device, &mut core),
-        Err(DriverError::MalformedInit(Malformed::InitAgain))
+        serve_pair(&device, &mut core).unwrap().error,
+        Some(DriverError::MalformedInit(Malformed::InitAgain))
     ));
     assert_eq!(headers(&device), [(80, 0, 1), (16, -5, 2)]);
     assert_eq!(
         *lock(&device.events),
-        [Receive, Write(1), Ready(46), End, Receive, Write(2), End,]
+        [
+            Receive,
+            Write(1),
+            Ready(46),
+            End,
+            Receive,
+            Arm,
+            Close(StopCause::RefusedInit),
+            Write(2),
+            End
+        ]
     );
     assert_eq!(lock(&device.pending).len(), 1);
 }
@@ -1802,8 +1950,8 @@ fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
     core.outcomes.insert(3, Ok(VfsReply::Attributes(neg_file)));
 
     assert_eq!(
-        serve_pair(&device, &mut core).unwrap().reason,
-        EndReason::Eof
+        serve_pair(&device, &mut core).unwrap().stopped.cause,
+        StopCause::DeviceEnd
     );
 
     assert_eq!(
@@ -1871,6 +2019,8 @@ fn negative_lookup_and_getattr_refuse_with_eio_and_keep_serving() {
             Settle(Settled::Accepted { entries: 1 }),
             End,
             Receive,
+            Arm,
+            Close(StopCause::DeviceEnd),
         ]
     );
 }

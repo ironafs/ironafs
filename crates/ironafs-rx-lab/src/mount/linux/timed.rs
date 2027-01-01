@@ -185,6 +185,7 @@ pub(super) fn serve_lab_mode<const KEEP_ROUTES: bool>(
                 config,
                 lab.second_volume(),
                 || limit.check(),
+                Link::close,
             )
         });
     }

@@ -724,6 +724,12 @@ impl ModelLink {
     pub fn models(&self) -> Rc<RefCell<Models>> {
         Rc::clone(&self.models)
     }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn close(&mut self) {
+        self.replies.clear();
+        self.queued = 0;
+    }
 }
 
 impl Datagram for ModelLink {

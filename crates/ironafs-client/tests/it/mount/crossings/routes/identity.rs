@@ -11,8 +11,13 @@ pub(super) fn directory_cookie(
     handle: &HandleCap,
     node: NodeId,
 ) -> Cookie {
-    let (status, data) = rig.directory(if node == ROOT { 21 } else { 31 });
-    rig.script.would_block();
+    let root = node == ROOT;
+    let (status, data) = rig.directory(if root { 21 } else { 31 });
+    if root {
+        rig.script.would_block();
+    } else {
+        edge(rig, false);
+    }
     rig.fs(&status);
     rig.fs(&data);
     let page = listing(rig.page(mount, handle, node, Cookie::START));
@@ -117,20 +122,7 @@ fn second_name_hit_finishes_only_the_open_with_old_values() {
         edge(&rig, false);
         rig.fs(&rig.directory(31).0);
         let old = rig.open_prepared_directory(&mut mount, node);
-        rig.script.would_block();
-        queue_holder(&rig, TARGET);
-        rig.fs(&rig.directory(31).0);
-        rig.fs(&rig.directory(31).0);
-        rig.fs(&rig.directory(31).1);
-        let page = listing(rig.page(&mut mount, &old, node, Cookie::START));
-        let cookie = page.entries().last().unwrap().next;
-        finish(
-            &mut mount,
-            HeldReply::Answer,
-            SettledReply::Accepted {
-                entries: page.entries().len(),
-            },
-        );
+        let cookie = directory_cookie(&rig, &mut mount, &old, node);
 
         rig.time.advance(Duration::from_secs(28));
         rig.location(&rig.frames.replies[0], Some(&rig.frames.replies[1]));
@@ -155,20 +147,7 @@ fn second_name_hit_finishes_only_the_open_with_old_values() {
         assert!(!mount.end());
 
         let before = rig.calls().len();
-        refused(rig.page(&mut mount, &old, node, cookie), VfsError::Stale);
-        finish(&mut mount, HeldReply::Answer, ACCEPTED);
-        assert_eq!(rig.calls().len(), before);
-        assert_eq!(
-            (
-                rig.page(&mut mount, &old, node, Cookie::START)
-                    .outcome
-                    .err(),
-                rig.calls().len()
-            ),
-            (Some(VfsError::Stale), before),
-            "finished handle refuses START without a call",
-        );
-        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        matrix::assert_finished(&rig, &mut mount, &old, node, Some(cookie));
 
         edge(&rig, false);
         rig.fs(&rig.directory(31).0);

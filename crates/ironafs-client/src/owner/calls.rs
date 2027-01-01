@@ -811,7 +811,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             &[plan.clone(), result.clone()],
             cancel,
             PublicationEnd::Data,
-            None,
+            (None, None),
             |now, _, _, _| rights(now),
             value,
         )
@@ -824,14 +824,14 @@ impl<'a, D: Datagram> Owner<'a, D> {
         tickets: &[Ticket],
         cancel: &dyn Watch,
         end: PublicationEnd,
-        volume: Option<VolumeId>,
+        (volume, deadline): (Option<VolumeId>, Option<Deadline>),
         rights: impl FnOnce(Stamp, Option<Context<'a>>, Local, Connection<'a>) -> bool,
         value: T,
     ) -> Result<T, PublishError> {
         self.used = true;
         self.finish_close();
-        self.drain(tickets, cancel, None)?;
-        let (now, link) = self.publication(tickets, cancel, end, volume)?;
+        let drained = self.drain(tickets, cancel, None);
+        let (now, link) = self.publication(tickets, cancel, end, (volume, deadline), drained)?;
         if !rights(now, self.permit(), self.local, link) {
             return Err(PublishError::Rights);
         }
@@ -971,11 +971,21 @@ impl<'a, D: Datagram> Owner<'a, D> {
         tickets: &[Ticket],
         cancel: &dyn Watch,
         end: PublicationEnd,
-        volume: Option<VolumeId>,
+        (volume, deadline): (Option<VolumeId>, Option<Deadline>),
+        drained: Result<(), PublishError>,
     ) -> Result<(Stamp, Connection<'a>), PublishError> {
-        let link = self.publication_fence(tickets, cancel, true)?;
+        let link = drained.and_then(|()| self.publication_fence(tickets, cancel, true));
+        if matches!(link, Err(PublishError::Refused(NotSentCause::Cancelled)))
+            && let Some(deadline) = deadline
+        {
+            self.claim_deadline(deadline)?;
+        }
+        let link = link?;
         let now = self.observe().map_err(PublishError::Refused)?;
         if cancel.is_set() {
+            if let Some(deadline) = deadline {
+                check_time(deadline, now, Duration::ZERO).map_err(PublishError::Refused)?;
+            }
             return Err(PublishError::Refused(NotSentCause::Cancelled));
         }
         check_times(tickets.iter().map(Ticket::time), now).map_err(PublishError::Refused)?;

@@ -180,7 +180,7 @@ fn trial_does_not_retry_a_short_final_device_reply() {
                 assert_eq!(ended.stopped.cause, StopCause::Destroy);
                 assert!(ended.stopped.closing_clean);
                 assert!(!ended.writes_accepted);
-                assert!(crate::mount::idle_exit(ended).is_err());
+                assert!(crate::mount::direct_exit(ended).is_err());
             },
         );
         let writes = lock(&device.writes);
@@ -240,7 +240,7 @@ fn trial_device_hints_require_one_receive_and_signal_wins() {
                         if stopped { StopCause::Signal } else { cause }
                     );
                     assert_eq!(
-                        crate::mount::idle_exit(ended).is_ok(),
+                        crate::mount::direct_exit(ended).is_ok(),
                         !stopped && cause == StopCause::DeviceEnd
                     );
                 });
@@ -385,7 +385,7 @@ fn trial_routes_cold_and_repeat_requests_by_name() {
             None,
             |runner, storage| {
                 let ended = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
-                assert!(crate::mount::idle_exit(ended).is_ok());
+                assert!(crate::mount::direct_exit(ended).is_ok());
             },
         );
         assert_eq!(*lock(&calls), [527, 533].repeat(pairs), "{trial:?}");

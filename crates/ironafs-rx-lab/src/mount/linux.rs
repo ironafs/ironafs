@@ -28,7 +28,8 @@ pub(super) use super::parent::mount_entries_at;
 #[cfg(test)]
 use super::parent::{MountCheck, MountEntry, inspect_mount_table};
 use super::{
-    DETACH_WAIT, HELPER_INTERVAL, WatchdogStorage, adapter, close_owner,
+    DETACH_WAIT, HELPER_INTERVAL, ServeError, WatchdogStorage, adapter, close_owner,
+    helper::Serving,
     nonblocking::{LINUX_O_NONBLOCK, fdinfo_has_nonblocking},
     number,
     parent::{
@@ -214,17 +215,19 @@ fn run_models(
             adapter::model_config(ids.uid),
             second,
             check,
+            ModelLink::close,
         )
     })
 }
 
-fn run_mount(
+fn run_mount<D: Datagram>(
     device: impl Device,
-    owner: Owner<'_, impl Datagram>,
+    owner: Owner<'_, D>,
     account: &Account,
     config: MountConfig<'_>,
     second: Option<&[u8]>,
     check: impl Fn(),
+    close_transport: fn(&mut D),
 ) -> io::Result<Infallible> {
     let watchdog = WatchdogStorage::new(account).map_err(io::Error::other)?;
     let (mut owner, storage) = adapter::prepare(owner, account).map_err(io::Error::other)?;
@@ -232,12 +235,21 @@ fn run_mount(
         device,
         HELPER_INTERVAL,
         &watchdog,
-        &mut owner,
-        adapter::blocking_run(config, second, &SystemRandom, storage, &check),
-        |owner| {
+        Serving::Blocking,
+        |device| {
             check();
-            close_owner(owner);
+            let result = adapter::start(&mut owner, config, second, &SystemRandom)
+                .map_err(ServeError::Setup)
+                .and_then(|runner| {
+                    adapter::run_blocking_prepared(device, runner, close_transport, storage)
+                        .map_err(ServeError::from)
+                });
+            if result.is_err() {
+                device.stopping();
+                close_owner(&mut owner);
+            }
             check();
+            result
         },
     )
 }
