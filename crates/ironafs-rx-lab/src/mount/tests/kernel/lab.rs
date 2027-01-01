@@ -511,22 +511,33 @@ fn cold_and_repeat_listing_count_calls_through_both_programs() {
             assert_eq!(cold_names, repeat_names);
             assert_eq!(cold_names.len(), 10);
             eprintln!("{program} cold {cold:?}, repeat {repeat:?}");
-            // Three status-only requests and two READDIRs (page and EOF)
-            // use five status calls, two fetches and one fitted kind batch.
+            // The page and EOF use two fetches and one fitted kind batch.
+            // The system's ls can add status-only requests. All four listings
+            // must match the ordinary cold status count, with a minimum of five.
+            let (status_calls, cold_pairs, repeat_pairs) = if program == PROGRAM {
+                let status_calls = cold.get(&132).copied().unwrap_or_default();
+                assert!(
+                    status_calls >= 5,
+                    "{program} cold listing has only {status_calls} status calls"
+                );
+                ordinary = Some((cold_names, status_calls));
+                (status_calls, status_calls, status_calls)
+            } else {
+                let (ordinary_names, status_calls) =
+                    ordinary.as_ref().expect("ordinary program runs first");
+                assert_eq!(ordinary_names, &cold_names);
+                (*status_calls, 1, 0)
+            };
             let expected = |pairs| {
-                let mut calls =
-                    std::collections::BTreeMap::from([(132, 5), (65_536, 1), (65_537, 2)]);
+                let mut calls = std::collections::BTreeMap::from([
+                    (132, status_calls),
+                    (65_536, 1),
+                    (65_537, 2),
+                ]);
                 if pairs != 0 {
                     calls.extend([(527, pairs), (533, pairs)]);
                 }
                 calls
-            };
-            let (cold_pairs, repeat_pairs) = if program == PROGRAM {
-                ordinary = Some(cold_names);
-                (5, 5)
-            } else {
-                assert_eq!(ordinary.as_ref(), Some(&cold_names));
-                (1, 0)
             };
             assert_eq!(
                 cold,
