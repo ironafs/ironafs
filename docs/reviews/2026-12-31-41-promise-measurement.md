@@ -131,7 +131,7 @@ and **not shown**.
 | On two server releases record all three promise words from anonymous status and whole-directory replies for two directories and a child, with server and boot times. | Both releases record all three words, clock facts, status and whole fetches for d1 and d2, and child status. | shown |
 | Show the client is told of a change made more than 30 boot seconds after the last granting call was sent, without renewal. | Both control changes and the post-step d2 change on each release. | shown |
 | Run a no-step control and repeat after the server wall clock jumps forward past the promise’s stated end. | `ctrl` and the post-step d2 row in `fwd` on each release. | shown |
-| Change each watched object and the parent’s access list separately. | The controller's ruling was open to independent review and GLM accepted it. The preceding sentence names d1, d2 and c1. The runs changed all three and the parent's access list separately. The script also watched an extra child and the read-only volume's root, directory and child. The read-only objects were covered by the release. | shown |
+| Change each watched object and the parent’s access list separately. | GLM accepted the controller's ruling that the earlier sentence's two directories and one child define the set. The runs separately changed `d1`, `d2`, `c1` and the ACL on parent `q1.rw/p`. Release alone covered `q1.ro.readonly`, `q1.ro.readonly/rd1` and `q1.ro.readonly/rd1/rc1`. The root `q1.rw` (`536870918.1.1`) and extra child `c2` (`536870918.4.6`) had neither change nor release. | shown |
 | Repeat with a volume release. | Each `scope` release drew a volume break with three watched grants in scope. | shown |
 | Record the break tuples and whether each promise covers the object, other objects or the volume. | These tuples show exact-object breaks and a whole-volume release. The child change drew no parent or sibling tuple. Wider scope remains open. | shown |
 | Qualify only the evidenced forms and word range. | The review covers the sample bounds. The WT3 entry must enforce the admitted forms and range. | belongs to code |
@@ -159,9 +159,10 @@ releases. The documented sample range supplies no lifetime guarantee.
 
 - **Authors.** `codex:gpt-6.2-sol` wrote the measurement record and
   specification updates in `1ef1a80e`. `claude-code:claude-opus-5-6`
-  made the two fixes in `0d70644a`. Codex added this review section.
+  made the two fixes in `0d70644a`. Codex added this review section and
+  made the five repairs below.
 - **Independent first seat, security and whole-change read.**
-  `glm:glm-5.3`, max effort, reviewed `1ef1a80e`. Blame at `0d70644a`
+  `glm:glm-5.3`, max effort, uncalibrated on IronAFS. Blame at `0d70644a`
   and the blamed commits' writing trailers show no GLM writing in the
   record, evidence, licence annotation, ADR gate or edited callback and
   wire-time sections.
@@ -173,8 +174,10 @@ releases. The documented sample range supplies no lifetime guarantee.
 | Seat and scope | Verdict |
 |---|---|
 | GLM, `1ef1a80e` | PASS 0/0/3, SECURITY PASS, WHOLE CHANGE PASS. The controller's ruling on “each watched object” was ACCEPTED. |
-| GLM, `0d70644a` and this review section | @@GLM2@@ |
-| Gemini, second seat | @@NEON@@ |
+| GLM, `4d958070` | PASS 0/0/1, SECURITY PASS, WHOLE CHANGE PASS. The minor covered the two unfilled verdicts. |
+| Gemini, `4d958070` | FAIL 0/1/4, SECURITY FAIL, WHOLE CHANGE FAIL. The security failure was the WT3 gate wording. The controller accepted all five findings. |
+| Gemini, check of the repairs | @@NEON2@@ |
+| GLM, check of the specification wording | @@GLM3@@ |
 
 Counts are blockers, majors and minors.
 
@@ -182,7 +185,15 @@ Counts are blockers, majors and minors.
 |---|---|
 | Minor. The gate row omitted the watched read-only root, directory and child. | Fixed in `0d70644a`. The row now names them and their volume release. |
 | Minor. The record called both readers independent without saying one wrote the record. | Fixed in `0d70644a`. The method now discloses the author's role. GLM independently reproduced all 22 readings. |
-| Minor. The review read a dash as the call value for the type 13 packets. | Refuted by the published table. Lines 53–58 put the dash in connection and print zero in call and serial. [new-base.txt](evidence/41-promise/new-base.txt) |
+| Minor. GLM read a dash as the call value for the type 13 packets. | GLM withdrew this as a misreading at `4d958070`. Lines 55–60 put the dash in connection and print zero in call and serial. [new-base.txt](evidence/41-promise/new-base.txt) |
+
+| Gemini finding at `4d958070` | Repair |
+|---|---|
+| Major. WT3 said the conversion gate was open. | WT3 now says it stays closed. |
+| Minor. Callbacks §5.4 point 6 called vnode zero unobserved. | It now cites CB4's read-only release. |
+| Minor. Callbacks §5.1.3 point 2 called w1 a length. | It now says w1 fits a span in seconds. |
+| Minor. The watched-object row omitted `q1.rw` and left `c2` ambiguous. | The row names all nine objects and how each was exercised. |
+| Minor. Two verdicts, the calibration notice and the packet line range needed correction. | Recorded both verdicts, marked GLM max uncalibrated on IronAFS and cited lines 55–60. |
 
 GLM checked the full diff and recomputed the results from the reduced
 tables. The review had no raw captures. The sequence in which the fetch

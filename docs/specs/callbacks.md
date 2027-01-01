@@ -896,12 +896,12 @@ bytes, varying one input at a time (section 13, Q1).
      promise, and reading a value would be a use with no effect allowed.
 2. **The promise record in a fileserver's reply** (handed here unread
    by #65): the sampled anonymous status and whole-directory replies
-   carried three words with w0 = 1, w2 = 2 and lengths in w1 (5.1.4)
-   `[CB4 §12.1: OBSERVED]`. Both exact-object and volume breaks
-   followed this pair of outer words. Their meanings and other values
-   remain open (Q1). A qualified decoder reads the expiry and keeps
-   the other words raw. Until qualification, no code treats a reply
-   as granting a promise (C6, point 4).
+   carried three words with w0 = 1, w2 = 2 and w1 values that fit spans
+   in seconds (5.1.4) `[CB4 §12.1: OBSERVED]`. Both exact-object and
+   volume breaks followed this pair of outer words. Their meanings and
+   other values remain open (Q1). A qualified decoder reads the expiry
+   and keeps the other words raw. Until qualification, no code treats
+   a reply as granting a promise (C6, point 4).
 3. **A read-only volume's promise** covers the whole volume, not one
    file, and any update to the replica breaks it for the whole volume
    `[K3 §4.5: UNVERIFIED]`. So a promise granted for a file in a
@@ -1028,7 +1028,8 @@ and nothing from the request is used beyond what the outcome names
    could be and their cells. An unmatched address selects all cells and
    server scopes for the named ids (C31, row 2). A vnode of 0 or a
    matching whole-volume promise selects the volume's records instead
-   `[OWN]`; whether servers send vnode 0 is MISSING (Q1).
+   `[OWN]`. CB4 observed zero vnode and uniquifier on read-only volume
+   release `[CB4 §12.1: OBSERVED]`. Other cases remain open (Q1).
    A missing node does not hide a fence record. Nodes and presentations
    are used only to notify affected aliases after recording the change.
    A true fence miss counts `break_unknown_fid` and creates nothing.
