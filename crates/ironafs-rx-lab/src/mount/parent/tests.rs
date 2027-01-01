@@ -500,7 +500,7 @@ impl<'a> ParentOps for StubOps<'a> {
     }
 }
 
-struct FailSampleClock<'a> {
+pub(in crate::mount) struct FailSampleClock<'a> {
     inner: &'a SeededClock,
     fail_at: usize,
     stagger_boot_at: Option<(usize, Duration)>,
@@ -510,7 +510,8 @@ struct FailSampleClock<'a> {
 }
 
 impl<'a> FailSampleClock<'a> {
-    fn new(inner: &'a SeededClock, fail_at: usize) -> Self {
+    /// Fails on a one-based sample number, or counts all samples if zero.
+    pub(in crate::mount) fn new(inner: &'a SeededClock, fail_at: usize) -> Self {
         Self {
             inner,
             fail_at,
@@ -536,7 +537,7 @@ impl<'a> FailSampleClock<'a> {
         self
     }
 
-    fn sample_calls(&self) -> usize {
+    pub(in crate::mount) fn sample_calls(&self) -> usize {
         self.samples.load(Ordering::Relaxed)
     }
 }
