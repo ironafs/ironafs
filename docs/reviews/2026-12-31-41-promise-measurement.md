@@ -166,18 +166,19 @@ releases. The documented sample range supplies no lifetime guarantee.
   and the blamed commits' writing trailers show no GLM writing in the
   record, evidence, licence annotation, ADR gate or edited callback and
   wire-time sections.
-- **Second seat.** `gemini:gemini-4-neon-high`, high effort, by the
-  fallback in [workflow §2, “The second seat”](../workflow.md#2-roles-and-lanes).
-  Gemini was the second table reader. It wrote none of the text in this
-  change.
+- **Independent second seat.** `gemini:gemini-4-neon-high`, high effort.
+  Its security verdicts and its check of the repairs are uncalibrated on
+  IronAFS. Gemini was the second table reader. It wrote none of the text
+  in this change, so it is not an author
+  ([workflow §2, “Seats by class”](../workflow.md#seats-by-class)).
 
 | Seat and scope | Verdict |
 |---|---|
 | GLM, `1ef1a80e` | PASS 0/0/3, SECURITY PASS, WHOLE CHANGE PASS. The controller's ruling on “each watched object” was ACCEPTED. |
 | GLM, `4d958070` | PASS 0/0/1, SECURITY PASS, WHOLE CHANGE PASS. The minor covered the two unfilled verdicts. |
 | Gemini, `4d958070` | FAIL 0/1/4, SECURITY FAIL, WHOLE CHANGE FAIL. The security failure was the WT3 gate wording. The controller accepted all five findings. |
-| Gemini, check of the repairs | @@NEON2@@ |
-| GLM, check of the specification wording | @@GLM3@@ |
+| Gemini, check of the repairs | PASS 0/0/2, SECURITY PASS, WHOLE CHANGE PASS, at `3887a6cd`. All five repairs were confirmed. |
+| GLM, check of the specification wording | PASS 0/0/0, SECURITY PASS, WHOLE CHANGE PASS, at `3887a6cd`. |
 
 Counts are blockers, majors and minors.
 
@@ -194,6 +195,14 @@ Counts are blockers, majors and minors.
 | Minor. Callbacks §5.1.3 point 2 called w1 a length. | It now says w1 fits a span in seconds. |
 | Minor. The watched-object row omitted `q1.rw` and left `c2` ambiguous. | The row names all nine objects and how each was exercised. |
 | Minor. Two verdicts, the calibration notice and the packet line range needed correction. | Recorded both verdicts, marked GLM max uncalibrated on IronAFS and cited lines 55–60. |
+
+| Gemini finding at `3887a6cd` | Repair |
+|---|---|
+| Minor. The CB4 row of callbacks §12 did not list §5.4, which now cites it. | The row lists §5.4. |
+| Minor. This section called Gemini's seat a fallback and left its security and repair verdicts without the calibration notice. | Both are corrected above. |
+
+Claude Code made these two repairs after the last verdicts. Nothing else
+changed.
 
 GLM checked the full diff and recomputed the results from the reduced
 tables. The review had no raw captures. The sequence in which the fetch

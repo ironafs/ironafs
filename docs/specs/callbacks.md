@@ -2301,7 +2301,7 @@ This specification's own choices:
 | CB1 | OBSERVED | Reduced client-side stock callback records from the 2026-12-26 UTC closed-lab campaign, windows 002–004, procedure counts and 65538 word classes (12.1 below) | 5.1, 5.5, 10.5, 12.1, 13 |
 | CB2 | OBSERVED | Program's comparison of the prototype's identity answers in the two answer runs of [rx.md](rx.md), 12.1, SR5, 2026-12-26 UTC (12.1 below) | 5.1, 5.5, 9, 10.1, 12.1, 13 |
 | CB3 | OBSERVED | Maintainer's [observe-1 lab record](../reviews/2026-12-28-observe-1.md), 2026-12-28, reduced promise and callback records (12.1 below) | 5.8, 12.1, 13 |
-| CB4 | OBSERVED | [Directory promise measurement](../reviews/2026-12-31-41-promise-measurement.md), 2026-12-31 UTC, reduced grant, break and clock tables (12.1 below) | 5.1.3, 5.1.4, 12.1, 13 |
+| CB4 | OBSERVED | [Directory promise measurement](../reviews/2026-12-31-41-promise-measurement.md), 2026-12-31 UTC, reduced grant, break and clock tables (12.1 below) | 5.1.3, 5.1.4, 5.4, 12.1, 13 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 **What was not used.** No source code, test data, interface definition
