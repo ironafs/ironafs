@@ -19,7 +19,7 @@ use std::{
 use ironafs_budget::{Account, PROCESS_BYTES};
 use ironafs_client::{Datagram, MountConfig, Owner};
 use ironafs_clock::SystemClock;
-use ironafs_fuse::driver::Device;
+use ironafs_fuse::driver::{Device, DirectEnded};
 
 use crate::{SystemRandom, model::ModelLink};
 
@@ -244,14 +244,22 @@ fn run_mount<D: Datagram>(
                     adapter::run_blocking_prepared(device, runner, close_transport, storage)
                         .map_err(ServeError::from)
                 });
-            if result.is_err() {
-                device.stopping();
-                close_owner(&mut owner);
-            }
+            close_on_start_error(device, &mut owner, &result);
             check();
             result
         },
     )
+}
+
+fn close_on_start_error(
+    device: &dyn Device,
+    owner: &mut Owner<'_, impl Datagram>,
+    result: &Result<DirectEnded, ServeError>,
+) {
+    if result.is_err() {
+        device.stopping();
+        close_owner(owner);
+    }
 }
 
 fn check_child_status(status: &str, ids: ChildIds) -> io::Result<()> {

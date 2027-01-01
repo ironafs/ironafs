@@ -7,10 +7,8 @@ use ironafs_budget::PROCESS_BYTES;
 
 use super::*;
 use crate::mount::{
-    ServeError, WatchdogStorage,
-    helper::Serving,
-    serve_idle, serve_prepared,
-    tests::{CapturedChild, bounded_output, test_command},
+    ServeError, WatchdogStorage, helper::Serving, serve_idle, serve_prepared,
+    tests::test_case_output,
 };
 
 const OBSERVED: u64 = 11;
@@ -453,6 +451,7 @@ impl Drop for ExitDevice<'_> {
 }
 
 const EXIT_CASE: &str = "IRONAFS_MOUNT_EXIT_CASE";
+const EXIT_TEST: &str = "mount::adapter::tests::safety::guarded_exit_child";
 
 #[test]
 fn guarded_exit_child() {
@@ -530,16 +529,9 @@ fn guarded_exit_child() {
     .unwrap();
 }
 
-fn guarded_exit_output(case: &str) -> std::process::Output {
-    let mut command = test_command("mount::adapter::tests::safety::guarded_exit_child");
-    command.env(EXIT_CASE, case);
-    let child = CapturedChild::spawn_in(&std::env::temp_dir(), &mut command, true, true);
-    bounded_output(child)
-}
-
 #[test]
 fn blocking_process_cannot_succeed_after_failed_final_closing() {
-    let output = guarded_exit_output("blocking/closing-failed");
+    let output = test_case_output(EXIT_TEST, EXIT_CASE, "blocking/closing-failed");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.ends_with(b"device dropped\n"), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("closing clean: false"));
@@ -550,7 +542,7 @@ fn guarded_wrappers_close_before_dropping_the_device() {
     for mode in ["blocking", "idle"] {
         for ending in ["eof", "read", "write", "init"] {
             let case = format!("{mode}/{ending}");
-            let output = guarded_exit_output(&case);
+            let output = test_case_output(EXIT_TEST, EXIT_CASE, &case);
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(
                 output.status.code(),

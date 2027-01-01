@@ -10,7 +10,7 @@ use ironafs_test_support::{SeededClock, SeededRng, lock};
 use super::*;
 use crate::mount::{
     parent::tests::FailSampleClock,
-    tests::{CapturedChild, TempDir, UID, bounded_output, test_command},
+    tests::{TempDir, UID, test_case_output},
 };
 
 struct StartupDevice<'a> {
@@ -79,11 +79,11 @@ fn refused_start_finishes_closing_before_device_drop() {
             Err(error) => panic!("startup fixture failed: {error}"),
         }
     }
-    let mut command =
-        test_command("mount::linux::tests::refused_start_finishes_closing_before_device_drop");
-    command.env(CHILD, "1");
-    let child = CapturedChild::spawn_in(&std::env::temp_dir(), &mut command, true, true);
-    let output = bounded_output(child);
+    let output = test_case_output(
+        "mount::linux::tests::refused_start_finishes_closing_before_device_drop",
+        CHILD,
+        "1",
+    );
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(
         output

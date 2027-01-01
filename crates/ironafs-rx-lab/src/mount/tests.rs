@@ -690,8 +690,12 @@ fn run_held_grandchild_check(
 }
 
 fn run(case: &str) -> Output {
-    let mut command = test_command("mount::tests::process_case");
-    command.env(CASE, case);
+    test_case_output("mount::tests::process_case", CASE, case)
+}
+
+pub(super) fn test_case_output(test: &str, variable: &str, value: &str) -> Output {
+    let mut command = test_command(test);
+    command.env(variable, value);
     bounded_output(CapturedChild::spawn_in(
         &env::temp_dir(),
         &mut command,

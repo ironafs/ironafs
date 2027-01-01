@@ -29,7 +29,6 @@ use ironafs_time::{BootDeadline, Clock};
 
 use crate::mount::{
     HELPER_INTERVAL, LabMount, RunMode, RunTimes, RunVerdict, ServeError, WatchdogStorage, adapter,
-    close_owner,
     limit::{
         self, ChildEnd, SampleFault, TimedDevice, watch_mark, watch_parent, with_dumps_disabled,
     },
@@ -41,8 +40,8 @@ use crate::mount::{
 use crate::{CALLBACK_PORT, Link, MountLink, SystemRandom, listing::Never, model::ModelLink};
 
 use super::{
-    ChildIds, Command, detach_command, open_fuse_blocking, open_fuse_nonblocking, run_models,
-    run_mount, serving_device, user_command, with_mount,
+    ChildIds, Command, close_on_start_error, detach_command, open_fuse_blocking,
+    open_fuse_nonblocking, run_models, run_mount, serving_device, user_command, with_mount,
 };
 
 /// SIGABRT is the Linux signal raised by the process cutoff.
@@ -235,10 +234,7 @@ pub(super) fn serve_lab_mode<const KEEP_ROUTES: bool>(
                     adapter::run_idle_prepared(device, runner, MountLink::close, storage)
                         .map_err(ServeError::from)
                 });
-                if result.is_err() {
-                    device.stopping();
-                    close_owner(&mut owner);
-                }
+                close_on_start_error(device, &mut owner, &result);
                 limit.check();
                 result
             })())
