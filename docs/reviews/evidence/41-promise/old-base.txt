@@ -1,0 +1,208 @@
+FACTS
+Scenario promise-base
+Times are srv1 boot seconds from recording start; negative times precede it.
+DATA lists include requests, answers and retransmissions in capture order.
+Each sender has its own serial stream; gap ranges are observed holes, with later fills listed.
+Origins: new starts at serial 1; continued was seen in an earlier recording; unseen start has a leading gap.
+Clock uncertainty components: residual spreads, boot offset movement, full bracket widths; lifetime quantization is separate.
+
+Changes
+| recording | name | object | kind | begin_s | end_s | window_begin_s | window_end_s | covered |
+|---|---|---|---|---|---|---|---|---|
+| ctrl | q1-d1 | q1.rw/p/d1 | object | 30.073725 | 30.085227 | 30.073725 | 35.085227 | yes |
+| ctrl | q1-d2 | q1.rw/p/d2 | object | 90.063592 | 90.076187 | 90.063592 | 95.076187 | yes |
+
+Grants
+| recording | group | connection | call | proc | DATA time:sender:serial:seq | request | answer | code | object | request_s | reply_s | w0 | length_s | w2 | channel | status_version | status_kind | request offset | requested length | returned length | status length | whole |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ctrl | 0 | 1 | 2 | 132 | 0.013687:client:4:seq=1,0.014003:srv2:3:seq=1 | complete | complete | 0 | q1.rw:536870918.1.1 | 0.013687 | 0.014003 | 1 | 14466 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| ctrl | 0 | 1 | 3 | 65537 | 0.014518:client:6:seq=1,0.014899:srv2:4:seq=1,0.015392:srv2:5:seq=2 | complete | complete | 0 | q1.rw:536870918.1.1 | 0.014518 | 0.015392 | 1 | 14466 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| ctrl | 0 | 1 | 4 | 132 | 0.015766:client:9:seq=1,0.016030:srv2:6:seq=1 | complete | complete | 0 | q1.rw/p:536870918.3.2 | 0.015766 | 0.016030 | 1 | 14466 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| ctrl | 0 | 1 | 5 | 65537 | 0.016345:client:11:seq=1,0.016610:srv2:7:seq=1,0.017105:srv2:8:seq=2 | complete | complete | 0 | q1.rw/p:536870918.3.2 | 0.016345 | 0.017105 | 1 | 14466 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| ctrl | 0 | 1 | 6 | 132 | 0.017504:client:14:seq=1,0.017849:srv2:9:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 0.017504 | 0.017849 | 1 | 14466 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| ctrl | 0 | 1 | 7 | 132 | 0.037255:client:16:seq=1,0.037633:srv2:10:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 0.037255 | 0.037633 | 1 | 14466 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| ctrl | 0 | 1 | 8 | 65537 | 0.041334:client:18:seq=1,0.041895:srv2:11:seq=1,0.042474:srv2:12:seq=2 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 0.041334 | 0.042474 | 1 | 14466 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| ctrl | 0 | 1 | 9 | 132 | 0.046252:client:21:seq=1,0.046584:srv2:13:seq=1 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 0.046252 | 0.046584 | 1 | 14466 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| ctrl | 0 | 1 | 10 | 132 | 0.050706:client:23:seq=1,0.051177:srv2:14:seq=1 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 0.050706 | 0.051177 | 1 | 14466 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| ctrl | 0 | 1 | 11 | 65537 | 0.055073:client:25:seq=1,0.055456:srv2:15:seq=1,0.055990:srv2:16:seq=2 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 0.055073 | 0.055990 | 1 | 14466 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+
+Calls 204
+| recording | connection | call | proc | DATA time:sender:serial:seq | request | answer | code | objects | decoding | channel |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ctrl | 2 | 3 | 204 | 30.077052:srv2:5:seq=1,30.077502:client:3:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | decoded | 0 |
+| ctrl | 2 | 4 | 204 | 90.067559:srv2:7:seq=1,90.068081:client:4:seq=1 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | decoded | 0 |
+
+Other calls
+| recording | time_s | kind | connection | call | proc | DATA time:sender:serial:seq | request | answer | code | channel |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ctrl | 0.009505 | client | 1 | 1 | 65540 | 0.009505:client:1:seq=1,0.013362:srv2:2:seq=1 | complete | complete | 0 | 0 |
+| ctrl | 0.011655 | server | 2 | 1 | 65538 | 0.011655:srv2:1:seq=1,0.011934:client:1:seq=1 | complete | complete | 0 | 0 |
+| ctrl | 0.012586 | server | 2 | 2 | 213 | 0.012586:srv2:3:seq=1,0.012947:client:2:seq=1 | complete | complete | 0 | 0 |
+
+Other traffic
+| recording | source | source_port | destination | destination_port | packets | first_s | last_s |
+|---|---|---|---|---|---|---|---|
+| ctrl | client | 7001 | srv1 | 7000 | 22 | 0.002823 | 122.150713 |
+| ctrl | client | 7001 | srv1 | 7003 | 6 | 0.005517 | 0.009413 |
+| ctrl | client | 47821 | srv1 | 47821 | 2 | 0.057454 | 130.012225 |
+| ctrl | srv1 | 7000 | client | 7001 | 9 | 0.003086 | 0.008229 |
+| ctrl | srv1 | 7003 | client | 7001 | 3 | 0.005926 | 0.009171 |
+| ctrl | srv1 | 47821 | client | 47821 | 2 | 0.000133 | 130.011340 |
+
+Unplaced packets
+| recording | packet | time_s | kind | connection | call | serial |
+|---|---|---|---|---|---|---|
+| ctrl | 87 | 20.262438 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| ctrl | 92 | 40.742476 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| ctrl | 94 | 61.222644 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| ctrl | 96 | 81.702624 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| ctrl | 101 | 102.182774 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| ctrl | 103 | 122.662947 | Rx serial 0 type 13 from client | - | 0 | 0 |
+
+Connections
+| recording | connection | sender | first_serial | last_serial | origin | first_s | last_s |
+|---|---|---|---|---|---|---|---|
+| ctrl | 1 | client | 1 | 27 | new | 0.009505 | 0.056295 |
+| ctrl | 1 | srv2 | 1 | 16 | new | 0.010155 | 0.055990 |
+| ctrl | 2 | srv2 | 1 | 8 | new | 0.011655 | 90.068439 |
+| ctrl | 2 | client | 1 | 4 | new | 0.011934 | 90.068081 |
+
+Serial gaps
+| recording | connection | sender | missing_first | missing_last | previous_s | observed_s | later_seen_serial@time |
+|---|---|---|---|---|---|---|---|
+
+Clock facts
+| recording | server | pre_wall_minus_boot_s | post_wall_minus_boot_s | pre_boot_offset_s | post_boot_offset_s | pre_bracket_width_s | post_bracket_width_s | wall_against_boot_s | jump_s | residual_spread_s | boot_offset_movement_s | jump_begin_s | jump_end_s | boot_id | process_identity |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ctrl | srv1 | 1798760737.532355 | 1798760737.532355 | 0.000000 | 0.000000 | 0.000000 | 0.000000 | 0.000000 | 0.000000 | 0.000003 | 0.000000 | - | - | same | same |
+| ctrl | srv2 | 1798760742.516735 | 1798760742.515948 | 4.189688 | 4.189705 | 0.002805 | 0.002254 | -0.000787 | 0.000000 | 0.000787 | 0.000017 | - | - | same | same |
+
+Recording integrity
+| recording | begin_s | end_s | capture_begin_s | capture_end_s | drops | capture_end | lifetime_quantization_s | faults |
+|---|---|---|---|---|---|---|---|---|
+| ctrl | 0.000000 | 130.007904 | -0.036323 | 130.046677 | 0 | stop | 1.000000 | none |
+
+Changes
+| recording | name | object | kind | begin_s | end_s | window_begin_s | window_end_s | covered |
+|---|---|---|---|---|---|---|---|---|
+| scope | q1-child | q1.rw/p/d1/c1 | object | 28.053273 | 28.066469 | 28.053273 | 33.066469 | yes |
+| scope | q1-d1 | q1.rw/p/d1 | object | 56.054138 | 56.067924 | 56.054138 | 61.067924 | yes |
+| scope | q1-d2 | q1.rw/p/d2 | object | 84.055944 | 84.069572 | 84.055944 | 89.069572 | yes |
+| scope | q1-parent-acl | q1.rw/p | object | 140.051884 | 140.064585 | 140.051884 | 145.064585 | yes |
+| scope | q1-d1-acl | q1.rw/p/d1 | object | 196.050866 | 196.064925 | 196.050866 | 201.064925 | yes |
+| scope | q1-ro-write | q1.ro.readonly/rd1/rc1 | none | 224.051043 | 224.067665 | 224.051043 | 229.067665 | yes |
+| scope | q1-release | q1.ro.readonly | volume | 252.049103 | 252.081929 | 252.049103 | 257.081929 | yes |
+
+Grants
+| recording | group | connection | call | proc | DATA time:sender:serial:seq | request | answer | code | object | request_s | reply_s | w0 | length_s | w2 | channel | status_version | status_kind | request offset | requested length | returned length | status length | whole |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| scope | 0 | 1 | 12 | 132 | 0.007161:client:28:seq=1,0.008174:srv2:18:seq=1 | complete | complete | 0 | q1.rw/p:536870918.3.2 | 0.007161 | 0.008174 | 1 | 14464 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 0 | 1 | 13 | 65537 | 0.011422:client:31:seq=1,0.011738:srv2:19:seq=1,0.012207:srv2:20:seq=2 | complete | complete | 0 | q1.rw/p:536870918.3.2 | 0.011422 | 0.012207 | 1 | 14464 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 0 | 1 | 14 | 132 | 0.016580:client:34:seq=1,0.016943:srv2:21:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 0.016580 | 0.016943 | 1 | 14464 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 0 | 1 | 15 | 132 | 0.020543:client:36:seq=1,0.020840:srv2:22:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 0.020543 | 0.020840 | 1 | 14464 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 0 | 1 | 16 | 65537 | 0.025583:client:38:seq=1,0.026052:srv2:23:seq=1,0.026560:srv2:24:seq=2 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 0.025583 | 0.026560 | 1 | 14464 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 0 | 1 | 17 | 132 | 0.030355:client:41:seq=1,0.030706:srv2:25:seq=1 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 0.030355 | 0.030706 | 1 | 14464 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 0 | 1 | 18 | 132 | 0.034435:client:43:seq=1,0.034761:srv2:26:seq=1 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 0.034435 | 0.034761 | 1 | 14464 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 0 | 1 | 19 | 65537 | 0.038632:client:45:seq=1,0.038954:srv2:27:seq=1,0.039442:srv2:28:seq=2 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 0.038632 | 0.039442 | 1 | 14464 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 0 | 1 | 20 | 132 | 0.043381:client:48:seq=1,0.043936:srv2:29:seq=1 | complete | complete | 0 | q1.rw/p/d1/c1:536870918.2.5 | 0.043381 | 0.043936 | 1 | 14464 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+| scope | 0 | 1 | 21 | 132 | 0.047822:client:50:seq=1,0.048202:srv2:30:seq=1 | complete | complete | 0 | q1.rw/p/d1/c1:536870918.2.5 | 0.047822 | 0.048202 | 1 | 14464 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+| scope | 0 | 1 | 22 | 132 | 0.053231:client:52:seq=1,0.053677:srv2:31:seq=1 | complete | complete | 0 | q1.rw/p/d2/c2:536870918.4.6 | 0.053231 | 0.053677 | 1 | 14464 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+| scope | 0 | 1 | 23 | 132 | 0.056976:client:54:seq=1,0.057272:srv2:32:seq=1 | complete | complete | 0 | q1.rw/p/d2/c2:536870918.4.6 | 0.056976 | 0.057272 | 1 | 14464 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+| scope | 0 | 1 | 24 | 132 | 0.063976:client:56:seq=1,0.064539:srv2:33:seq=1 | complete | complete | 0 | q1.ro.readonly:536870922.1.1 | 0.063976 | 0.064539 | 1 | 7296 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 0 | 1 | 25 | 65537 | 0.064907:client:58:seq=1,0.065247:srv2:34:seq=1,0.065813:srv2:35:seq=2 | complete | complete | 0 | q1.ro.readonly:536870922.1.1 | 0.064907 | 0.065813 | 1 | 7296 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 0 | 1 | 26 | 132 | 0.066269:client:61:seq=1,0.066552:srv2:36:seq=1 | complete | complete | 0 | q1.ro.readonly/rd1:536870922.3.2 | 0.066269 | 0.066552 | 1 | 7296 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 0 | 1 | 27 | 132 | 0.070006:client:63:seq=1,0.070333:srv2:37:seq=1 | complete | complete | 0 | q1.ro.readonly/rd1:536870922.3.2 | 0.070006 | 0.070333 | 1 | 7296 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 0 | 1 | 28 | 65537 | 0.074665:client:65:seq=1,0.075176:srv2:38:seq=1,0.075672:srv2:39:seq=2 | complete | complete | 0 | q1.ro.readonly/rd1:536870922.3.2 | 0.074665 | 0.075672 | 1 | 7296 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 0 | 1 | 29 | 132 | 0.079762:client:68:seq=1,0.080165:srv2:40:seq=1 | complete | complete | 0 | q1.ro.readonly/rd1/rc1:536870922.2.3 | 0.079762 | 0.080165 | 1 | 7296 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+| scope | 0 | 1 | 30 | 132 | 0.083794:client:70:seq=1,0.084113:srv2:41:seq=1 | complete | complete | 0 | q1.ro.readonly/rd1/rc1:536870922.2.3 | 0.083794 | 0.084113 | 1 | 7296 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+| scope | 1 | 1 | 31 | 132 | 112.006558:client:72:seq=1,112.007574:srv2:43:seq=1 | complete | complete | 0 | q1.rw/p:536870918.3.2 | 112.006558 | 112.007574 | 1 | 14480 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 1 | 1 | 32 | 65537 | 112.010510:client:75:seq=1,112.010855:srv2:44:seq=1,112.011387:srv2:45:seq=2 | complete | complete | 0 | q1.rw/p:536870918.3.2 | 112.010510 | 112.011387 | 1 | 14480 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 1 | 1 | 33 | 132 | 112.014937:client:78:seq=1,112.015304:srv2:46:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 112.014937 | 112.015304 | 1 | 14480 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 1 | 1 | 34 | 132 | 112.018802:client:80:seq=1,112.019138:srv2:47:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 112.018802 | 112.019138 | 1 | 14480 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 1 | 1 | 35 | 65537 | 112.023489:client:82:seq=1,112.023855:srv2:48:seq=1,112.024381:srv2:49:seq=2 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 112.023489 | 112.024381 | 1 | 14480 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 1 | 1 | 36 | 132 | 112.028544:client:85:seq=1,112.028870:srv2:50:seq=1 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 112.028544 | 112.028870 | 1 | 14480 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 1 | 1 | 37 | 132 | 112.032244:client:87:seq=1,112.032561:srv2:51:seq=1 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 112.032244 | 112.032561 | 1 | 14480 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 1 | 1 | 38 | 65537 | 112.037136:client:89:seq=1,112.037538:srv2:52:seq=1,112.038044:srv2:53:seq=2 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 112.037136 | 112.038044 | 1 | 14480 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 1 | 1 | 39 | 132 | 112.041366:client:92:seq=1,112.041740:srv2:54:seq=1 | complete | complete | 0 | q1.rw/p/d1/c1:536870918.2.5 | 112.041366 | 112.041740 | 1 | 14480 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+| scope | 1 | 1 | 40 | 132 | 112.045253:client:94:seq=1,112.045655:srv2:55:seq=1 | complete | complete | 0 | q1.rw/p/d1/c1:536870918.2.5 | 112.045253 | 112.045655 | 1 | 14480 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+| scope | 1 | 1 | 41 | 132 | 112.053422:client:96:seq=1,112.053797:srv2:56:seq=1 | complete | complete | 0 | q1.rw/p/d2/c2:536870918.4.6 | 112.053422 | 112.053797 | 1 | 14480 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+| scope | 1 | 1 | 42 | 132 | 112.059047:client:98:seq=1,112.059385:srv2:57:seq=1 | complete | complete | 0 | q1.ro.readonly/rd1:536870922.3.2 | 112.059047 | 112.059385 | 1 | 7312 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 1 | 1 | 43 | 65537 | 112.063718:client:100:seq=1,112.064101:srv2:58:seq=1,112.064708:srv2:59:seq=2 | complete | complete | 0 | q1.ro.readonly/rd1:536870922.3.2 | 112.063718 | 112.064708 | 1 | 7312 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 1 | 1 | 44 | 132 | 112.070348:client:103:seq=1,112.070645:srv2:60:seq=1 | complete | complete | 0 | q1.ro.readonly/rd1/rc1:536870922.2.3 | 112.070348 | 112.070645 | 1 | 7312 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+| scope | 2 | 1 | 45 | 132 | 168.003385:client:105:seq=1,168.003873:srv2:61:seq=1 | complete | complete | 0 | q1.rw/p:536870918.3.2 | 168.003385 | 168.003873 | 1 | 14424 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 2 | 1 | 46 | 132 | 168.007744:client:107:seq=1,168.008192:srv2:62:seq=1 | complete | complete | 0 | q1.rw/p:536870918.3.2 | 168.007744 | 168.008192 | 1 | 14424 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 2 | 1 | 47 | 65537 | 168.012188:client:109:seq=1,168.012625:srv2:63:seq=1,168.013415:srv2:64:seq=2 | complete | complete | 0 | q1.rw/p:536870918.3.2 | 168.012188 | 168.013415 | 1 | 14424 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 2 | 1 | 48 | 132 | 168.018469:client:112:seq=1,168.018799:srv2:65:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 168.018469 | 168.018799 | 1 | 14424 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 2 | 1 | 49 | 65537 | 168.023083:client:114:seq=1,168.023442:srv2:66:seq=1,168.024019:srv2:67:seq=2 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 168.023083 | 168.024019 | 1 | 14424 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 2 | 1 | 50 | 132 | 168.029185:client:117:seq=1,168.029556:srv2:68:seq=1 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 168.029185 | 168.029556 | 1 | 14424 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 2 | 1 | 51 | 65537 | 168.033266:client:119:seq=1,168.033796:srv2:69:seq=1,168.034321:srv2:70:seq=2 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 168.033266 | 168.034321 | 1 | 14424 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 2 | 1 | 52 | 132 | 168.039390:client:122:seq=1,168.039751:srv2:71:seq=1 | complete | complete | 0 | q1.rw/p/d1/c1:536870918.2.5 | 168.039390 | 168.039751 | 1 | 14424 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+| scope | 2 | 1 | 53 | 132 | 168.046316:client:124:seq=1,168.046668:srv2:72:seq=1 | complete | complete | 0 | q1.rw/p/d2/c2:536870918.4.6 | 168.046316 | 168.046668 | 1 | 14424 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+| scope | 2 | 1 | 54 | 132 | 168.051984:client:126:seq=1,168.052355:srv2:73:seq=1 | complete | complete | 0 | q1.ro.readonly/rd1:536870922.3.2 | 168.051984 | 168.052355 | 1 | 7256 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| scope | 2 | 1 | 55 | 65537 | 168.056815:client:128:seq=1,168.057196:srv2:74:seq=1,168.057783:srv2:75:seq=2 | complete | complete | 0 | q1.ro.readonly/rd1:536870922.3.2 | 168.056815 | 168.057783 | 1 | 7256 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| scope | 2 | 1 | 56 | 132 | 168.064780:client:131:seq=1,168.065445:srv2:76:seq=1 | complete | complete | 0 | q1.ro.readonly/rd1/rc1:536870922.2.3 | 168.064780 | 168.065445 | 1 | 7256 | 2 | 0 | 1 | 1 | - | - | - | - | - |
+
+Calls 204
+| recording | connection | call | proc | DATA time:sender:serial:seq | request | answer | code | objects | decoding | channel |
+|---|---|---|---|---|---|---|---|---|---|---|
+| scope | 2 | 5 | 204 | 28.058849:srv2:9:seq=1,28.059163:client:5:seq=1 | complete | complete | 0 | q1.rw/p/d1/c1:536870918.2.5 | decoded | 0 |
+| scope | 2 | 6 | 204 | 56.059829:srv2:11:seq=1,56.060232:client:6:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | decoded | 0 |
+| scope | 2 | 7 | 204 | 84.061769:srv2:13:seq=1,84.062175:client:7:seq=1 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | decoded | 0 |
+| scope | 2 | 8 | 204 | 140.058137:srv2:15:seq=1,140.058545:client:8:seq=1 | complete | complete | 0 | q1.rw/p:536870918.3.2 | decoded | 0 |
+| scope | 2 | 9 | 204 | 196.057695:srv2:17:seq=1,196.058126:client:9:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | decoded | 0 |
+| scope | 2 | 10 | 204 | 252.065750:srv2:19:seq=1,252.066241:client:10:seq=1 | complete | complete | 0 | volume:536870922.0.0 | decoded | 0 |
+
+Other calls
+| recording | time_s | kind | connection | call | proc | DATA time:sender:serial:seq | request | answer | code | channel |
+|---|---|---|---|---|---|---|---|---|---|---|
+
+Other traffic
+| recording | source | source_port | destination | destination_port | packets | first_s | last_s |
+|---|---|---|---|---|---|---|---|
+| scope | client | 7001 | srv1 | 7000 | 19 | 0.061605 | 278.505070 |
+| scope | client | 7001 | srv1 | 7003 | 2 | 0.063348 | 0.063911 |
+| scope | client | 47821 | srv1 | 47821 | 4 | 0.087082 | 280.006829 |
+| scope | srv1 | 7000 | client | 7001 | 3 | 0.061741 | 0.062943 |
+| scope | srv1 | 7003 | client | 7001 | 1 | 0.063572 | 0.063572 |
+| scope | srv1 | 47821 | client | 47821 | 4 | 0.000118 | 280.005540 |
+
+Unplaced packets
+| recording | packet | time_s | kind | connection | call | serial |
+|---|---|---|---|---|---|---|
+| scope | 85 | 12.776986 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 90 | 33.257337 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 92 | 53.737151 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 97 | 74.217220 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 102 | 94.697207 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 159 | 115.177516 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 161 | 135.657028 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 166 | 156.136940 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 215 | 176.617395 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 220 | 197.097243 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 222 | 217.577454 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 224 | 238.057348 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 229 | 258.537250 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| scope | 231 | 279.016935 | Rx serial 0 type 13 from client | - | 0 | 0 |
+
+Connections
+| recording | connection | sender | first_serial | last_serial | origin | first_s | last_s |
+|---|---|---|---|---|---|---|---|
+| scope | 1 | client | 28 | 132 | continued | 0.007161 | 168.065787 |
+| scope | 1 | srv2 | 17 | 76 | continued | 0.007573 | 168.065445 |
+| scope | 2 | srv2 | 9 | 20 | continued | 28.058849 | 252.066563 |
+| scope | 2 | client | 5 | 10 | continued | 28.059163 | 252.066241 |
+
+Serial gaps
+| recording | connection | sender | missing_first | missing_last | previous_s | observed_s | later_seen_serial@time |
+|---|---|---|---|---|---|---|---|
+
+Clock facts
+| recording | server | pre_wall_minus_boot_s | post_wall_minus_boot_s | pre_boot_offset_s | post_boot_offset_s | pre_bracket_width_s | post_bracket_width_s | wall_against_boot_s | jump_s | residual_spread_s | boot_offset_movement_s | jump_begin_s | jump_end_s | boot_id | process_identity |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| scope | srv1 | 1798760737.532355 | 1798760737.532355 | 0.000000 | 0.000000 | 0.000000 | 0.000000 | -0.000000 | 0.000000 | 0.000003 | 0.000000 | - | - | same | same |
+| scope | srv2 | 1798760742.515948 | 1798760742.515948 | 4.190067 | 4.189647 | 0.003006 | 0.002207 | -0.000000 | 0.000000 | 0.000003 | 0.000420 | - | - | same | same |
+
+Recording integrity
+| recording | begin_s | end_s | capture_begin_s | capture_end_s | drops | capture_end | lifetime_quantization_s | faults |
+|---|---|---|---|---|---|---|---|---|
+| scope | 0.000000 | 280.000730 | -0.031727 | 280.047273 | 0 | stop | 1.000000 | none |
