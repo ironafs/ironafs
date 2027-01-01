@@ -472,7 +472,7 @@ fn serving_case() {
     });
     let action = env::var(ACTION).unwrap();
     core.stop_at_check = (action == "owner-refusal").then_some(super::StopCause::OwnerRefusal);
-    core.on_stop = || Fixture::paths().mark("closed");
+    core.on_stop = |_| Fixture::paths().mark("closed");
     let hold_write = action == "held-write";
     let interval = if matches!(action.as_str(), "self-open" | "held-write") {
         Duration::from_secs(2)

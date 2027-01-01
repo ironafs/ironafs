@@ -3,8 +3,125 @@
 
 //! Linux process and mount-table guards.
 
-use super::super::tests::TempDir;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use ironafs_test_support::{SeededClock, SeededRng};
+use ironafs_time::{
+    AwakeInstant, BootInstant, Clock, ClockError, Deadline, Stamp, Waited, WallTime, Watch,
+};
+
+use super::super::tests::{CapturedChild, TempDir, UID, bounded_output, test_command};
 use super::*;
+
+struct StartupClock {
+    inner: SeededClock,
+    stopping: AtomicBool,
+    closing_samples: AtomicUsize,
+}
+
+impl Clock for StartupClock {
+    fn boot(&self) -> Result<BootInstant, ClockError> {
+        self.inner.boot()
+    }
+
+    fn awake(&self) -> Result<AwakeInstant, ClockError> {
+        self.inner.awake()
+    }
+
+    fn wall(&self) -> Result<WallTime, ClockError> {
+        self.inner.wall()
+    }
+
+    fn sample(&self) -> Result<Stamp, ClockError> {
+        if self.stopping.load(Ordering::Relaxed) {
+            self.closing_samples.fetch_add(1, Ordering::Relaxed);
+        }
+        self.inner.sample()
+    }
+
+    fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
+        self.inner.wait(signal, deadline, cancel)
+    }
+}
+
+struct StartupDevice<'a>(&'a StartupClock);
+
+impl Device for StartupDevice<'_> {
+    fn receive(&self, _: &mut [u8]) -> io::Result<usize> {
+        panic!("startup refusal must not receive a device request")
+    }
+
+    fn send(&self, _: &[u8]) -> io::Result<usize> {
+        panic!("startup refusal must not write a device reply")
+    }
+
+    fn stopping(&self) {
+        assert!(!self.0.stopping.swap(true, Ordering::Relaxed));
+    }
+}
+
+impl Drop for StartupDevice<'_> {
+    fn drop(&mut self) {
+        // Only owner shutdown uses this clock after the stopping hook.
+        // Closing samples both its entry and the completed purge.
+        assert!(self.0.closing_samples.load(Ordering::Relaxed) >= 2);
+        writeln!(
+            io::stdout().lock(),
+            "startup closing completed before device drop"
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn refused_start_finishes_closing_before_device_drop() {
+    const CHILD: &str = "IRONAFS_MOUNT_STARTUP_CLOSING";
+    if std::env::var_os(CHILD).is_some() {
+        let clock = StartupClock {
+            inner: SeededClock::from_seed(4),
+            stopping: AtomicBool::new(false),
+            closing_samples: AtomicUsize::new(0),
+        };
+        let mut models = crate::model::Models::new().unwrap();
+        models.set_silent(Some(crate::model::ENDPOINTS[0]));
+        let account = Account::new(PROCESS_BYTES);
+        match adapter::with_model_owner(
+            ModelLink::new(models),
+            &clock,
+            &SeededRng::new(9),
+            |owner| {
+                run_mount(
+                    StartupDevice(&clock),
+                    owner,
+                    &account,
+                    adapter::model_config(UID),
+                    None,
+                    || {},
+                    ModelLink::close,
+                )
+            },
+        ) {
+            Ok(never) => match never {},
+            Err(error) => panic!("startup fixture failed: {error}"),
+        }
+    }
+    let mut command =
+        test_command("mount::linux::tests::refused_start_finishes_closing_before_device_drop");
+    command.env(CHILD, "1");
+    let child = CapturedChild::spawn_in(&std::env::temp_dir(), &mut command, true, true);
+    let output = bounded_output(child);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        output
+            .stdout
+            .ends_with(b"startup closing completed before device drop\n"),
+        "{output:?}"
+    );
+    assert_eq!(
+        output.stderr,
+        b"mount service failed: the request's deadline passed\n"
+    );
+}
 
 #[test]
 fn child_status_refuses_any_retained_privilege() {

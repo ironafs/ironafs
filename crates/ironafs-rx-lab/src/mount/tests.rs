@@ -59,7 +59,7 @@ struct Core {
     overreported: bool,
     before_answer: Box<dyn FnMut()>,
     stop_at_check: Option<StopCause>,
-    on_stop: fn(),
+    on_stop: fn(StopCause),
     idle_wait: Option<Box<dyn FnMut(IdleProbe) -> LoopStep>>,
     hold_close: Option<Duration>,
 }
@@ -73,7 +73,7 @@ impl Core {
             overreported: false,
             before_answer: Box::new(|| {}),
             stop_at_check: None,
-            on_stop: || {},
+            on_stop: |_| {},
             idle_wait: None,
             hold_close: None,
         }
@@ -151,7 +151,9 @@ impl DirectCore for Core {
     }
 
     fn end(&mut self) -> LoopStep {
-        if self.overreported || (self.end_after_answer && self.answered) {
+        if self.overreported {
+            LoopStep::Stop(StopCause::DriverFailure)
+        } else if self.end_after_answer && self.answered {
             LoopStep::Stop(StopCause::OwnerRefusal)
         } else {
             LoopStep::Continue
@@ -175,7 +177,7 @@ impl DirectCore for Core {
             closing_witness();
             thread::sleep(hold);
         }
-        (self.on_stop)();
+        (self.on_stop)(cause);
         Stopped {
             cause,
             closing_clean: true,
@@ -199,8 +201,9 @@ struct Script {
 
 impl Drop for Script {
     fn drop(&mut self) {
-        thread::sleep(self.drop_delay);
         assert_eq!(*lock(&self.writes), self.expected);
+        writeln!(io::stdout().lock(), "entered device drop").unwrap();
+        thread::sleep(self.drop_delay);
         writeln!(io::stdout().lock(), "device dropped").unwrap();
     }
 }
@@ -279,13 +282,14 @@ fn process_case() {
 
 fn run_process_case(case: &str) {
     let mut core = Core::new();
+    core.on_stop = |cause| writeln!(io::stdout().lock(), "owner stopped: {cause:?}").unwrap();
     let mut frames = VecDeque::from([Ok(init(7, 23))]);
     let mut device = Script::default();
     let mut interval = INTERVAL;
     let mut expected = vec![(1, 0)];
     match case {
         "eof" => {}
-        "start-refused" | "start-hangs" => expected.clear(),
+        "start-hangs" => expected.clear(),
         "enodev" => frames.push_back(Err(io::Error::from_raw_os_error(19))),
         "receive-error" => frames.push_back(Err(io::ErrorKind::PermissionDenied.into())),
         "destroy" => {
@@ -385,9 +389,6 @@ fn run_script(case: &str, device: Script, mut core: Core, interval: Duration) ->
         });
     }
     serve_prepared(device, interval, &watchdog, Serving::Blocking, |device| {
-        if case == "start-refused" {
-            return Err(io::Error::from(io::ErrorKind::TimedOut).into());
-        }
         if case == "start-hangs" {
             thread::sleep(Duration::from_secs(3));
         }
@@ -938,45 +939,63 @@ fn cut_off_diagnostic_accepts_unreaped_serving_child_and_rejects_unreaped_comman
 }
 
 #[track_caller]
-fn assert_process(case: &str, code: i32, closed: bool) {
-    let output = run(case);
+fn assert_process(scenario: &str, code: i32, cause: Option<StopCause>) {
+    let output = run(scenario);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(code), "{case}: {stderr}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).contains("device dropped\n"),
-        closed,
-        "{case}"
+    assert_eq!(output.status.code(), Some(code), "{scenario}: {stderr}");
+    let trace = String::from_utf8_lossy(&output.stdout);
+    if let Some(cause) = cause {
+        assert_stop_before_drop(&trace, cause);
+        assert!(trace.ends_with("device dropped\n"), "{scenario}: {trace}");
+    } else {
+        assert!(
+            !trace.contains("entered device drop"),
+            "{scenario}: {trace}"
+        );
+    }
+}
+
+#[track_caller]
+fn assert_stop_before_drop(trace: &str, cause: StopCause) {
+    assert_eq!(trace.matches("owner stopped: ").count(), 1, "{trace}");
+    assert_eq!(trace.matches("entered device drop\n").count(), 1, "{trace}");
+    assert!(
+        trace.contains(&format!("owner stopped: {cause:?}\nentered device drop\n")),
+        "{trace}"
     );
 }
 
 #[test]
 fn blocking_process_closes_the_owner_and_reports_the_outcome() {
-    for case in ["eof", "enodev", "destroy"] {
-        assert_process(case, 0, true);
-    }
-    for case in [
-        "init-refused",
-        "short-write",
-        "receive-error",
-        "start-refused",
-        "core-stop",
-        "page-overreported",
+    for (case, code, cause) in [
+        ("eof", 0, StopCause::DeviceEnd),
+        ("enodev", 0, StopCause::DeviceEnd),
+        ("destroy", 0, StopCause::Destroy),
+        ("init-refused", 1, StopCause::RefusedInit),
+        ("short-write", 1, StopCause::UnacceptedWrite),
+        ("receive-error", 1, StopCause::ReceiveError),
+        ("core-stop", 1, StopCause::OwnerRefusal),
+        ("page-overreported", 1, StopCause::DriverFailure),
     ] {
-        assert_process(case, 1, true);
+        assert_process(case, code, Some(cause));
     }
 }
 
 #[test]
 fn helper_ends_what_hangs() {
     for case in ["start-hangs", "write-hangs", "close-hangs", "no-init"] {
-        assert_process(case, 124, false);
+        assert_process(case, 124, None);
     }
-    assert_process("fresh-close", 1, true);
+    assert_process("fresh-close", 1, Some(StopCause::OwnerRefusal));
 }
 
 #[test]
 fn closing_budget_covers_owed_write_and_device_close() {
-    assert_eq!(run("closing-budget").status.code(), Some(124));
+    let output = run("closing-budget");
+    assert_eq!(output.status.code(), Some(124), "{output:?}");
+    let trace = String::from_utf8_lossy(&output.stdout);
+    assert_stop_before_drop(&trace, StopCause::OwnerRefusal);
+    assert!(trace.ends_with("entered device drop\n"), "{trace}");
 }
 
 #[test]
@@ -1041,7 +1060,7 @@ fn f97b_helper_rests_then_bounds_held_idle_closing() {
 
 #[test]
 fn helper_rests_while_idle() {
-    assert_process("idle", 0, true);
+    assert_process("idle", 0, Some(StopCause::DeviceEnd));
 }
 
 #[test]

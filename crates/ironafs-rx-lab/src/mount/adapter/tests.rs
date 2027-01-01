@@ -669,6 +669,7 @@ fn silent_start_uses_the_runners_boot_budget() {
             Some(Duration::from_secs(20))
         );
         crate::mount::close_owner(owner);
+        assert!(owner.closing_clean());
         Ok(())
     })
     .unwrap();

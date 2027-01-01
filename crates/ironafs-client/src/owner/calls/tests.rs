@@ -131,27 +131,64 @@ fn publication_checks_every_ticket_including_the_middle() {
         );
     }
 
-    cancel_at_publication_sample(owner, &tickets, &cancel);
+    cancel_at_publication_sample(owner, &tickets, None, NotSentCause::Cancelled);
+}
+
+#[test]
+fn cancellation_at_the_claim_sample_uses_the_original_deadline() {
+    for (elapsed, expected) in [(1, NotSentCause::Cancelled), (3, NotSentCause::Deadline)] {
+        let site = Site::new();
+        let mut owner = site.owner();
+        let connection = open(&mut owner, Server::File);
+        let deadline = site
+            .read(connection, Server::File, Duration::from_millis(2))
+            .deadline;
+        let ticket = Ticket {
+            owner: owner.identity.clone(),
+            wire: TicketLink::new(owner.links.get(&connection).unwrap().wire).unwrap(),
+            server: Server::File,
+            volume: None,
+            resolved: None,
+            call: CallId(1),
+            planned_from: None,
+            fileserver_fence: Some((owner.count, owner.period)),
+            first_send: None,
+            deadline,
+        };
+        site.advance(Duration::from_millis(elapsed));
+        cancel_at_publication_sample(owner, &[ticket], Some(deadline), expected);
+    }
 }
 
 fn cancel_at_publication_sample(
     owner: crate::Owner<'_, impl crate::Datagram>,
     tickets: &[Ticket],
-    cancel: &Flag,
+    deadline: Option<Deadline>,
+    expected: NotSentCause,
 ) {
     // Isolate cancel during the sample in one publication check.
+    let cancel = Flag::default();
     let remaining = AtomicUsize::new(1);
     let clock = CancelOnSample {
         clock: owner.clock,
-        cancel,
+        cancel: &cancel,
         remaining: &remaining,
     };
     let mut sampled_owner = owner;
     sampled_owner.clock = &clock;
-    assert!(matches!(
-        sampled_owner.publication(tickets, cancel, PublicationEnd::Data, (None, None), Ok(())),
-        Err(PublishError::Refused(NotSentCause::Cancelled)),
-    ));
+    assert_eq!(
+        sampled_owner
+            .publication(
+                tickets,
+                &cancel,
+                PublicationEnd::Data,
+                (None, deadline),
+                Ok(())
+            )
+            .err(),
+        Some(PublishError::Refused(expected)),
+    );
+    assert!(cancel.is_set());
 }
 
 pub(in crate::owner) struct CancelOnSample<'a> {

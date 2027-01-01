@@ -3645,8 +3645,8 @@ test: mount::tests::f97f_child_success_requires_a_clean_device_end_and_accepted_
 # Hosted-only plants. Build and run each ignored case in the hosted mount
 # fixture after applying just its replacement.
 # F93 | crates/ironafs-fuse/src/driver/direct.rs
-# Replace 'probe = IdleProbe::Empty;' with
-# 'break (StopCause::DeviceEnd, None, false, true);'.
+# Replace 'probe = IdleProbe::Empty;' and the following 'continue;' with
+# 'break (StopCause::DeviceEnd, None, false, None);'.
 # Test withdrawal::kept_routes_serve_the_request_after_a_withdrawn_device_read.
 # F97g | crates/ironafs-rx-lab/src/mount/linux/timed.rs
 # Replace 'else if status.success() {' with
@@ -3942,3 +3942,10 @@ anchor: let transport = self.close_transport.take();
 change: let transport = self.close_transport.take().filter(|_| !self.blocking || cause != StopCause::DeviceEnd);
 package: ironafs-rx-lab
 test: mount::adapter::tests::safety::blocking_process_cannot_succeed_after_failed_final_closing
+
+guard: cancellation during the silent claim sample still checks the deadline
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: check_time(deadline, now, Duration::ZERO).map_err(PublishError::Refused)?;
+change: let _ = deadline;
+package: ironafs-client
+test: owner::calls::tests::cancellation_at_the_claim_sample_uses_the_original_deadline
