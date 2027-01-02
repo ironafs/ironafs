@@ -436,12 +436,7 @@ fn step2_non_candidates_use_unchanged_clock_wait_without_step3_sample() {
     // (b) No live handed call (queued call before turn hands it off).
     let site = Site::new();
     let clock = ScriptClock::new(&site.clock);
-    let mut owner = site.owner_with(WaitSocket::new(true));
-    owner.clock = &clock;
-    let conn = open_wait_file(&mut owner);
-    let call = site.read(conn, Server::File, Duration::from_secs(5));
-    let cancel = call.cancel.clone();
-    owner.begin(call).unwrap();
+    let (mut owner, cancel) = queued_call(&site, &clock, true, Duration::from_secs(5), None);
     assert!(!owner.is_live_handed_call());
     clock.reset_counts();
     assert_eq!(owner.poll(cancel.as_ref()), Ok(()));

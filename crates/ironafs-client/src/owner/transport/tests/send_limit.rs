@@ -1478,17 +1478,10 @@ fn idle_answer_uses_one_owner_guard_sample_before_socket_checks() {
 
 fn check_idle_answer_boundary(guard: u64, socket: u64, sends: bool) {
     let site = Site::new();
-    let mut owner = owner(&site, MARK);
-    owner.send_limit = Some(
-        SendLimit::new(
-            LOCATION,
-            FILE,
-            BootInstant::from_nanos(90_000_000_000),
-            BootInstant::from_nanos(120_000_000_000),
-            site.clock.sample().unwrap(),
-            &Stop,
-        )
-        .unwrap(),
+    let mut owner = owner_with_end(
+        &site,
+        BootInstant::from_nanos(90_000_000_000),
+        BootInstant::from_nanos(120_000_000_000),
     );
     owner.acceptor = Callbacks::Sponsored(Acceptor::new(ServiceId(1), PLAN).unwrap(), PLAN);
     let mut owner = owner
@@ -1763,14 +1756,7 @@ fn check_refused_idle_answer(cause: NotSentCause, handed: bool) {
         .unwrap();
     let fs = complete_file_read(&mut owner);
 
-    let location = owner
-        .open(
-            Server::Location,
-            Peer(LOCATION.into()),
-            ServiceId(1),
-            &NullClass,
-        )
-        .unwrap();
+    let location = open_peer(&mut owner, Server::Location, LOCATION);
     let (received, mut question) = queued_call(owner.local);
     question[28..].copy_from_slice(&crate::IDENTITY_QUESTION);
     owner.io.input.push_back((received, question));
