@@ -153,7 +153,7 @@ impl Device for File {
     }
 }
 
-/// How a `/dev/fuse` connection ended cleanly.
+/// How a `/dev/fuse` connection ended without a driver error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
     /// The kernel sent `DESTROY` and the driver tried to answer it.
@@ -163,11 +163,9 @@ pub enum EndReason {
     Eof,
     /// [`Device::receive`] or [`Device::send`] reported `ENODEV`.
     DeviceGone,
-    /// The direct core ended the loop after the current request.
-    CoreStopped,
 }
 
-/// Result of a `/dev/fuse` connection that ended cleanly.
+/// Result of a `/dev/fuse` connection that ended without a driver error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ended {
     /// The last `INIT` offer received from the kernel, if any.

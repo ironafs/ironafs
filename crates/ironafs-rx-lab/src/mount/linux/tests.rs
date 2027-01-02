@@ -3,8 +3,99 @@
 
 //! Linux process and mount-table guards.
 
-use super::super::tests::TempDir;
+use std::sync::Mutex;
+
+use ironafs_test_support::{SeededClock, SeededRng, lock};
+
 use super::*;
+use crate::mount::{
+    parent::tests::FailSampleClock,
+    tests::{TempDir, UID, test_case_output},
+};
+
+struct StartupDevice<'a> {
+    clock: &'a FailSampleClock<'a>,
+    samples_at_stop: Mutex<Option<usize>>,
+}
+
+impl Device for StartupDevice<'_> {
+    fn receive(&self, _: &mut [u8]) -> io::Result<usize> {
+        panic!("startup refusal must not receive a device request")
+    }
+
+    fn send(&self, _: &[u8]) -> io::Result<usize> {
+        panic!("startup refusal must not write a device reply")
+    }
+
+    fn stopping(&self) {
+        let previous = lock(&self.samples_at_stop).replace(self.clock.sample_calls());
+        assert!(previous.is_none());
+    }
+}
+
+impl Drop for StartupDevice<'_> {
+    fn drop(&mut self) {
+        // The failed handed call already retired the fileserver. Shutdown
+        // samples Closing entry, location-link retirement and completed purge.
+        let samples_at_stop = lock(&self.samples_at_stop).unwrap();
+        assert_eq!(self.clock.sample_calls() - samples_at_stop, 3);
+        writeln!(
+            io::stdout().lock(),
+            "startup closing completed before device drop"
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn refused_start_finishes_closing_before_device_drop() {
+    const CHILD: &str = "IRONAFS_MOUNT_STARTUP_CLOSING";
+    if std::env::var_os(CHILD).is_some() {
+        let base = SeededClock::from_seed(4);
+        let clock = FailSampleClock::new(&base, 0);
+        let mut models = crate::model::Models::new().unwrap();
+        models.set_silent(Some(crate::model::ENDPOINTS[1]));
+        let account = Account::new(PROCESS_BYTES);
+        match adapter::with_model_owner(
+            ModelLink::new(models),
+            &clock,
+            &SeededRng::new(9),
+            |owner| {
+                run_mount(
+                    StartupDevice {
+                        clock: &clock,
+                        samples_at_stop: Mutex::default(),
+                    },
+                    owner,
+                    &account,
+                    adapter::model_config(UID),
+                    None,
+                    || {},
+                    ModelLink::close,
+                )
+            },
+        ) {
+            Ok(never) => match never {},
+            Err(error) => panic!("startup fixture failed: {error}"),
+        }
+    }
+    let output = test_case_output(
+        "mount::linux::tests::refused_start_finishes_closing_before_device_drop",
+        CHILD,
+        "1",
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        output
+            .stdout
+            .ends_with(b"startup closing completed before device drop\n"),
+        "{output:?}"
+    );
+    assert_eq!(
+        output.stderr,
+        b"mount service failed: the request's deadline passed\n"
+    );
+}
 
 #[test]
 fn child_status_refuses_any_retained_privilege() {

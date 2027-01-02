@@ -118,6 +118,107 @@ fn with_prepared_directory(
 }
 
 #[track_caller]
+fn silent_exhaustion_at_claim(held: crate::mount::HeldReply, expired: bool) {
+    use crate::{OwnerStop, mount::MountRunner};
+    use ironafs_test_support::SeededRng;
+    use ironafs_vfs::VfsError;
+
+    for read in [DirectoryRead::Child, DirectoryRead::PathAbsent] {
+        for cause in [
+            OwnerStop::CountExhausted,
+            OwnerStop::PeriodExhausted,
+            OwnerStop::NetworkExhausted,
+        ] {
+            with_prepared_directory_time(read, |time, owner, check| {
+                let deadline = check.tickets.last().unwrap().deadline;
+                let random = SeededRng::new(42);
+                let mut mount = MountRunner::test_held_read(owner, &random, deadline, check);
+                let owner = mount.test_owner();
+                match cause {
+                    OwnerStop::CountExhausted => {
+                        crate::owner::exhaust_suspect_count(owner);
+                        assert!(!owner.advance_count());
+                    }
+                    OwnerStop::PeriodExhausted => {
+                        owner.period = u64::MAX;
+                        owner.enter_closing();
+                        owner.finish_close();
+                    }
+                    OwnerStop::NetworkExhausted => {
+                        owner.network = u64::MAX;
+                        owner.network_changed();
+                    }
+                    other => panic!("unexpected cause {other:?}"),
+                }
+                if expired {
+                    time.advance(Duration::from_secs(120));
+                }
+                // A second claim sample would see the request expire.
+                let before = time.boot().unwrap();
+                time.samples([
+                    Some(Duration::from_millis(1)),
+                    Some(Duration::from_secs(120)),
+                ]);
+                let expected = if expired {
+                    VfsError::TimedOut
+                } else {
+                    VfsError::Stale
+                };
+                assert_eq!(
+                    mount.check(held),
+                    Err(expected),
+                    "{read:?} {cause:?} {held:?} expired={expired}"
+                );
+                assert_eq!(
+                    time.boot().unwrap(),
+                    before.checked_add(Duration::from_millis(1)).unwrap()
+                );
+                assert_eq!(mount.stopped(), Some(OwnerStop::OwnerRefusal));
+            });
+        }
+    }
+}
+
+#[test]
+fn silent_exhaustion_at_read_claim_preserves_the_deadline() {
+    use crate::mount::HeldReply;
+    silent_exhaustion_at_claim(HeldReply::Answer, true);
+    silent_exhaustion_at_claim(HeldReply::Answer, false);
+}
+
+#[test]
+fn silent_exhaustion_at_replacement_claim_replaces_busy() {
+    use crate::mount::HeldReply;
+    silent_exhaustion_at_claim(HeldReply::Error, false);
+    silent_exhaustion_at_claim(HeldReply::Error, true);
+}
+
+#[test]
+fn silent_cancelled_legacy_answer_claims_the_original_deadline() {
+    use crate::{HeldReply, MountRunner};
+    use ironafs_test_support::SeededRng;
+    use ironafs_vfs::VfsError;
+
+    for (expired, expected) in [(false, VfsError::Interrupted), (true, VfsError::TimedOut)] {
+        with_prepared_directory_time(DirectoryRead::Child, |time, owner, mut check| {
+            let deadline = check.tickets.last().unwrap().deadline;
+            check.cancel = Arc::new(Flag::set());
+            let random = SeededRng::new(42);
+            let mut mount = MountRunner::test_held_read(owner, &random, deadline, check);
+            if expired {
+                time.advance(Duration::from_secs(120));
+            }
+            assert_eq!(
+                mount.check(HeldReply::Answer),
+                Err(expected),
+                "expired={expired}"
+            );
+            assert_eq!(mount.stopped(), None);
+        });
+    }
+}
+
+#[track_caller]
 fn with_prepared_directory_time(
     read: DirectoryRead,
     verify: impl FnOnce(&Time, &mut Owner<'_, Script>, ReadCheck),
@@ -610,7 +711,12 @@ fn held_answer_and_live_call_stop_on_lasting_refusal() {
     use ironafs_test_support::SeededRng;
     use ironafs_vfs::{Attestation, BindingId, Envelope, Extensions, RequestId, VfsError};
 
-    for (during_call, unknown_kind) in [(false, false), (false, true), (true, false)] {
+    for (during_call, unknown_kind, late_drain) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (false, false, true),
+    ] {
         let frames = Frames::new(0);
         let (script, time, draw, cell) = (driver(), Time::new(), Draw::new(), cell());
         let mut owner = owner_with_budget(&time, &draw, &cell, script.clone(), 65_536);
@@ -620,8 +726,10 @@ fn held_answer_and_live_call_stop_on_lasting_refusal() {
         script.would_block();
         frames.queue(&script, 0, 3);
         frames.queue(&script, 1, 4);
-        if during_call {
+        if during_call || late_drain {
             crate::owner::exhaust_suspect_count(mount.test_owner());
+        }
+        if during_call {
             script.read(suspect());
         } else if unknown_kind {
             let status = status_body(&frames, 9, 2048, [8, 8]);
@@ -645,8 +753,6 @@ fn held_answer_and_live_call_stop_on_lasting_refusal() {
         if during_call {
             assert_eq!(completion.outcome.unwrap_err(), VfsError::Stale);
             assert_eq!(mount.test_owner().suspect_count(), u64::MAX);
-            assert_eq!(mount.check(HeldReply::Answer), Ok(()));
-            mount.settle(SettledReply::Accepted { entries: 0 });
         } else {
             if unknown_kind {
                 assert_eq!(completion.outcome.unwrap_err(), VfsError::NotSupported);
@@ -656,10 +762,21 @@ fn held_answer_and_live_call_stop_on_lasting_refusal() {
                     Ok(ironafs_vfs::Reply::Attributes(_))
                 ));
             }
-            mount.test_owner().close(Close::Policy(None));
-            assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Stale));
-            mount.settle(SettledReply::NotAccepted);
+            if late_drain {
+                script.read(suspect());
+                // The deadline passes on the receive that exhausts the count.
+                time.samples([Some(Duration::ZERO), Some(Duration::from_secs(20))]);
+            } else {
+                mount.test_owner().close(Close::Policy(None));
+            }
         }
+        let expected = if late_drain {
+            VfsError::TimedOut
+        } else {
+            VfsError::Stale
+        };
+        assert_eq!(mount.check(HeldReply::Answer), Err(expected));
+        mount.settle(SettledReply::NotAccepted);
         assert!(mount.end());
         assert_eq!(mount.arrive(RequestId(2)).unwrap_err(), VfsError::Stale);
         assert_eq!(requests_on_wire(&script).len(), 6);
@@ -876,7 +993,7 @@ fn dropping_plain_mount_retires_a_deferred_kind_link() {
 
 #[test]
 fn kind_refusal_keeps_lasting_closure_when_the_driver_holds_an_error() {
-    use crate::Close;
+    use crate::{Close, HeldReply, SettledReply};
     use ironafs_vfs::{RequestId, VfsError};
 
     #[derive(Debug)]
@@ -901,7 +1018,9 @@ fn kind_refusal_keeps_lasting_closure_when_the_driver_holds_an_error() {
                     Refusal::Policy => owner.close(Close::Policy(None)),
                     Refusal::ServiceLost => owner.close(Close::ServiceLost),
                 }
-                settle_stale_kind_page(mount);
+                assert_eq!(mount.directory_kinds(1), Err(VfsError::Stale));
+                assert_eq!(mount.check(HeldReply::Error), Err(VfsError::Stale));
+                mount.settle(SettledReply::NotAccepted);
                 assert!(mount.end(), "{refusal:?}");
                 assert_eq!(
                     mount.arrive(RequestId(3)).unwrap_err(),

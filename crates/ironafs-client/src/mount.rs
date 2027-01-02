@@ -481,8 +481,12 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         held: HeldReply,
         idle: bool,
     ) -> (Result<(), VfsError>, Option<OwnerStop>) {
-        let result = self.validate_held(held);
-        let stopped = if idle { self.stopped() } else { None };
+        let result = self.validate_held(held, idle);
+        let stopped = if idle || matches!(result, Err(VfsError::Stale | VfsError::TimedOut)) {
+            self.stopped()
+        } else {
+            None
+        };
         if let Some(active) = &mut self.request {
             if stopped.is_some() || !matches!(active.stage, Stage::CheckedAnswer) {
                 let _ = self.tables.settle(None);
@@ -494,18 +498,30 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
         (result, stopped)
     }
 
-    fn validate_held(&mut self, held: HeldReply) -> Result<(), VfsError> {
+    fn validate_held(&mut self, held: HeldReply, idle: bool) -> Result<(), VfsError> {
         let active = self.request.as_mut().ok_or(VfsError::TimedOut)?;
         let deadline = active.deadline.ok_or(VfsError::TimedOut)?;
         let stage = core::mem::replace(&mut active.stage, Stage::CheckedReplacement);
         let check = active.check.take();
         let mut deadline_checked = false;
-        let result = match (stage, held, check) {
-            (Stage::Answered { .. }, HeldReply::Answer, Some(ReadFence::Legacy(check))) => {
-                self.owner.check_read(check).map_err(|error| {
-                    self.stop |= lasting_refusal(error.error);
-                    listing_error(error.error)
-                })
+        let mut claim_time = false;
+        let mut result = match (stage, held, check) {
+            (Stage::Answered { .. }, HeldReply::Answer, Some(ReadFence::Legacy(check)))
+                if idle || !(self.stop || self.owner.mount_refused()) =>
+            {
+                let result = self
+                    .owner
+                    .check_read_at(check, (!idle).then_some(deadline))
+                    .map_err(|error| {
+                        self.stop |= lasting_refusal(error.error);
+                        listing_error(error.error)
+                    });
+                // An ordinary owner refusal can fence the drain before the
+                // one-volume check gets to sample the original deadline.
+                claim_time = !idle
+                    && result == Err(VfsError::Stale)
+                    && (self.stop || self.owner.mount_refused());
+                result
             }
             (
                 Stage::Answered { .. },
@@ -540,18 +556,27 @@ impl<'a, 'owner, D: Datagram> MountRunner<'a, 'owner, D> {
             },
             (Stage::Answered { .. }, _, _)
             | (Stage::Arrived | Stage::Attested | Stage::AttestationFailed, HeldReply::Error, _) => {
-                let result = self
-                    .owner
-                    .claim_deadline(deadline)
-                    .map_err(error::publish_error);
-                deadline_checked = result.is_ok();
-                result
+                claim_time = true;
+                Ok(())
             }
             _ => {
                 self.discard_request();
                 return Err(VfsError::Stale);
             }
         };
+        if claim_time {
+            result = self
+                .owner
+                .claim_deadline(deadline)
+                .map_err(error::publish_error);
+            deadline_checked = result.is_ok();
+        }
+        if !idle {
+            self.stop |= self.owner.mount_refused();
+            if self.stop {
+                result = result.and(Err(VfsError::Stale));
+            }
+        }
         if result.is_ok() && held == HeldReply::Answer {
             active.stage = Stage::CheckedAnswer;
         }
