@@ -1608,3 +1608,27 @@ fn resend_obeys_borrowed_route_margin_without_vetoing_the_reply() {
         });
     }
 }
+
+#[test]
+fn interrupted_resend_does_not_repeat_after_the_borrow_ends() {
+    both_counts(|owner, time, frames, _, _| {
+        borrowed_call(owner, time, frames);
+        crate::owner::tests::select_resend(owner, b"read", Duration::from_secs(60));
+        owner.turn();
+        let before = owner.io.writes().len();
+        time.advance(Duration::from_secs(1));
+        owner
+            .io
+            .send_result(crate::Io::Error(std::io::ErrorKind::Interrupted));
+        let elapsed = time.clone();
+        owner
+            .io
+            .after_next_send(move || elapsed.advance(Duration::from_secs(2)));
+        owner.turn();
+        assert_eq!(owner.io.writes().len(), before + 1);
+        assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+        owner.turn();
+        assert_eq!(owner.take().unwrap().unwrap_err(), crate::CallError::Stale);
+        assert_eq!(owner.io.writes().len(), before + 1);
+    });
+}

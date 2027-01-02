@@ -4242,17 +4242,10 @@ test: machine::funded::ack_returns_retained_charge_without_ending_call
 
 # Owner arbitration of a ready request resend (Rx A34 and mount F57).
 
-guard: OS error on a resend spends only one owner attempt
-file: crates/ironafs-client/src/owner/transport.rs
-anchor: if kind == std::io::ErrorKind::Interrupted
-change: if kind != std::io::ErrorKind::WouldBlock
-package: ironafs-client
-test: owner::transport::tests::send_limit::resend_block_and_error_each_spend_one_attempt_from_post_sample
-
 guard: an attempted resend rearms from its post sample
 file: crates/ironafs-client/src/owner/transport.rs
-anchor: post = self.clock.sample().ok();
-change: post = pre;
+anchor: let sample = self.clock.sample();
+change: let sample = pre.ok_or_else(|| ironafs_time::ClockError::new(ironafs_time::ClockKind::Boot));
 package: ironafs-client
 test: owner::transport::tests::send_limit::resend_block_and_error_each_spend_one_attempt_from_post_sample
 
@@ -4261,19 +4254,12 @@ file: crates/ironafs-client/src/owner/transport.rs
 anchor: _ => (ResendResult::Refused, false),
 change: _ => (ResendResult::Attempted(pre.map(|stamp| stamp.awake)), false),
 package: ironafs-client
-test: owner::transport::tests::send_limit::socket_refusal_disarms_but_refused_interrupted_repeat_still_counts
-
-guard: a refused interrupted repeat retains the already spent attempt
-file: crates/ironafs-client/src/owner/transport.rs
-anchor: ResendResult::Attempted(post.map(|stamp| stamp.awake)),
-change: if result == Io::Error(std::io::ErrorKind::Interrupted) { ResendResult::Refused } else { ResendResult::Attempted(post.map(|stamp| stamp.awake)) },
-package: ironafs-client
-test: owner::transport::tests::send_limit::socket_refusal_disarms_but_refused_interrupted_repeat_still_counts
+test: owner::transport::tests::send_limit::socket_refusal_before_any_attempt_disarms_the_resend
 
 guard: an accepted copy cannot confer first-send callback eligibility
 file: crates/ironafs-client/src/owner/transport.rs
-anchor: post = self.clock.sample().ok();
-change: post = self.clock.sample().ok(); if result == Io::Accepted(()) { let _ = self.handed(action, None, Bracket { pre, post }, result); }
+anchor: post = sample.ok();
+change: post = sample.ok(); if result == Io::Accepted(()) { let _ = self.handed(action, None, Bracket { pre, post }, result); }
 package: ironafs-client
 test: owner::transport::tests::send_limit::resend_keeps_uncertain_first_send_ineligible_for_callbacks
 
@@ -4345,14 +4331,14 @@ file: crates/ironafs-client/src/owner/transport.rs
 anchor: limit.check_time(now)?;
 change: let _ = limit.check_time(now);
 package: ironafs-client
-test: owner::transport::tests::send_limit::resend_at_mark_never_calls_socket_but_post_mark_keeps_attempt_count
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
 
 guard: an attempted resend is counted before post-send cutoff
 file: crates/ironafs-client/src/owner/transport.rs
 anchor: let resolved = self.machine.sent(action.id, result, &mut |notice| {
 change: if let Some(reason) = cutoff { self.stop(reason); } let resolved = self.machine.sent(action.id, result, &mut |notice| {
 package: ironafs-client
-test: owner::transport::tests::send_limit::resend_at_mark_never_calls_socket_but_post_mark_keeps_attempt_count
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
 
 guard: a good resend post sample leaves time expiry to the next turn
 file: crates/ironafs-client/src/owner/transport.rs
@@ -4414,8 +4400,8 @@ test: owner::calls::tests::wait_read::owner_resend_cadence_survives_suspend_but_
 
 guard: the late resend's next due comes from its post sample
 file: crates/ironafs-client/src/owner/transport.rs
-anchor: post = self.clock.sample().ok();
-change: post = pre;
+anchor: let sample = self.clock.sample();
+change: let sample = pre.ok_or_else(|| ironafs_time::ClockError::new(ironafs_time::ClockKind::Boot));
 package: ironafs-client
 test: owner::transport::tests::send_limit::late_resend_turn_emits_one_copy_and_sets_next_due_from_post
 
@@ -4491,14 +4477,7 @@ change: let cutoff = None;
 package: ironafs-rx-lab
 test: link::tests::checked_link_guards_a_request_copy_before_and_after_the_socket
 
-# Typed direct-owner request resends and interrupted socket diagnostics.
-
-guard: a socket error on the interrupted copy's guarded repeat counts a second hint
-file: crates/ironafs-client/src/owner/transport.rs
-anchor: Some(CheckedSend::Attempted { result, cutoff }) => {
-change: Some(CheckedSend::Attempted { cutoff, result: _ }) => { let result: Io<()> = Io::WouldBlock;
-package: ironafs-client
-test: owner::transport::tests::send_limit::interrupted_resend_counts_each_socket_error_as_a_hint
+# Typed direct-owner request resends.
 
 guard: the listing can resend a lost typed GetEntryByName
 file: crates/ironafs-client/src/owner/calls.rs
@@ -4570,7 +4549,7 @@ file: crates/ironafs-client/src/owner/transport.rs
 anchor: if cutoff.is_none() {
 change: if cutoff.is_none() || cutoff.is_some() {
 package: ironafs-client
-test: owner::transport::tests::send_limit::resend_cutoff_after_a_socket_attempt_does_not_sample_again
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
 
 guard: a sponsored second-volume copy rechecks the earlier tickets
 file: crates/ironafs-client/src/owner/transport.rs
@@ -5717,7 +5696,7 @@ file: crates/ironafs-client/src/owner/transport.rs
 anchor: (ResendResult::Cutoff, false)
 change: (ResendResult::Attempted(None), false)
 package: ironafs-client
-test: owner::transport::tests::send_limit::resend_cutoff_after_a_socket_attempt_does_not_sample_again
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
 
 guard: the stamp on accepted data preserves a due resend boundary through routing
 file: crates/ironafs-client/src/owner/transport.rs
@@ -5761,16 +5740,65 @@ change: a.reserve(FRESH - 1).ok()
 package: ironafs-client
 test: mount::crossings::routes::full_range_at_fresh_pressure_keeps_room_through_settlement
 
-guard: a failed checked owner post stamp selects cutoff before expiry
+guard: the checked owner post stamp passes the complete cutoff check before resolving
 file: crates/ironafs-client/src/owner/transport.rs
-anchor: if post.is_none() && self.send_limit.is_some() {
-change: if post.is_none() && core::hint::black_box(false) {
+anchor: cutoff = limit.check_time(sample).err();
+change: cutoff = limit.check_time(sample).err().filter(|_| sample.is_err());
 package: ironafs-client
-test: owner::transport::tests::send_limit::failed_owner_post_sample_cuts_off_before_releasing_the_request
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
 
 guard: a failed owner post stamp with no send limit still runs expiry
 file: crates/ironafs-client/src/owner/transport.rs
-anchor: if post.is_none() && self.send_limit.is_some() {
-change: if post.is_none() {
+anchor: post = sample.ok();
+change: post = sample.ok(); if post.is_none() { cutoff = Some(crate::SendCutoff::Clock); }
 package: ironafs-client
 test: owner::transport::tests::unbounded_resend_post_sample_failure_settles_the_live_call
+
+guard: an interrupted resend waits for the next backoff slot
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: cutoff = after;
+change: cutoff = after; if result == Io::Error(std::io::ErrorKind::Interrupted) && self.send_limit.is_some() && cutoff.is_none() { let _ = self.checked_outgoing(action, bytes); }
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_block_and_error_each_spend_one_attempt_from_post_sample
+
+guard: an interrupted resend cannot repeat after cancellation or idle timeout
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: cutoff = after;
+change: cutoff = after; if result == Io::Error(std::io::ErrorKind::Interrupted) && self.send_limit.is_some() && cutoff.is_none() { let _ = self.checked_outgoing(action, bytes); }
+package: ironafs-client
+test: owner::transport::tests::send_limit::interrupted_resend_does_not_repeat_after_cancel_or_peer_timeout
+
+guard: an interrupted resend cannot repeat past a borrowed route end
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: cutoff = after;
+change: cutoff = after; if result == Io::Error(std::io::ErrorKind::Interrupted) && self.send_limit.is_some() && cutoff.is_none() { let _ = self.checked_outgoing(action, bytes); }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::interrupted_resend_does_not_repeat_after_the_borrow_ends
+
+guard: an accepted owner post stamp advances the cutoff history
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: cutoff = limit.check_time(sample).err();
+change: cutoff = limit.check_boot_at(sample.ok().map(|now| (now.boot, now.doubt.boot))).err();
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_block_and_error_each_spend_one_attempt_from_post_sample
+
+guard: an observed idle stop at the socket remains a local stop
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if let Some(cause) = stop {
+change: if let Some(cause) = stop { self.stop(crate::SendCutoff::Clock);
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
+
+guard: a downgraded hand-off discards the request allocation
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: if let Some(request) = self.request.as_mut().filter(|request| request.resend) {
+change: if let Some(request) = self.request.as_mut().filter(|request| !request.resend) { request.ready = false; request.retry = None; return; } if let Some(request) = self.request.as_mut().filter(|request| request.resend) {
+package: ironafs-rx
+test: machine::tests::downgraded_request_drops_its_vector_at_first_hand_off
+
+guard: a crossed typed replacement can become eligible with new funding
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: let input = if active.resend {
+change: let input = if active.resend && !active.retried {
+package: ironafs-client
+test: owner::calls::tests::wait_read::crossed_typed_replacement_decides_retention_with_its_own_room

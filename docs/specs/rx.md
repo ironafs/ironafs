@@ -2413,9 +2413,9 @@ call, so an event the queue does not hold never loses an outcome.
    the awake clock or on the call's deadline clock is a clock failure. A
    resend that returns `WouldBlock` or an OS error is lost
    (non-`WouldBlock` error counts one hint), its post sample follows
-   seams 5.4, point 4, and interruption keeps the socket layer's
-   existing repeat rule. A failed bracket, resend or blocked-send sample
-   is a clock fault for all live calls. The owner uses Cancel to end a
+   seams 5.4, point 4. On the checked path an interrupted resend counts
+   as the attempt and is lost. A failed bracket, resend or blocked-send
+   sample is a clock fault for all live calls. The owner uses Cancel to end a
    call it has already settled. Before returning a handed failure
    covered by Q1, row 2, the owner closes the connection (with first
    mount 5.10, point 2's deferred retirement for optional kind calls).
@@ -2629,11 +2629,11 @@ Every value read from a packet is untrusted (coding standards rule 2).
     Apply 5.12, point 4 to each send attempt. With one
     permitted repeat per ACK after an OS send error, the direct owner's
     drain makes at most 130 ACK attempts, or 8,450 octets attempted.
-    Bounds below count owner attempts (interruption repeats stay under
-    the socket layer's existing rule). For eligible request DATA 1
-    retransmissions (5.7, point 11), each resend is one owner attempt
-    with no same-hold repeat: at most 1 per direct-owner drain (1,444
-    octets). Per 20 s call: at most 5 logical sends = 1 first send + 4
+    Bounds below count owner attempts. Interruption handling for other
+    sends stays under the socket layer's existing rule. For eligible
+    request DATA 1 retransmissions (5.7, point 11), each resend is one
+    owner attempt with no same-hold repeat: at most 1 per direct-owner
+    drain (1,444 octets). Per 20 s call: at most 5 logical sends = 1 first send + 4
     resend attempts at 1, 3, 7 and 15 s (7,220 logical octets; 4
     resend attempts = 5,776 octets; ≤ 6 attempts without first-send
     `WouldBlock`, 8,664 octets; ≤ 9 including such retries, 12,996

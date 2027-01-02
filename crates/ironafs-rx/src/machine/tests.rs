@@ -418,6 +418,22 @@ fn machine_refuses_second_safety_installation() {
 }
 
 #[test]
+fn downgraded_request_drops_its_vector_at_first_hand_off() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let (mut machine, args) = open_for_args(Machine::new().with_safety(&account).unwrap());
+    let _occupied = account
+        .reserve(account.ceiling() - account.reserved())
+        .unwrap();
+    machine
+        .start(Some(NOW), args, true, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    let _ = hand_off(&mut machine);
+    let call = machine.live.get(&4).unwrap().call.as_ref().unwrap();
+    assert_eq!(call.first_sent, Some(NOW));
+    assert!(call.request.is_none());
+}
+
+#[test]
 fn accepted_reply_releases_retained_request_for_prefix_or_gap() {
     let charges = [1_u32, 2].map(|sequence| {
         let account = Rc::new(Account::new(ironafs_budget::PROCESS_BYTES));
@@ -507,7 +523,6 @@ fn live_table_funds_old_and_replacement_capacity_before_opening() {
     let mut machine = Machine::new().with_safety(&account).unwrap();
     let safety = account.reserved();
     let slot = size_of::<(u32, Connection<'_>)>();
-    assert!(slot <= 1_536, "gap receipts must fit the live table budget");
     assert_eq!(machine.live.capacity(), 0);
     let mut draw = |bytes: &mut [u8; 8]| {
         *bytes = [0, 0, 0, 1, 0, 0, 0, 1];

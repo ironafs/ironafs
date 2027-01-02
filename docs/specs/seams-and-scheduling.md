@@ -1268,18 +1268,18 @@ encoding is the simulator's specification's.
      route and retained proof, destination and mark. Socket-gap
      freshness is not needed. The resend uses the first hand-off's guard
      and rechecks earlier tickets in both receive modes. If a check fails,
-     do not send, and turn the timer off for the rest of the call. That alone settles nothing:
+     do not send, and turn the timer off for the rest of the call. That
+     alone settles nothing:
      T, the deadline, a stop, a cutoff and the fences on the reply end
      the call by the rules they have without a resend. A resend is one
-     owner attempt with no same-hold error repeat. A socket refusal before
-     any system call disarms without spending an attempt. If the system
-     was asked, count one owner attempt even if an interruption repeat
-     was then refused. It binds no ticket, never
-     sets or changes `first_sent`, callback eligibility or its stamp,
-     and extends no ticket, route or T. Its post sample is an ordinary
-     owner sample: a failed one, or one that reaches the mark, acts as at
-     any owner sample; otherwise it only rearms the timer, and the next
-     turn's expiry decides T, the deadline and a route's end.
+     owner attempt with no same-hold repeat. A socket refusal before
+     any system call disarms without spending an attempt. It binds no
+     ticket, never sets or changes `first_sent`, callback eligibility or
+     its stamp, and extends no ticket, route or T. With a send limit,
+     check the owner's post sample for cutoff before resolving the
+     attempt. At cutoff count the attempt and stop with the call still
+     live. A good post sample only rearms the timer. The next turn's
+     expiry decides T, the deadline and a route's end.
      After a **first** hand-off, a missing or doubtful post sample, or
      one at or past the deadline, fixes the call's verdict at
      `NoReply(Deadline)`. A clock failure after an on-time first hand-off

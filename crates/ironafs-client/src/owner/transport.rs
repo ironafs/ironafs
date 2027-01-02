@@ -350,31 +350,13 @@ impl<D: Datagram> Owner<'_, D> {
                     cutoff = after;
                     if let Io::Error(kind) = result {
                         self.hint(kind);
-                        // The checked socket returns interruption for another guarded
-                        // system call. This still spends one owner attempt.
-                        if kind == std::io::ErrorKind::Interrupted
-                            && self.send_limit.is_some()
-                            && cutoff.is_none()
-                        {
-                            cutoff = match self.checked_outgoing(action, bytes) {
-                                Some(CheckedSend::Attempted { result, cutoff }) => {
-                                    if let Io::Error(kind) = result {
-                                        self.hint(kind);
-                                    }
-                                    cutoff
-                                }
-                                Some(CheckedSend::Refused(SendRefusal::Cutoff(reason))) => {
-                                    Some(reason)
-                                }
-                                _ => None,
-                            };
-                        }
                     }
                     if cutoff.is_none() {
-                        post = self.clock.sample().ok();
-                        if post.is_none() && self.send_limit.is_some() {
-                            cutoff = Some(crate::SendCutoff::Clock);
+                        let sample = self.clock.sample();
+                        if let Some(limit) = &mut self.send_limit {
+                            cutoff = limit.check_time(sample).err();
                         }
+                        post = sample.ok();
                     }
                     if cutoff.is_some() {
                         (ResendResult::Cutoff, false)
@@ -425,7 +407,7 @@ impl<D: Datagram> Owner<'_, D> {
         if action.retransmission
             && let Some(now) = post
         {
-            self.check_clock_sample(Ok(now));
+            self.account_time(now.boot, now.doubt, now.episodes);
         }
         let deliver_fault = fault && self.record_clock_fault();
         if resolved {

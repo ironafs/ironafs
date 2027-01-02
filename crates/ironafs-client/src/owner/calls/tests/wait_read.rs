@@ -31,7 +31,7 @@ use crate::{
     },
 };
 
-enum SampleStep {
+pub(in crate::owner) enum SampleStep {
     Advance(Duration),
     FireCancel(Arc<Flag>),
     Override(Result<Stamp, ClockError>),
@@ -58,7 +58,7 @@ impl<'a> ScriptClock<'a> {
         }
     }
 
-    fn push_sample(&self, step: SampleStep) {
+    pub(in crate::owner) fn push_sample(&self, step: SampleStep) {
         self.steps.lock().unwrap().push_back(step);
     }
 
@@ -254,7 +254,7 @@ fn queued_call<'a>(
 }
 
 #[track_caller]
-fn finish_page_read(owner: &mut Owner<'_, WaitSocket<'_>>) -> Ticket {
+fn queue_page_reply(owner: &mut Owner<'_, WaitSocket<'_>>) {
     let packet = reply_to(owner.io.socket.0.last().unwrap(), b"page");
     owner.io.reads.push_back(Io::Accepted((
         Received {
@@ -265,6 +265,10 @@ fn finish_page_read(owner: &mut Owner<'_, WaitSocket<'_>>) -> Ticket {
         },
         packet,
     )));
+}
+
+fn finish_page_read(owner: &mut Owner<'_, WaitSocket<'_>>) -> Ticket {
+    queue_page_reply(owner);
     assert!(!owner.turn());
     owner.take().unwrap().unwrap().ticket.unwrap()
 }
@@ -1345,6 +1349,87 @@ fn typed_call_keeps_only_its_request_until_the_first_reply() {
         } else {
             ordinary = owner.io.socket.0.clone();
         }
+    }
+}
+
+#[test]
+fn crossed_typed_replacement_decides_retention_with_its_own_room() {
+    use ironafs_budget::{Account, PROCESS_BYTES};
+    use ironafs_proto::Procedure;
+    use ironafs_rx::machine::ResendState;
+
+    for first_funded in [false, true] {
+        let site = Site::new();
+        let account = Account::new(PROCESS_BYTES);
+        let mut owner = site
+            .owner_with(WaitSocket::new(false))
+            .with_safety(&account)
+            .unwrap();
+        let connection = owner
+            .open(
+                Server::File,
+                Peer(FILE.into()),
+                ironafs_rx::ServiceId(1),
+                &ironafs_rx::NullClass,
+            )
+            .unwrap();
+        let base = account.reserved();
+        let call = site.read(connection, Server::File, Duration::from_secs(20));
+        let bytes = call.bytes.len();
+        let ceiling = account.ceiling();
+        let pressure = account.reserve(ceiling - base - bytes).unwrap();
+        let mut blocked = (!first_funded).then(|| account.reserve(bytes).unwrap());
+        owner
+            .begin_call(call, Some(Procedure::FetchStatus), None)
+            .unwrap();
+        owner.turn();
+        assert_eq!(
+            &owner.io.socket.0.last().unwrap()[8..12],
+            &1_u32.to_be_bytes()
+        );
+        assert_eq!(
+            owner.machine.resend_state(connection),
+            first_funded.then_some(ResendState::Pending)
+        );
+        queue_page_reply(&mut owner);
+        owner.turn();
+        assert_eq!(
+            account.reserved(),
+            ceiling - bytes * usize::from(first_funded)
+        );
+        assert!(owner.advance_count());
+        drop(blocked.take());
+        blocked = first_funded.then(|| account.reserve(bytes).unwrap());
+        assert!(owner.take().is_none());
+        assert_eq!(account.reserved(), ceiling);
+        owner.turn();
+        assert_eq!(
+            &owner.io.socket.0.last().unwrap()[8..12],
+            &2_u32.to_be_bytes()
+        );
+        assert_eq!(
+            owner.machine.resend_state(connection),
+            (!first_funded).then_some(ResendState::Pending)
+        );
+        let before = owner.io.socket.0.len();
+        site.advance(Duration::from_secs(1));
+        owner.turn();
+        assert_eq!(owner.io.socket.0.len(), before + usize::from(!first_funded));
+        assert_eq!(
+            owner.outgoing_counts().request_retransmits,
+            u64::from(!first_funded)
+        );
+        assert_eq!(
+            &owner.io.socket.0.last().unwrap()[8..12],
+            &2_u32.to_be_bytes()
+        );
+        finish_page_read(&mut owner);
+        assert_eq!(
+            account.reserved(),
+            ceiling - bytes * usize::from(!first_funded)
+        );
+        drop((pressure, blocked));
+        assert_eq!(account.reserved(), base);
     }
 }
 
