@@ -696,22 +696,22 @@ test: directory::tests::same_version_changed_extent_needs_bytes_before_retiremen
 
 guard: a whole fetch compares images before refusing an ended continuation
 file: crates/ironafs-cache/src/directory.rs
-anchor: let Some(bytes) = self.fresh.storage.get(..length).filter(|_| {
-change: if phase.continuation().is_some_and(|handle| self.pin(handle).is_none()) { return ObservationUse::Reject(VfsError::Stale); } let Some(bytes) = self.fresh.storage.get(..length).filter(|_| {
+anchor: let lower = match Comparison::check(
+change: if matches!(phase, StatusPhase::Data { .. }) && phase.continuation().is_some_and(|handle| self.pin(handle).is_none()) { return ObservationUse::Reject(VfsError::Stale); } let lower = match Comparison::check(
 package: ironafs-cache
 test: directory::tests::whole_fetch_can_retire_after_undecided_planning_ends_a_snapshot
 
 guard: wide suspicion belongs to the image with the lower reply
 file: crates/ironafs-cache/src/directory.rs
-anchor: if image.proof.fence() != fence {
-change: if self.images.iter().flatten().any(|image| image.proof.fence() != fence) {
+anchor: let lower = match Comparison::check(
+change: if self.images.iter().flatten().any(|image| image.status.same_object(status) && image.status.version.0 > status.version.0) && self.images.iter().flatten().any(|image| image.proof.fence() != fence) { self.retire(); return ObservationUse::Retire; } let lower = match Comparison::check(
 package: ironafs-cache
 test: directory::tests::lower_status_and_data_check_suspicion_on_each_image
 
 guard: suspicion includes the admission period
 file: crates/ironafs-cache/src/directory.rs
-anchor: if image.proof.fence() != fence {
-change: if image.proof.fence().count != fence.count {
+anchor: if image.fence != fence {
+change: if image.fence.count != fence.count {
 package: ironafs-cache
 test: directory::tests::lower_status_and_data_check_suspicion_on_each_image
 
@@ -752,8 +752,8 @@ test: directory::tests::fill_refuses_invalid_indexes_and_an_open_proof
 
 guard: a listing image needs a data proof
 file: crates/ironafs-cache/src/directory.rs
-anchor: || !proof.has_data()
-change: || false
+anchor: (proof.has_data()
+change: (true
 package: ironafs-cache
 test: directory::tests::fill_refuses_invalid_indexes_and_an_open_proof
 
@@ -836,8 +836,8 @@ test: directory::tests::open_and_image_are_capped_by_the_trial_even_with_longer_
 
 guard: the trial first-send cap applies to retained image proof
 file: crates/ironafs-cache/src/directory.rs
-anchor: .with_first_send_cap(FIRST_SEND_CAP, reply.live.now)
-change: .with_first_send_cap(Duration::from_secs(60), reply.live.now)
+anchor: proof.with_first_send_cap(cap, live.now)?
+change: proof.with_first_send_cap(Duration::from_secs(60), live.now)?
 package: ironafs-cache
 test: directory::tests::open_and_image_are_capped_by_the_trial_even_with_longer_input_proofs
 
@@ -920,8 +920,8 @@ test: directory::tests::open_and_fill_refuse_a_proof_for_another_version_or_inca
 
 guard: an image proof matches the installed incarnation and version
 file: crates/ironafs-cache/src/directory.rs
-anchor: || !proof.is_for(reply.status.incarnation, reply.status.version)
-change: || false
+anchor: && proof.is_for(self.incarnation, self.version)
+change: && true
 package: ironafs-cache
 test: directory::tests::open_and_fill_refuse_a_proof_for_another_version_or_incarnation
 
@@ -962,8 +962,8 @@ test: directory::tests::fill_cannot_install_if_comparison_image_was_reclaimed
 
 guard: expired or otherwise non-live proof frees an unpinned slot for fill
 file: crates/ironafs-cache/src/directory.rs
-anchor: .filter(|(_, image)| !image.is_live(live))
-change: .filter(|(_, image)| image.defeated || image.proof.expires().has_passed(live.now))
+anchor: if image.is_live(&LiveProofs {
+change: if (!image.defeated && !image.proof.expires().has_passed(live.now)) || core::hint::black_box(false) && image.is_live(&LiveProofs {
 package: ironafs-cache
 test: directory::tests::fill_reserves_unpinned_slots_with_obsolete_live_proof_without_dropping_bytes
 
@@ -998,7 +998,7 @@ test: directory::tests::t7_compares_expired_images_and_images_from_an_older_fenc
 guard: T7 compares held images from an older fence
 file: crates/ironafs-cache/src/directory.rs
 anchor: image.status.comparable(status)
-change: image.proof.fence() == fence && image.status.comparable(status)
+change: image.fence == fence && image.status.comparable(status)
 package: ironafs-cache
 test: directory::tests::t7_compares_expired_images_and_images_from_an_older_fence
 
@@ -1095,8 +1095,8 @@ test: directory::tests::fill_staging_checks_open_and_image_proof
 
 guard: the staged image proof must match the live checks
 file: crates/ironafs-cache/src/directory.rs
-anchor: || !proof.matches(
-change: || false && !proof.matches(
+anchor: && proof.matches(live.key, operation, &live.current, live.now)
+change: && true
 package: ironafs-cache
 test: directory::tests::fill_staging_checks_open_and_image_proof
 
@@ -1186,8 +1186,8 @@ test: directory::tests::a_granted_whole_directory_reply_requires_exact_length_an
 
 guard: a fill takes the oldest unpinned dead image
 file: crates/ironafs-cache/src/directory.rs
-anchor: .min_by_key(|(_, image)| image.age)
-change: .max_by_key(|(_, image)| image.age)
+anchor: Some((1, image.age, slot))
+change: Some((1, u64::MAX - image.age, slot))
 package: ironafs-cache
 test: directory::tests::fill_replaces_the_oldest_unpinned_dead_image_and_updates_its_age
 
@@ -1223,15 +1223,15 @@ test: routes::tests::live_link_to_a_nonconfigured_peer_cannot_admit
 
 guard: an entry needs its first-send sample
 file: crates/ironafs-cache/src/routes.rs
-anchor: if self.active.defeated || entry.first_sent.is_none() {
-change: if self.active.defeated {
+anchor: || entry.first_sent.is_none()
+change: || false
 package: ironafs-cache
 test: routes::tests::invalid_first_send_defeats_the_request_even_without_staging
 
 guard: retransmission cannot change the first hand-off
 file: crates/ironafs-cache/src/routes.rs
-anchor: if sent.name != name || sent.call != *entry {
-change: if sent.name != name || sent.call.ticket != entry.ticket {
+anchor: if sent.name != name || sent.call != *entry || sent.first_fence != first_fence {
+change: if sent.name != name || sent.call.ticket != entry.ticket || sent.first_fence != first_fence {
 package: ironafs-cache
 test: routes::tests::altered_retransmission_does_not_replace_the_hand_off
 
@@ -1258,15 +1258,15 @@ test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
 
 guard: the sending mark can shorten a kept pair
 file: crates/ironafs-cache/src/routes.rs
-anchor: ?.min(self.routes.sending_mark);
-change: ?;
+anchor: Some(BootDeadline::after(sent.boot, AGE)?.min(self.routes.sending_mark))
+change: BootDeadline::after(sent.boot, AGE)
 package: ironafs-cache
 test: routes::tests::immutable_stamps_and_sending_mark
 
 guard: an overflowing first-send age cannot qualify for retention
 file: crates/ironafs-cache/src/routes.rs
-anchor: let end = BootDeadline::after(entry_sent.boot, AGE)?.min(self.routes.sending_mark);
-change: let end = BootDeadline::after(entry_sent.boot, AGE).unwrap_or(self.routes.sending_mark).min(self.routes.sending_mark);
+anchor: BootDeadline::after(sent.boot, AGE)?
+change: BootDeadline::after(sent.boot, AGE).unwrap_or(self.routes.sending_mark)
 package: ironafs-cache
 test: routes::tests::checked_pair_admission_refusals
 
@@ -1286,8 +1286,8 @@ test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
 
 guard: the selection margin applies only to a new borrow
 file: crates/ironafs-cache/src/routes.rs
-anchor: if place.borrow.is_none() && end.remaining(now) < SELECTION_MARGIN {
-change: if end.remaining(now) < SELECTION_MARGIN {
+anchor: (place.borrow.is_none() || combined)
+change: (place.borrow.is_none() || combined || place.borrow.is_some())
 package: ironafs-cache
 test: routes::tests::three_second_margin_and_no_hit_renewal
 
@@ -1300,15 +1300,15 @@ test: routes::tests::two_names_use_the_earliest_borrow_without_count_fence
 
 guard: an extended permit cannot renew a latched borrow
 file: crates/ironafs-cache/src/routes.rs
-anchor: if self.active.end.is_some_and(|end| end.has_passed(now)) {
-change: if false && self.active.end.is_some_and(|end| end.has_passed(now)) {
+anchor: if expired {
+change: if false && expired {
 package: ironafs-cache
 test: routes::tests::each_permit_caps_selection_and_later_work_without_renewing
 
 guard: the live permits can shorten route authority
 file: crates/ironafs-cache/src/routes.rs
-anchor: let end = self.end.min(location.expires).min(file.link.expires);
-change: let end = self.end;
+anchor: let end = self.location.map_or(end, |link| end.min(link.expires));
+change: let end = end;
 package: ironafs-cache
 test: routes::tests::each_permit_caps_selection_and_later_work_without_renewing
 
@@ -1377,8 +1377,8 @@ test: routes::tests::checks_fence_each_changed_live_value
 
 guard: expiry counts boot time across sleep
 file: crates/ironafs-cache/src/routes.rs
-anchor: self.observe(live);
-change: let live = &LiveRoute { sample: live.sample.map(|mut now| { now.boot = BootInstant::from_nanos(now.awake.as_nanos()); now }), ..*live }; self.observe(live);
+anchor: let refusal = self.observe(live);
+change: let live = &LiveRoute { sample: live.sample.map(|mut now| { now.boot = BootInstant::from_nanos(now.awake.as_nanos()); now }), ..*live }; let refusal = self.observe(live);
 package: ironafs-cache
 test: routes::tests::boot_expiry_counts_sleep
 
@@ -1391,8 +1391,8 @@ test: routes::tests::wrong_first_owner_stops_the_store
 
 guard: a suspicion count advance leaves bare pairs usable
 file: crates/ironafs-cache/src/routes.rs
-anchor: fn observe(&mut self, live: &LiveRoute) {
-change: fn observe(&mut self, live: &LiveRoute) { let live = &LiveRoute { fence: Fence { period: live.fence.period ^ live.fence.count, ..live.fence }, ..*live };
+anchor: fn observe(&mut self, live: &LiveRoute) -> bool {
+change: fn observe(&mut self, live: &LiveRoute) -> bool { let live = &LiveRoute { fence: Fence { period: live.fence.period ^ live.fence.count, ..live.fence }, ..*live };
 package: ironafs-cache
 test: routes::tests::two_names_use_the_earliest_borrow_without_count_fence
 
@@ -1475,17 +1475,17 @@ test: routes::tests::hit_identity_refusal_preserves_the_deciding_pair_without_ex
 
 guard: a refused hit cannot expose its pair
 file: crates/ironafs-cache/src/routes.rs
-anchor: borrow.serial == serial && borrow.refusal.is_none()
-change: borrow.serial == serial
+anchor: .is_some_and(|borrow| borrow.serial == serial && borrow.refusal.is_none())
+change: .is_some_and(|borrow| borrow.serial == serial)
 package: ironafs-cache
 test: routes::tests::hit_identity_refusal_preserves_the_deciding_pair_without_exposing_it
 
 guard: selection releases ended storage
 file: crates/ironafs-cache/src/routes.rs
-anchor: let checked = self.evaluate(live, deadline);
-change: let checked = self.evaluate(live, deadline); for place in &mut self.routes.places { place.ended = false; }
-package: ironafs-client
-test: mount::crossings::routes::admission::ended_storage_is_freed_at_selection_even_when_the_new_entry_aborts
+anchor: let free = self.borrow.is_none() || fence.is_none();
+change: let free = self.borrow.is_none() && fence.is_some();
+package: ironafs-cache
+test: routes::tests::expiry_keeps_storage_until_selection
 
 guard: staging needs 240 bytes of available room
 file: crates/ironafs-cache/src/routes.rs
@@ -3328,15 +3328,15 @@ test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_
 
 guard: the address hand-off cannot date the pair
 file: crates/ironafs-cache/src/routes.rs
-anchor: let end = BootDeadline::after(entry_sent.boot, AGE)?.min(self.routes.sending_mark);
-change: let end = BootDeadline::after(address_sent.boot, AGE)?.min(self.routes.sending_mark);
+anchor: self.first_end(entry_sent)?
+change: self.first_end(address_sent)?
 package: ironafs-client
 test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
 
 guard: the completed pair cannot be dated from its reply
 file: crates/ironafs-cache/src/routes.rs
-anchor: let end = BootDeadline::after(entry_sent.boot, AGE)?.min(self.routes.sending_mark);
-change: let end = BootDeadline::after(live.sample?.boot, AGE)?.min(self.routes.sending_mark);
+anchor: self.first_end(entry_sent)?
+change: self.first_end(live.sample?)?
 package: ironafs-client
 test: mount::crossings::routes::blocked_entry_does_not_start_the_age_clock
 
@@ -3996,3 +3996,1094 @@ anchor: ["clippy", "default"] => out.push(Lift::Group {
 change: ["clippy", "missed_default"] => out.push(Lift::Group {
 package: xtask
 test: seams::clock::tests::clock_self_test_rule_c_catches_every_planted_case
+
+# Combined directory slot selection.
+
+guard: combined slot identity includes the key context
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: self.key == (CacheKey { context: self.key.context, ..other.key }) && self.incarnation == other.incarnation
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined slot identity includes the key credential
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: self.key == (CacheKey { credential: self.key.credential, ..other.key }) && self.incarnation == other.incarnation
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined slot identity includes the key binding
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: self.key == (CacheKey { binding: self.key.binding, ..other.key }) && self.incarnation == other.incarnation
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined slot identity includes the key cell
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: self.key == (CacheKey { cell: self.key.cell, ..other.key }) && self.incarnation == other.incarnation
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined slot identity includes the key protocol
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: self.key == (CacheKey { protocol: self.key.protocol, ..other.key }) && self.incarnation == other.incarnation
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined slot identity includes the key security
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: self.key == (CacheKey { security: self.key.security, ..other.key }) && self.incarnation == other.incarnation
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined slot identity includes the volume
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: self.key == (CacheKey { file: FileId { volume: self.key.file.volume, ..other.key.file }, ..other.key }) && self.incarnation == other.incarnation
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined slot identity includes the vnode
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: self.key == (CacheKey { file: FileId { vnode: self.key.file.vnode, ..other.key.file }, ..other.key }) && self.incarnation == other.incarnation
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined slot identity includes the uniquifier
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: self.key == (CacheKey { file: FileId { uniquifier: self.key.file.uniquifier, ..other.key.file }, ..other.key }) && self.incarnation == other.incarnation
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined slot identity compares the first half of the configuration
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: { let mut configuration = other.key.configuration; configuration[0..8].copy_from_slice(&self.key.configuration[0..8]); self.key == (CacheKey { configuration, ..other.key }) && self.incarnation == other.incarnation }
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined slot identity compares the second half of the configuration
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: { let mut configuration = other.key.configuration; configuration[8..16].copy_from_slice(&self.key.configuration[8..16]); self.key == (CacheKey { configuration, ..other.key }) && self.incarnation == other.incarnation }
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined slot identity includes incarnation
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.key == other.key && self.incarnation == other.incarnation
+change: self.key == other.key
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined protection code includes class
+file: crates/ironafs-cache/src/proof.rs
+anchor: u64::from_be_bytes([0, 0, class, level, a, b, c, d])
+change: u64::from_be_bytes([0, 0, class ^ class, level, a, b, c, d])
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined protection code includes level
+file: crates/ironafs-cache/src/proof.rs
+anchor: u64::from_be_bytes([0, 0, class, level, a, b, c, d])
+change: u64::from_be_bytes([0, 0, class, level ^ level, a, b, c, d])
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined protection code includes suite
+file: crates/ironafs-cache/src/proof.rs
+anchor: u64::from_be_bytes([0, 0, class, level, a, b, c, d])
+change: u64::from_be_bytes([a ^ a, b ^ b, class, level, c ^ c, d ^ d, 0, 0])
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined fill replaces its matching key before taking a free slot
+file: crates/ironafs-cache/src/directory.rs
+anchor: return (!protected(slot)).then_some(slot);
+change: return (!protected(slot) && self.images.iter().take(self.image_slots).all(Option::is_some)).then_some(slot).or_else(|| self.images.iter().take(self.image_slots).position(Option::is_none));
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+guard: combined fill cannot replace a pinned image
+file: crates/ironafs-cache/src/directory.rs
+anchor: return (!protected(slot)).then_some(slot);
+change: return (self.is_pinned(slot) || !protected(slot)).then_some(slot);
+package: ironafs-cache
+test: directory::tests::combined_refuses_to_replace_a_protected_matching_slot
+
+guard: combined fill cannot replace a reserved image
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: || matches!(self.work, Some(Work::Staged(staged)) if staged.slot == slot)
+change: || matches!(self.work, Some(Work::Staged(staged)) if staged.slot != slot)
+package: ironafs-cache
+test: directory::tests::combined::lookup_fill_protects_its_destination_through_settlement
+
+guard: combined fill takes a free slot ahead of an occupied slot
+file: crates/ironafs-cache/src/directory.rs
+anchor: return Some((0, 0, slot));
+change: return Some((if combined { 3 } else { 0 }, 0, slot));
+package: ironafs-cache
+test: directory::tests::combined_prefers_defeated_or_expired_then_the_oldest_eligible_slot
+
+guard: combined fill prefers a defeated or expired slot to an eligible slot
+file: crates/ironafs-cache/src/directory.rs
+anchor: Some((1, image.age, slot))
+change: Some((if combined { 3 } else { 1 }, image.age, slot))
+package: ironafs-cache
+test: directory::tests::combined_prefers_defeated_or_expired_then_the_oldest_eligible_slot
+
+guard: combined fill uses the oldest eligible slot when necessary
+file: crates/ironafs-cache/src/directory.rs
+anchor: combined.then_some((2, image.age, slot))
+change: combined.then_some((2, u64::MAX - image.age, slot))
+package: ironafs-cache
+test: directory::tests::combined_prefers_defeated_or_expired_then_the_oldest_eligible_slot
+
+guard: combined fill uses the oldest defeated or expired slot
+file: crates/ironafs-cache/src/directory.rs
+anchor: Some((1, image.age, slot))
+change: Some((1, if combined { u64::MAX - image.age } else { image.age }, slot))
+package: ironafs-cache
+test: directory::tests::combined_prefers_defeated_or_expired_then_the_oldest_eligible_slot
+
+guard: a combined hit leaves installation order alone
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if !accepted || !claimed {
+change: if accepted { if let Some(image) = self.state.images.get_mut(pin.slot).and_then(Option::as_mut) { image.age += 1; } } if !accepted || !claimed {
+package: ironafs-cache
+test: directory::tests::combined::start_reuses_a_lookup_image_only_with_listing_and_accepted_write
+
+guard: a new combined key cannot take either pinned slot
+file: crates/ironafs-cache/src/directory.rs
+anchor: .filter(|(slot, _)| !protected(*slot))
+change: .filter(|(slot, _)| combined || !protected(*slot))
+package: ironafs-cache
+test: directory::tests::combined_refuses_a_new_key_when_every_slot_is_protected
+
+guard: a changed version or extent still replaces the same combined key
+file: crates/ironafs-cache/src/directory.rs
+anchor: && let Some((slot, _)) = slots().find(|(_, image)| {
+change: && let Some((slot, _)) = slots().find(|(_, image)| { if !image.as_ref().is_some_and(|image| image.status == status) { return false; }
+package: ironafs-cache
+test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
+
+# Combined directory staging and settlement.
+
+guard: a staged fill leaves the installed buffers alone
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: staging.storage.extend_from_slice(reply.index);
+change: staging.storage.extend_from_slice(reply.index); if let Some(old) = self.state.images.get_mut(slot).and_then(Option::as_mut) { old.bytes.storage.fill(0); }
+package: ironafs-cache
+test: directory::tests::combined::settlement_swaps_the_candidate_and_displaced_buffers
+
+guard: an unaccepted fill installs nothing
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if !accepted || !staged.claimed {
+change: if (accepted && !accepted) || !staged.claimed {
+package: ironafs-cache
+test: directory::tests::combined::settlement_swaps_the_candidate_and_displaced_buffers
+
+guard: an unchecked fill installs nothing
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if !accepted || !staged.claimed {
+change: if !accepted {
+package: ironafs-cache
+test: directory::tests::combined::a_retry_or_failed_claim_cannot_install_the_candidate
+
+guard: settlement swaps the byte buffer with its receipt
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: mem::swap(&mut buffers.bytes, &mut self.state.fresh);
+change: buffers.bytes.storage.clear(); buffers.bytes.storage.extend_from_slice(&self.state.fresh.storage);
+package: ironafs-cache
+test: directory::tests::combined::settlement_swaps_the_candidate_and_displaced_buffers
+
+guard: settlement swaps the index buffer with its receipt
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: mem::swap(&mut buffers.index, staging);
+change: buffers.index.storage.clear(); buffers.index.storage.extend_from_slice(&staging.storage);
+package: ironafs-cache
+test: directory::tests::combined::settlement_swaps_the_candidate_and_displaced_buffers
+
+guard: settlement requires no new allocation
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: self.state.fresh.storage.truncate(staged.length);
+change: if self.state.account.reserve(1).is_err() { return false; } self.state.fresh.storage.truncate(staged.length);
+package: ironafs-cache
+test: directory::tests::combined::settlement_swaps_the_candidate_and_displaced_buffers
+
+guard: an unaccepted fill leaves the installation order unchanged
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: staging.storage.extend_from_slice(reply.index);
+change: staging.storage.extend_from_slice(reply.index); self.state.age += 1;
+package: ironafs-cache
+test: directory::tests::combined::settlement_swaps_the_candidate_and_displaced_buffers
+
+guard: a pending lookup fill refuses another reservation
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if self.work.is_some()
+change: if matches!(self.work, Some(Work::Fetch(_)))
+package: ironafs-cache
+test: directory::tests::combined::lookup_fill_protects_its_destination_through_settlement
+
+guard: a fresh retry clears staging before writing the comparison buffer
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: Some(Work::Staged(_) | Work::Reuse { .. })
+change: Some(Work::Fetch(_) | Work::Reuse { .. })
+package: ironafs-cache
+test: directory::tests::combined::a_retry_or_failed_claim_cannot_install_the_candidate
+
+guard: a failed claim clears the previously successful check
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: staged.claimed = claimed;
+change: staged.claimed |= claimed;
+package: ironafs-cache
+test: directory::tests::combined::a_retry_or_failed_claim_cannot_install_the_candidate
+
+guard: a page is not pinned before settlement
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: self.work = Some(Work::Staged(Staged {
+change: if let Some(handle) = fill.handle { if let Some(place) = self.state.pins.first_mut() { *place = Some(Pin { handle, slot }); } } self.work = Some(Work::Staged(Staged {
+package: ironafs-cache
+test: directory::tests::combined::staging_a_page_pins_it_only_after_the_accepted_write
+
+guard: idle reclaim cannot take a pinned expired image
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if self.state.pins.iter().flatten().any(|pin| pin.slot == slot)
+change: if self.state.pins.iter().flatten().any(|pin| pin.slot != slot)
+package: ironafs-cache
+test: directory::tests::combined::staging_a_page_pins_it_only_after_the_accepted_write
+
+guard: a fetch that lost a comparison cannot install
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if fill.comparison_lost
+change: if (fill.comparison_lost && !fill.comparison_lost)
+package: ironafs-cache
+test: directory::tests::combined::losing_a_comparison_while_fetching_refuses_installation
+
+guard: fresh comparison funding precedes retention funding
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let mut state = DirectoryStore::fund_fresh(
+change: let _retention = account.reserve(1)?; let mut state = DirectoryStore::fund_fresh(
+package: ironafs-cache
+test: directory::tests::combined::comparison_workspace_is_funded_before_slot_room
+
+# Combined directory names.
+
+guard: a lookup checks authority before any index access
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let image = place.as_ref()?;
+change: let image = place.as_ref()?; let _ = read(image, name);
+package: ironafs-cache
+test: directory::tests::combined::unavailable_lookup_proof_prevents_index_access
+
+guard: a kept name requires the same parent incarnation
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if image.status.incarnation != incarnation {
+change: if image.status.incarnation != incarnation && incarnation == 0 {
+package: ironafs-cache
+test: directory::tests::combined::unavailable_lookup_proof_prevents_index_access
+
+guard: a kept name requires the same parent key
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: .matches(live.key, Operation::Lookup, &live.current, live.now)
+change: .matches(image.status.key, Operation::Lookup, &live.current, live.now)
+package: ironafs-cache
+test: directory::tests::combined::unavailable_lookup_proof_prevents_index_access
+
+guard: a kept name needs a Lookup grant
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: .matches(live.key, Operation::Lookup, &live.current, live.now)
+change: .matches(live.key, proof.operation(), &live.current, live.now)
+package: ironafs-cache
+test: directory::tests::combined::unavailable_lookup_proof_prevents_index_access
+
+guard: a defeated image makes no name answer
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: (!image.defeated).then_some(&image.proof)
+change: (image.defeated || !image.defeated).then_some(&image.proof)
+package: ironafs-cache
+test: directory::tests::combined::unavailable_lookup_proof_prevents_index_access
+
+guard: a kept name refuses at the parent expiry
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: .matches(live.key, Operation::Lookup, &live.current, live.now)
+change: .matches(live.key, Operation::Lookup, &live.current, BootInstant::from_nanos(live.now.as_nanos().saturating_sub(1)))
+package: ironafs-cache
+test: directory::tests::combined::unavailable_lookup_proof_prevents_index_access
+
+guard: a prefix index cannot prove absence
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: || reply.index.len() != entry_count
+change: || reply.index.len() > entry_count
+package: ironafs-cache
+test: directory::tests::combined::a_prefix_index_cannot_make_a_name_answer
+
+guard: a positive name gives the child volume
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: volume: live.key.file.volume,
+change: volume: ironafs_proto::VolumeId(0),
+package: ironafs-cache
+test: directory::tests::combined::kept_names_give_exact_identity_or_proven_absence
+
+guard: a positive name gives the child vnode
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: vnode: record.vnode,
+change: vnode: live.key.file.vnode,
+package: ironafs-cache
+test: directory::tests::combined::kept_names_give_exact_identity_or_proven_absence
+
+guard: a positive name gives the child uniquifier
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: uniquifier: record.uniquifier,
+change: uniquifier: live.key.file.uniquifier,
+package: ironafs-cache
+test: directory::tests::combined::kept_names_give_exact_identity_or_proven_absence
+
+guard: absence claim matches the exact selected component
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: held.bytes.get(..held.length) == Some(name.as_bytes())
+change: held.bytes.get(..held.length).is_some() && !name.as_bytes().is_empty()
+package: ironafs-cache
+test: directory::tests::combined::kept_names_give_exact_identity_or_proven_absence
+
+guard: raw name comparison is case sensitive
+file: crates/ironafs-proto/src/directory.rs
+anchor: candidate.cmp(requested)
+change: candidate.iter().map(u8::to_ascii_lowercase).cmp(requested.iter().map(u8::to_ascii_lowercase))
+package: ironafs-cache
+test: directory::tests::combined::kept_names_give_exact_identity_or_proven_absence
+
+guard: a complete name is not a prefix match
+file: crates/ironafs-proto/src/directory.rs
+anchor: candidate.cmp(requested)
+change: if requested.starts_with(candidate) { Ordering::Equal } else { candidate.cmp(requested) }
+package: ironafs-cache
+test: directory::tests::combined::kept_names_give_exact_identity_or_proven_absence
+
+# Combined directory comparison and grant defeat.
+
+guard: a listing denial leaves the independent Lookup grant
+file: crates/ironafs-cache/src/directory.rs
+anchor: for_operation(image.proof.operation())
+change: decision
+package: ironafs-cache
+test: directory::tests::combined::combined_denial_defeats_only_its_operation_and_parent
+
+guard: status evidence applies only to the observed directory
+file: crates/ironafs-cache/src/directory.rs
+anchor: self.same_object(observed)
+change: self.key.context == observed.key.context
+package: ironafs-cache
+test: directory::tests::combined::combined_denial_defeats_only_its_operation_and_parent
+
+guard: a lower version under wide suspicion takes precedence over access
+file: crates/ironafs-cache/src/directory.rs
+anchor: if image.fence != fence {
+change: if image.fence != fence && !status.version.0.is_multiple_of(1) {
+package: ironafs-cache
+test: directory::tests::combined::combined_lower_denials_preserve_access_unless_wide_suspicion_retires
+
+guard: retirement on a checked comparison discards all installed images
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: self.other.fill(None);
+change: return; self.other.fill(None);
+package: ironafs-cache
+test: directory::tests::combined::combined_lower_denials_preserve_access_unless_wide_suspicion_retires
+
+guard: T7 includes the staged candidate
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: .chain(staged)
+change: .chain(staged.filter(|_| false))
+package: ironafs-cache
+test: directory::tests::combined::a_whole_fetch_compares_both_installed_and_staged_images
+
+guard: T7 compares different bytes at the same identity and version
+file: crates/ironafs-cache/src/directory.rs
+anchor: (image.status.extent != status.extent || image.bytes != bytes)
+change: (image.status.extent != status.extent || image.bytes.len() != bytes.len())
+package: ironafs-cache
+test: directory::tests::combined::a_whole_fetch_compares_both_installed_and_staged_images
+
+guard: a fill carries its independent grant through settlement
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: *other = staged.other;
+change: *other = staged.other.filter(|_| false);
+package: ironafs-cache
+test: directory::tests::combined::an_independent_listing_proof_survives_a_lookup_defeat
+
+guard: a checked denial defeats the supplemental grant
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: for (image, other) in self.state.images.iter().zip(&mut self.other) {
+change: for (image, other) in self.state.images.iter().zip(&mut self.other).take(0) {
+package: ironafs-cache
+test: directory::tests::combined::an_independent_listing_proof_survives_a_lookup_defeat
+
+guard: the seeded model detects choosing eligible ahead of defeated
+file: crates/ironafs-cache/src/directory.rs
+anchor: combined.then_some((2, image.age, slot))
+change: combined.then_some((0, image.age, slot))
+package: ironafs-cache
+test: directory::tests::combined::seeded_combined_names_match_slot_model_and_fixed_charge
+
+guard: dropping the last installed image leaves location evidence for staging
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if routes.observe_active(live) {
+change: if routes.observe_active(live) && core::hint::black_box(false) {
+package: ironafs-cache
+test: directory::tests::combined::dropping_the_last_installed_image_preserves_another_staged_proof
+
+# Combined route and name claim.
+
+guard: a combined borrow retains the original entry fence
+file: crates/ironafs-cache/src/routes.rs
+anchor: first_fence: pending.first_fence,
+change: first_fence: Some(live.fence),
+package: ironafs-cache
+test: routes::tests::combined::combined_kept_dependency_uses_the_entry_handoff_fence
+
+guard: the combined borrow verifies its exact retained serial
+file: crates/ironafs-cache/src/routes.rs
+anchor: place.pair().is_some_and(|pair| pair.serial == serial)
+change: place.pair().is_some()
+package: ironafs-cache
+test: routes::tests::combined::combined_dependency_keeps_its_earliest_end_and_exact_serial
+
+guard: a checked route token keeps the earlier request bound
+file: crates/ironafs-cache/src/routes.rs
+anchor: end: self.active.end.ok_or(VfsError::Stale)?,
+change: end: place.pair().ok_or(VfsError::Stale)?.end,
+package: ironafs-cache
+test: routes::tests::combined::new_route_work_respects_an_earlier_request_bound
+
+guard: a new child requires the selection margin
+file: crates/ironafs-cache/src/routes.rs
+anchor: selection_end.remaining(now) < SELECTION_MARGIN
+change: selection_end.remaining(now) == Duration::ZERO
+package: ironafs-cache
+test: routes::tests::combined::checking_an_old_dependency_does_not_select_it_for_a_new_child
+
+guard: a retained proof is bound to the original location entry
+file: crates/ironafs-cache/src/routes.rs
+anchor: entry: observation(pair.entry_sent, pair.entry_call),
+change: entry: observation(pair.address_sent, pair.entry_call),
+package: ironafs-cache
+test: routes::tests::combined::a_later_request_builds_and_installs_a_proof_with_the_original_pair
+
+guard: binding a route retains the earliest end
+file: crates/ironafs-cache/src/routes.rs
+anchor: permit_end: route.end(),
+change: permit_end: location.expires,
+package: ironafs-cache
+test: routes::tests::combined::a_later_request_builds_and_installs_a_proof_with_the_original_pair
+
+guard: a later same-target serial cannot renew a directory proof
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.serial == serial
+change: (self.serial == serial || self.serial != serial)
+package: ironafs-cache
+test: routes::tests::combined::an_installed_route_bound_image_refuses_a_replaced_serial
+
+guard: a positive name claim also checks a fresh child
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if held.child.is_some() {
+change: if held.child.is_none() {
+package: ironafs-cache
+test: directory::tests::combined::a_name_claim_needs_the_selected_parent_and_its_own_child
+
+guard: child evidence is bound to the selected object
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if held.child != Some(file) || held.status.is_some() || status.first_sent < held.selected {
+change: if held.status.is_some() || status.first_sent < held.selected { let _ = file;
+package: ironafs-cache
+test: directory::tests::combined::a_name_claim_needs_the_selected_parent_and_its_own_child
+
+guard: a later observation cannot renew a recorded child
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if held.child != Some(file) || held.status.is_some() || status.first_sent < held.selected {
+change: if held.child != Some(file) || status.first_sent < held.selected {
+package: ironafs-cache
+test: directory::tests::combined::a_name_claim_needs_the_selected_parent_and_its_own_child
+
+guard: the fresh child handoff fence is checked
+file: crates/ironafs-cache/src/proof.rs
+anchor: self.ticket.link == live.file && self.fence == live.fence
+change: self.ticket.link == live.file
+package: ironafs-cache
+test: directory::tests::combined::a_name_claim_needs_the_selected_parent_and_its_own_child
+
+guard: the fresh address end bounds the claim
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: Some(end.min(entry).min(address))
+change: Some(end.min(entry).min(address.max(end)))
+package: ironafs-cache
+test: directory::tests::combined::a_name_claim_needs_the_selected_parent_and_its_own_child
+
+guard: a checked absence stops at its parent proof end
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let mut end = deadline.min(proof.expires());
+change: let mut end = deadline.max(proof.expires());
+package: ironafs-cache
+test: directory::tests::combined::checked_absence_claims_the_parent_alone_at_its_original_end
+
+guard: the request deadline wins on a stop tie
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if deadline.has_passed(live.now) {
+change: if deadline.has_passed(live.now) && !stopping {
+package: ironafs-cache
+test: directory::tests::combined::a_name_claim_needs_the_selected_parent_and_its_own_child
+
+# Combined page Start and revalidation.
+
+guard: reused pages need the open own current right
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let open = self.state.open(pin.handle, live)?;
+change: let open = self.state.opens.iter().flatten().find(|open| open.handle == pin.handle)?;
+package: ironafs-cache
+test: directory::tests::combined::start_reuses_a_lookup_image_only_with_listing_and_accepted_write
+
+guard: a Lookup image can serve a page only through its independent listing proof
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: image.eligible(open, live)
+change: image.is_live(live)
+package: ironafs-cache
+test: directory::tests::combined::start_reuses_a_lookup_image_only_with_listing_and_accepted_write
+
+guard: a refused reused Start leaves its old pin state
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if !accepted || !claimed {
+change: if !claimed {
+package: ironafs-cache
+test: directory::tests::combined::start_reuses_a_lookup_image_only_with_listing_and_accepted_write
+
+guard: a continuation whole fetch needs the fresh listing decision
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: bytes.map_or(StatusPhase::Planning(Some(handle)), |bytes| {
+change: bytes.map_or(StatusPhase::Planning(Some(handle)), |_bytes| { return StatusPhase::Planning(Some(handle)); let bytes = b"";
+package: ironafs-cache
+test: directory::tests::combined::revalidation_serves_one_page_with_no_renewal_even_at_eof
+
+guard: a higher revalidation version ends that snapshot
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: StatusPhase::Planning(Some(handle)),
+change: StatusPhase::Planning(None),
+package: ironafs-cache
+test: directory::tests::combined::revalidation_serves_one_page_with_no_renewal_even_at_eof
+
+guard: revalidation alone leaves the snapshot pin intact
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let operation = Operation::ReadDirectory;
+change: if bytes.is_some() { self.state.end_snapshot(handle); } let operation = Operation::ReadDirectory;
+package: ironafs-cache
+test: directory::tests::combined::revalidation_serves_one_page_with_no_renewal_even_at_eof
+
+# Combined location holders and retirement.
+
+guard: a bare route remains a location holder after a count advance
+file: crates/ironafs-cache/src/routes.rs
+anchor: place.kept.as_ref()?.first_fence.is_some() && pair.volume() == key.file.volume
+change: place.kept.as_ref()?.first_fence == Some(live.fence) && pair.volume() == key.file.volume
+package: ironafs-cache
+test: routes::tests::combined::a_bare_route_holds_the_raw_record_even_after_a_count_advance
+
+guard: an expired route alone no longer holds the location record
+file: crates/ironafs-cache/src/routes.rs
+anchor: end.filter(|_| !place.ended)?;
+change: let _ = end;
+package: ironafs-cache
+test: routes::tests::combined::a_bare_route_holds_the_raw_record_even_after_a_count_advance
+
+guard: an eligible open alone holds the location record
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: .all(|open| open.defeated)
+change: .all(|_| true)
+package: ironafs-cache
+test: directory::tests::combined::location_record_outlives_an_eligible_open_or_an_expired_pin
+
+guard: an expired pinned image holds the location record
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: self.state.images.iter().all(Option::is_none)
+change: self.state.images.iter().all(|_| true)
+package: ironafs-cache
+test: directory::tests::combined::location_record_outlives_an_eligible_open_or_an_expired_pin
+
+guard: an unchecked location record cannot admit a combined route
+file: crates/ironafs-cache/src/routes.rs
+anchor: record != fenced.then_some(LocationUse::Kept)
+change: record.is_some() != fenced
+package: ironafs-cache
+test: routes::tests::combined::combined_route_admission_requires_the_checked_location_record
+
+guard: a checked byte or version retirement also defeats the route
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: routes.retire_incarnation();
+change: if !self.state.retired { routes.retire_incarnation(); }
+package: ironafs-cache
+test: routes::tests::combined::t7_and_t8_retire_the_route_in_the_finding_request
+
+guard: the finding request cannot recreate the location record
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: may_start && !self.state.retired
+change: may_start
+package: ironafs-cache
+test: routes::tests::combined::checked_location_difference_retires_the_route_before_any_settlement
+
+# Combined repair.
+
+guard: both decisions defeat the corresponding grants
+file: crates/ironafs-cache/src/directory.rs
+anchor: checked.map_or(decision, |checked| checked.decision(operation))
+change: checked.map_or(decision, |_| decision)
+package: ironafs-cache
+test: directory::tests::combined::every_checked_reply_applies_both_rights
+
+guard: the open uses the checked listing decision
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if result != ObservationUse::Retire && checked.listing != Decision::Granted {
+change: if checked.listing != Decision::Granted && !matches!(checked.listing, Decision::Denied | Decision::Undecided) {
+package: ironafs-cache
+test: directory::tests::combined::every_checked_reply_applies_both_rights
+
+guard: ending the combined request ends the actual route request
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let fresh = routes.finish_request();
+change: let fresh = None;
+package: ironafs-cache
+test: routes::tests::combined::a_bare_route_holds_the_raw_record_even_after_a_count_advance
+
+guard: kept name selection returns the checked route bound
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let end = proof.live_bound(&live.current);
+change: let end = proof.expires();
+package: ironafs-cache
+test: routes::tests::combined::a_later_request_builds_and_installs_a_proof_with_the_original_pair
+
+guard: checked absence selection returns the parent bound
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: NameAnswer::Absent(proof, end)
+change: NameAnswer::Absent(proof, BootDeadline::at(live.now))
+package: ironafs-cache
+test: directory::tests::combined::kept_names_give_exact_identity_or_proven_absence
+
+guard: the staged page end includes the open
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: end: open.page_end(&staged.proof, live),
+change: end: staged.proof.live_bound(&live.current),
+package: ironafs-cache
+test: directory::tests::combined::staged_and_local_pages_return_the_earlier_of_their_own_grants
+
+guard: the local page end includes its image grant
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: end: open.page_end(grant, live),
+change: end: open.proof.live_bound(&live.current).max(grant.live_bound(&live.current)),
+package: ironafs-cache
+test: directory::tests::combined::staged_and_local_pages_return_the_earlier_of_their_own_grants
+
+guard: checking a retained route does not bypass the selection margin
+file: crates/ironafs-cache/src/routes.rs
+anchor: (place.borrow.is_none() || combined)
+change: (place.borrow.is_none() && (combined || !combined))
+package: ironafs-cache
+test: routes::tests::combined::checking_an_old_dependency_does_not_select_it_for_a_new_child
+
+guard: a lower version returns displaced buffers to the spare slot
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if lower {
+change: if lower { if let Some(place) = self.state.images.iter_mut().find(|p| p.as_ref().is_some_and(|image| image.status.same_object(status))) { *place = None; }
+package: ironafs-cache
+test: directory::tests::combined::a_lower_version_returns_the_funded_buffers_to_the_spare_slot
+
+guard: recapping an installed proof retains its route serial
+file: crates/ironafs-cache/src/proof.rs
+anchor: expires: self.expires.min(bounded.expires),
+change: expires: self.expires.min(bounded.expires), route: None,
+package: ironafs-cache
+test: routes::tests::combined::an_installed_route_bound_image_refuses_a_replaced_serial
+
+guard: a live child cannot extend an expired parent
+file: crates/ironafs-cache/src/proof.rs
+anchor: && !self.expires.has_passed(now)
+change: && (self.route.is_some() || !self.expires.has_passed(now))
+package: ironafs-cache
+test: routes::tests::combined::an_expired_parent_refuses_a_claim_while_the_child_still_lives
+
+guard: a first-send cap above thirty seconds is refused before funding
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: || limits.first_send > FIRST_SEND_CAP
+change: || limits.first_send > FIRST_SEND_CAP.saturating_mul(2)
+package: ironafs-cache
+test: directory::tests::combined::a_combined_cap_above_thirty_seconds_is_refused_before_funding
+
+guard: the data reply must grant each staged operation
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: || reply.checked.decision(other_operation) != Decision::Granted
+change: || reply.checked.decision(operation) != Decision::Granted
+package: ironafs-cache
+test: directory::tests::combined::a_data_reply_cannot_install_an_independent_grant_it_refuses
+
+# For the file-length check, put the combined cases back in routes/tests.rs
+# in a private tree. The file then crosses the 3,000 newline limit.
+
+# Combined repair 2.
+
+guard: a checked permit shrink persists in the kept pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: pair.end = end;
+change: let _ = (&pair, end);
+package: ironafs-cache
+test: routes::tests::combined::a_later_request_builds_and_installs_a_proof_with_the_original_pair
+
+guard: a changed combined borrow reports the deciding difference
+file: crates/ironafs-cache/src/routes.rs
+anchor: && !(combined && is_incarnation_difference(&decision))
+change: && (!combined || is_incarnation_difference(&decision))
+package: ironafs-cache
+test: routes::tests::combined::a_recorded_id_difference_on_a_borrowed_hit_retires_both_stores
+
+guard: a borrowed incarnation difference retires both stores
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if is_incarnation_difference(&result) {
+change: if is_incarnation_difference(&result) && result.is_ok() {
+package: ironafs-cache
+test: routes::tests::combined::a_recorded_id_difference_on_a_borrowed_hit_retires_both_stores
+
+guard: an undecided open refuses before fresh only
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if result != ObservationUse::Retire && checked.listing != Decision::Granted {
+change: if result == ObservationUse::Proceed && checked.listing != Decision::Granted {
+package: ironafs-cache
+test: directory::tests::combined::an_undecided_open_refuses_a_lower_version_unless_t8_retires
+
+guard: t8 wins over the open listing refusal
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if result != ObservationUse::Retire && checked.listing != Decision::Granted {
+change: if checked.listing != Decision::Granted {
+package: ironafs-cache
+test: directory::tests::combined::an_undecided_open_refuses_a_lower_version_unless_t8_retires
+
+guard: the child handoff needs liveness after selection
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: held.child_route = live.current.route;
+change: held.child_route = live.current.route.filter(|route| route.end().remaining(status.first_sent) >= Duration::from_secs(3));
+package: ironafs-cache
+test: routes::tests::combined::a_selected_child_route_only_needs_to_be_live_at_handoff
+
+guard: new route work respects an earlier borrow bound
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.active.end.map_or(end, |earlier| end.min(earlier))
+change: end
+package: ironafs-cache
+test: routes::tests::combined::new_route_work_respects_an_earlier_request_bound
+
+guard: begin drops the obsolete record before starting the request
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: routes.reap(live);
+change: if core::hint::black_box(true) { return routes.begin(fresh, mode, true); } routes.reap(live);
+package: ironafs-cache
+test: routes::tests::combined::an_expired_route_cannot_leave_a_record_for_the_next_entry_comparison
+
+guard: a second entry still compares the record established in this request
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: routes.observe_active(live);
+change: routes.observe_active(live); self.state.location.clear();
+package: ironafs-cache
+test: routes::tests::combined::an_expired_route_cannot_leave_a_record_for_the_next_entry_comparison
+
+guard: the child status defeats prior grants for its directory
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: self.observe_status(routes, checked, Operation::Lookup, status.fence)
+change: { let _ = routes; ObservationUse::Proceed }
+package: ironafs-cache
+test: directory::tests::combined::a_fresh_child_status_defeats_its_own_kept_grants
+
+guard: binding a retained proof checks the file scope
+file: crates/ironafs-cache/src/routes.rs
+anchor: if file.key.route_scope() != key.scope
+change: if false
+package: ironafs-cache
+test: routes::tests::combined::binding_refuses_wrong_scope_volume_and_out_of_order_file_statuses
+
+guard: binding a retained proof checks the file volume
+file: crates/ironafs-cache/src/routes.rs
+anchor: || file.key.file.volume != pair.volume()
+change: || false
+package: ironafs-cache
+test: routes::tests::combined::binding_refuses_wrong_scope_volume_and_out_of_order_file_statuses
+
+guard: binding a retained proof checks status follows the address
+file: crates/ironafs-cache/src/routes.rs
+anchor: || file.status.observation.first_sent < pair.address_sent.boot
+change: || false
+package: ironafs-cache
+test: routes::tests::combined::binding_refuses_wrong_scope_volume_and_out_of_order_file_statuses
+
+guard: binding a retained proof checks data follows status
+file: crates/ironafs-cache/src/routes.rs
+anchor: data.observation.first_sent < file.status.observation.first_sent
+change: data.observation.first_sent > file.status.observation.first_sent
+package: ironafs-cache
+test: routes::tests::combined::binding_refuses_wrong_scope_volume_and_out_of_order_file_statuses
+
+guard: open claim needs the still held grant
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: self.state.has_location() && self.state.open(handle, live).is_some()
+change: self.state.has_location() && self.state.opens.iter().flatten().any(|open| open.handle == handle && open.proof.matches(live.key, Operation::ReadDirectory, &live.current, live.now))
+package: ironafs-cache
+test: directory::tests::combined::open_claim_checks_that_the_admitted_grant_is_still_held
+
+# Combined repair 3.
+
+guard: an ended pair borrowed for a refusal stays charged
+file: crates/ironafs-cache/src/routes.rs
+anchor: place.ended = true;
+change: place.ended = true; place.kept = None;
+package: ironafs-cache
+test: routes::tests::combined::retired_refusal_pair_only_supports_claim_until_teardown
+
+guard: the first refused hit holds its deciding serial
+file: crates/ironafs-cache/src/routes.rs
+anchor: place.borrow = Some(Borrow { serial, refusal });
+change: if refusal.is_none() { place.borrow = Some(Borrow { serial, refusal }); }
+package: ironafs-cache
+test: routes::tests::combined::retired_refusal_pair_only_supports_claim_until_teardown
+
+guard: an ended refusal pair cannot hold the raw location record
+file: crates/ironafs-cache/src/routes.rs
+anchor: end.filter(|_| !place.ended)?;
+change: end?;
+package: ironafs-cache
+test: routes::tests::combined::retired_refusal_pair_only_supports_claim_until_teardown
+
+guard: a selection cannot yield the retired refusal pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: let (now, _) = checked.map_err(RouteError::Request)?;
+change: if let Some(pair) = self.routes.places.iter().find(|place| place.ended).and_then(Place::pair) { return Ok(Some(pair.serial)); } let (now, _) = checked.map_err(RouteError::Request)?;
+package: ironafs-cache
+test: routes::tests::combined::retired_refusal_pair_only_supports_claim_until_teardown
+
+guard: an ended refusal pair cannot give a retained route
+file: crates/ironafs-cache/src/routes.rs
+anchor: let (now, _) = self.evaluate(live, deadline, false)?;
+change: let (now, end) = self.evaluate(live, deadline, true)?; if self.routes.places.iter().any(|place| place.ended && place.pair().is_some()) { return Ok(RetainedRoute { serial, fence: live.fence, checked_at: now, end }); }
+package: ironafs-cache
+test: routes::tests::combined::retired_refusal_pair_only_supports_claim_until_teardown
+
+guard: selection leaves the deciding borrow for claim
+file: crates/ironafs-cache/src/routes.rs
+anchor: let (now, _) = checked.map_err(RouteError::Request)?;
+change: for place in &mut self.routes.places { if place.ended { place.kept = None; } } let (now, _) = checked.map_err(RouteError::Request)?;
+package: ironafs-cache
+test: routes::tests::combined::retired_refusal_pair_only_supports_claim_until_teardown
+
+guard: teardown frees the ended pair with its borrow
+file: crates/ironafs-cache/src/routes.rs
+anchor: place.reap_ended(true);
+change: let _ = place.ended;
+package: ironafs-cache
+test: routes::tests::combined::retired_refusal_pair_only_supports_claim_until_teardown
+
+guard: an ended success borrow cannot confirm a refusal
+file: crates/ironafs-cache/src/routes.rs
+anchor: let refusal = self.observe(live);
+change: let refusal = self.observe(live) || self.routes.places.iter().any(|place| place.ended && place.borrow.is_some());
+package: ironafs-cache
+test: routes::tests::combined::checked_location_difference_retires_the_route_before_any_settlement
+
+guard: a checked refusal needs the pair live at claim
+file: crates/ironafs-cache/src/routes.rs
+anchor: if let Some(borrow) = self.borrow.as_mut().filter(|_| end.is_none()) {
+change: let end = if self.ended { end.or(Some(pair.end)) } else { end }; if let Some(borrow) = self.borrow.as_mut().filter(|_| end.is_none()) {
+package: ironafs-cache
+test: routes::tests::combined::a_retired_refusal_loses_its_proof_at_expiry_or_permit_loss
+
+guard: a lost permit defeats the refusal even if it later reappears
+file: crates/ironafs-cache/src/routes.rs
+anchor: borrow.refusal = None;
+change: let _ = borrow;
+package: ironafs-cache
+test: routes::tests::combined::a_retired_refusal_loses_its_proof_at_expiry_or_permit_loss
+
+guard: close releases an ended pair even while borrowed
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.store.close(self.active.as_mut());
+change: if self.active.is_none() { self.store.close(self.active.as_mut()); }
+package: ironafs-cache
+test: routes::tests::combined::close_releases_a_retired_refusal_pair
+
+guard: a refusal replaces the prior accepted borrow decision
+file: crates/ironafs-cache/src/routes.rs
+anchor: place.borrow = Some(Borrow { serial, refusal });
+change: if place.borrow.is_none() { place.borrow = Some(Borrow { serial, refusal }); }
+package: ironafs-cache
+test: routes::tests::combined::a_recorded_id_difference_on_a_borrowed_hit_retires_both_stores
+
+# Combined end and refusal evidence.
+
+guard: combined admission receives the latched end
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.active.end?
+change: self.first_end(entry_sent)?
+package: ironafs-cache
+test: routes::tests::combined::combined_admission_carries_forward_the_first_short_bound
+
+guard: an intervening checked permit bound is kept through admission
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.active.end = self.active.end.map(|end| live.bound(end));
+change: let _ = live;
+package: ironafs-cache
+test: routes::tests::combined::combined_admission_carries_forward_the_first_short_bound
+
+guard: the first entry hand-off captures its checked live bound
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.evaluate(live, self.routes.sending_mark, false)?;
+change: let _ = live;
+package: ironafs-cache
+test: routes::tests::combined::combined_admission_carries_forward_the_first_short_bound
+
+guard: a checked open difference retires the combined route and directory state
+file: crates/ironafs-cache/src/routes.rs
+anchor: IdentityRefusal::Open | IdentityRefusal::Earlier | IdentityRefusal::Recorded
+change: IdentityRefusal::Earlier | IdentityRefusal::Recorded
+package: ironafs-cache
+test: routes::tests::combined::open_and_earlier_entry_differences_retire_a_combined_hit
+
+guard: a checked earlier entry difference retires the combined route and directory state
+file: crates/ironafs-cache/src/routes.rs
+anchor: IdentityRefusal::Open | IdentityRefusal::Earlier | IdentityRefusal::Recorded
+change: IdentityRefusal::Open | IdentityRefusal::Recorded
+package: ironafs-cache
+test: routes::tests::combined::open_and_earlier_entry_differences_retire_a_combined_hit
+
+guard: a checked child t8 is returned as retirement
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: return ObservationUse::Retire;
+change: return ObservationUse::Reject(VfsError::Stale);
+package: ironafs-cache
+test: directory::tests::combined::a_checked_child_t8_is_the_name_requests_retirement
+
+guard: active maintenance checks carry the pending route bound
+file: crates/ironafs-cache/src/routes.rs
+anchor: self.request().is_ok_and(|mut request| {
+change: self.request().is_ok_and(|mut request| { if core::hint::black_box(true) { return true; }
+package: ironafs-cache
+test: routes::tests::combined::combined_admission_carries_forward_the_first_short_bound
+
+# Combined location record lifetime.
+
+guard: active reclaim preserves a provisional location record
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if routes.observe_active(live) {
+change: if routes.observe_active(live) && core::hint::black_box(false) {
+package: ironafs-cache
+test: directory::tests::combined::active_reclaim_keeps_the_record_for_the_next_entry
+
+guard: active release defers raw cleanup until request end
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: self.state.release_open(handle);
+change: self.state.release(handle);
+package: ironafs-cache
+test: directory::tests::combined::releasing_the_last_open_inside_a_request_keeps_the_record_until_end
+
+guard: idle reclaim drops a record that has no holder
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if routes.observe_active(live) {
+change: if routes.observe_active(live) || core::hint::black_box(true) {
+package: ironafs-cache
+test: directory::tests::combined::idle_reclaim_drops_a_record_with_no_holder
+
+guard: plain begin cannot provide a fenced handoff
+file: crates/ironafs-cache/src/routes.rs
+anchor: || self.active.combined != first_fence.is_some()
+change: || false
+package: ironafs-cache
+test: routes::tests::combined::the_plain_begin_cannot_supply_a_combined_request
+
+guard: combined selection refuses a plain request
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: .combined_request()
+change: .request()
+package: ironafs-cache
+test: routes::tests::combined::the_plain_begin_cannot_supply_a_combined_request
+
+guard: combined close drops the raw record during a request
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: pub fn close(&mut self, routes: &mut Routes<'_, '_, 1>) {
+change: pub fn close(&mut self, routes: &mut Routes<'_, '_, 1>) { if core::hint::black_box(true) { routes.close(); return; }
+package: ironafs-cache
+test: directory::tests::combined::close_drops_the_location_record_during_a_request
+
+guard: a replacement keeps its own first entry fence
+file: crates/ironafs-cache/src/routes.rs
+anchor: kept.first_fence = pending.first_fence;
+change: kept.first_fence = Some(live.fence);
+package: ironafs-cache
+test: routes::tests::combined::combined_replacement_keeps_its_own_entry_handoff_fence
+
+guard: a plain request cannot retain a combined slot
+file: crates/ironafs-cache/src/routes.rs
+anchor: if !self.active.combined {
+change: if false {
+package: ironafs-cache
+test: routes::tests::combined::populated_route_slots_refuse_the_other_request_mode
+
+guard: selection checks the mode of a populated slot
+file: crates/ironafs-cache/src/routes.rs
+anchor: if combined != self.active.combined {
+change: if false {
+package: ironafs-cache
+test: routes::tests::combined::populated_route_slots_refuse_the_other_request_mode
+
+guard: an unchecked child reply cannot change a kept image or pin
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: || HeldName::child_end(
+change: || core::hint::black_box(false) && HeldName::child_end(
+package: ironafs-cache
+test: directory::tests::combined::only_a_ticket_valid_child_reply_can_remove_a_pinned_comparison
+
+guard: a checked wrong child is observed before its selection is refused
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if self.observe_status(routes, checked, Operation::Lookup, status.fence)
+change: if self.name.as_ref().is_some_and(|held| held.child != Some(file)) { return ObservationUse::Reject(VfsError::Stale); } if self.observe_status(routes, checked, Operation::Lookup, status.fence)
+package: ironafs-cache
+test: directory::tests::combined::only_a_ticket_valid_child_reply_can_remove_a_pinned_comparison
+
+guard: a borrowed route does not extend the child's first send cap
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let end = status.live_end(&live.current, live.now, cap, true)?;
+change: let end = status.live_end(&live.current, live.now, Duration::from_secs(60), true)?;
+package: ironafs-cache
+test: routes::tests::combined::a_live_borrowed_route_cannot_observe_a_child_past_its_first_send_cap
+
+guard: the installed image's primary proof uses its own route in slot choice
+file: crates/ironafs-cache/src/directory.rs
+anchor: current: current_for(&image.proof),
+change: current: live.current,
+package: ironafs-cache
+test: routes::tests::combined::fresh_fill_orders_route_bound_images_by_their_own_proofs
+
+guard: the installed image's second proof uses its own route in slot choice
+file: crates/ironafs-cache/src/directory.rs
+anchor: &current_for(proof),
+change: &live.current,
+package: ironafs-cache
+test: routes::tests::combined::fresh_fill_orders_route_bound_images_by_their_own_proofs
+
+guard: a child status must match the selected parent's incarnation
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: self.parent_proof(held, checked.status.incarnation, live)
+change: self.parent_proof(held, self.state.image(held.slot).map_or(checked.status.incarnation, |image| image.status.incarnation), live)
+package: ironafs-cache
+test: directory::tests::combined::a_checked_child_cannot_claim_a_parent_from_another_incarnation
+
+guard: recycling from a lower status bars a comparable fill from installing
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: fill.comparison_lost |= image.status.comparable(fill.plan);
+change: fill.comparison_lost |= image.status.comparable(fill.plan) && core::hint::black_box(false);
+package: ironafs-cache
+test: directory::tests::combined::a_lower_status_removes_the_comparison_for_an_in_flight_fill

@@ -17,7 +17,11 @@ use ironafs_time::{BootDeadline, BootInstant, Stamp};
 use ironafs_vfs::{BindingId, ContextId, CredentialGeneration, VfsError};
 
 use crate::funded::Funded;
-use crate::proof::{CacheCell, Fence, LinkIdentity};
+use crate::location::LocationUse;
+use crate::proof::{
+    CacheCell, CacheKey, Fence, FileProofInput, LinkIdentity, LiveFence, Observation, ProofInput,
+    RetainedProof, TicketIdentity,
+};
 
 mod evidence;
 #[cfg(test)]
@@ -98,6 +102,13 @@ pub struct LiveRoute {
     pub file: Option<FileRouteLink>,
 }
 
+impl LiveRoute {
+    fn bound(&self, end: BootDeadline) -> BootDeadline {
+        let end = self.location.map_or(end, |link| end.min(link.expires));
+        self.file.map_or(end, |file| end.min(file.link.expires))
+    }
+}
+
 /// Whether the owner is still qualifying startup roots or serving requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestMode {
@@ -116,9 +127,43 @@ pub enum RouteError {
     Identity(IdentityRefusal),
 }
 
+/// Identifies one of the checked differences that ends the combined trial.
+pub(crate) fn is_incarnation_difference<T>(decision: &Result<T, RouteError>) -> bool {
+    matches!(
+        decision,
+        Err(RouteError::Identity(
+            IdentityRefusal::Open | IdentityRefusal::Earlier | IdentityRefusal::Recorded
+        ))
+    )
+}
+
 /// Identity of one kept pair in the issuing store. Never renewed or reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RouteSerial(u64);
+
+/// The checked live reference to a kept route dependency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetainedRoute {
+    pub(crate) serial: RouteSerial,
+    pub(crate) fence: Fence,
+    pub(crate) checked_at: BootInstant,
+    end: BootDeadline,
+}
+
+impl RetainedRoute {
+    pub(crate) fn matches(self, serial: RouteSerial, fence: Fence, now: BootInstant) -> bool {
+        self.serial == serial
+            && self.fence == fence
+            && self.checked_at == now
+            && !self.end.has_passed(now)
+    }
+
+    /// The route dependency's end.
+    #[must_use]
+    pub const fn end(self) -> BootDeadline {
+        self.end
+    }
+}
 
 /// One qualified pair. The same layout serves as the request candidate.
 #[repr(C)]
@@ -154,7 +199,7 @@ impl Pair {
         (self.entry_sent, self.address_sent)
     }
 
-    /// The fixed boot end of this pair.
+    /// The boot end of this pair, including any earlier checked bound.
     #[must_use]
     pub const fn end(&self) -> BootDeadline {
         self.end
@@ -216,11 +261,11 @@ impl Pair {
         live: &LiveRoute,
         location_peer: u64,
         file_peer: u64,
+        end: BootDeadline,
     ) -> Option<BootDeadline> {
         let now = live.sample?;
         let location = live.location?;
         let file = live.file?;
-        let end = self.end.min(location.expires).min(file.link.expires);
         (self.endpoint == live.endpoint
             && self.network == live.network
             && self.entry_sent.doubt == now.doubt
@@ -250,6 +295,7 @@ struct Kept<'a> {
     slot: Funded<'a, Pair>,
     location_peer: u64,
     file_peer: u64,
+    first_fence: Option<Fence>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -266,14 +312,40 @@ struct Place<'a> {
 }
 
 impl Place<'_> {
+    fn reap_ended(&mut self, finishing: bool) {
+        let fence = self.kept.as_ref().and_then(|kept| kept.first_fence);
+        let free = self.borrow.is_none() || fence.is_none();
+        if self.ended && free && (!finishing || fence.is_some()) {
+            self.kept = None;
+        }
+    }
+
     fn pair(&self) -> Option<&Pair> {
         self.kept.as_ref()?.slot.storage.first()
     }
 
-    fn effective_end(&self, live: &LiveRoute) -> Option<BootDeadline> {
-        let kept = self.kept.as_ref()?;
-        self.pair()?
-            .effective_end(live, kept.location_peer, kept.file_peer)
+    /// Records an earlier checked permit bound on the combined pair itself.
+    fn observe_end(&mut self, live: &LiveRoute) -> Option<BootDeadline> {
+        if self.ended && self.borrow.is_none_or(|borrow| borrow.refusal.is_none()) {
+            return None;
+        }
+        let kept = self.kept.as_mut()?;
+        let pair = kept.slot.storage.first_mut()?;
+        let end = pair.effective_end(
+            live,
+            kept.location_peer,
+            kept.file_peer,
+            live.bound(pair.end),
+        );
+        if let Some(borrow) = self.borrow.as_mut().filter(|_| end.is_none()) {
+            borrow.refusal = None;
+        }
+        if let Some(end) = end
+            && kept.first_fence.is_some()
+        {
+            pair.end = end;
+        }
+        end
     }
 }
 
@@ -354,10 +426,18 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
         })
     }
 
+    /// Applies the live facts and reports whether a request is active.
+    pub(crate) fn observe_active(&mut self, live: &LiveRoute) -> bool {
+        self.request().is_ok_and(|mut request| {
+            request.observe(live);
+            true
+        })
+    }
+
     /// Frees ended pairs using the latest live facts before funding a request.
     /// Active requests retain their usual observation and settlement rules.
     pub fn reap(&mut self, live: &LiveRoute) {
-        if self.active.is_some() {
+        if self.observe_active(live) {
             return;
         }
         if live.scope != self.store.scope || live.owner != self.store.owner {
@@ -366,13 +446,13 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
         }
         self.store.retire_prior_period(live, None);
         for place in &mut self.store.places {
-            if place.ended || place.effective_end(live).is_none() {
+            if place.observe_end(live).is_none() {
                 place.kept = None;
             }
         }
     }
 
-    /// Begins one request with its fresh receipt. Fund fresh and safety room
+    /// Begins a plain route request with its fresh receipt. Fund fresh and safety room
     /// in this store's account before calling. Use startup mode until startup
     /// qualification is complete. Each successful begin needs exactly one
     /// [`Self::finish_request`] at the end of that request.
@@ -387,6 +467,15 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
         fresh: Reservation<'a>,
         mode: RequestMode,
     ) -> Result<(), Reservation<'a>> {
+        self.begin(fresh, mode, false)
+    }
+
+    pub(crate) fn begin(
+        &mut self,
+        fresh: Reservation<'a>,
+        mode: RequestMode,
+        combined: bool,
+    ) -> Result<(), Reservation<'a>> {
         if let Some(active) = self.active.as_mut() {
             active.defeat();
             self.store.clear_borrows();
@@ -394,6 +483,7 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
         }
         self.active = Some(ActiveRequest {
             mode,
+            combined,
             staging: None,
             pending: None,
             end: None,
@@ -416,6 +506,15 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
         })
     }
 
+    pub(crate) fn combined_request(&mut self) -> Result<Request<'_, 'a, 'names, N>, VfsError> {
+        let request = self.request()?;
+        request
+            .active
+            .combined
+            .then_some(request)
+            .ok_or(VfsError::Stale)
+    }
+
     /// Call at the end of every begun request, including startup, failure
     /// and stop, even without an answer or settlement. Settle or discard any
     /// reply and free the storage covered by the fresh receipt before calling.
@@ -426,6 +525,74 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
         active.cancel_candidate();
         self.store.clear_borrows();
         Some(active.fresh)
+    }
+
+    /// Ends the routes and their active qualification on a checked
+    /// incarnation difference. Only a later request may admit a new pair.
+    pub(crate) fn retire_incarnation(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.defeat();
+        }
+        for place in &mut self.store.places {
+            place.ended = true;
+            place.reap_ended(false);
+        }
+    }
+
+    pub(crate) fn location_holder(
+        &mut self,
+        key: CacheKey,
+        live: &LiveRoute,
+    ) -> Option<RouteSerial> {
+        if self.store.closing
+            || self.store.scope != key.route_scope()
+            || self.store.scope != live.scope
+            || self.store.owner != live.owner
+            || self
+                .store
+                .file_period
+                .is_some_and(|(_, period)| period != live.fence.period)
+        {
+            return None;
+        }
+        self.store.places.iter_mut().find_map(|place| {
+            let end = place.observe_end(live);
+            place.ended |= place.kept.is_some() && end.is_none();
+            end.filter(|_| !place.ended)?;
+            let pair = place.pair()?;
+            (place.kept.as_ref()?.first_fence.is_some() && pair.volume() == key.file.volume)
+                .then_some(pair.serial)
+        })
+    }
+
+    /// Checks a slot's route for eviction ordering without borrowing it.
+    pub(crate) fn image_route(
+        &self,
+        serial: RouteSerial,
+        key: CacheKey,
+        live: &LiveFence,
+        now: BootInstant,
+    ) -> Option<RetainedRoute> {
+        if self.store.closing
+            || self.store.scope != key.route_scope()
+            || self.store.owner != live.owner
+        {
+            return None;
+        }
+        self.store.places.iter().find_map(|place| {
+            let pair = place.pair()?;
+            (!place.ended
+                && pair.serial == serial
+                && pair.volume() == key.file.volume
+                && place.kept.as_ref()?.first_fence == Some(live.fence)
+                && !pair.end.has_passed(now))
+            .then_some(RetainedRoute {
+                serial,
+                fence: live.fence,
+                checked_at: now,
+                end: pair.end,
+            })
+        })
     }
 
     /// Latches Closing and cancels active staging before freeing retained
@@ -447,6 +614,7 @@ impl<const N: usize> RouteStore<'_, '_, N> {
     fn clear_borrows(&mut self) {
         for place in &mut self.places {
             place.borrow = None;
+            place.reap_ended(true);
         }
     }
 
@@ -508,6 +676,7 @@ pub struct Request<'r, 'a, 'names, const N: usize> {
 #[derive(Debug)]
 struct ActiveRequest<'a> {
     mode: RequestMode,
+    combined: bool,
     staging: Option<Reservation<'a>>,
     pending: Option<Pending>,
     end: Option<BootDeadline>,
@@ -533,6 +702,7 @@ struct Pending {
     serial: Option<RouteSerial>,
     name: usize,
     call: LocationCall,
+    first_fence: Option<Fence>,
 }
 
 impl<'a, const N: usize> Request<'_, 'a, '_, N> {
@@ -566,17 +736,54 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         key: RouteKey<'_>,
         entry: &LocationCall,
     ) -> Result<Option<RouteSerial>, VfsError> {
+        self.record_first_send(key, entry, None)
+    }
+
+    /// Records the combined first hand-off and its checked live bounds.
+    /// Preserve the original ticket and fence on retransmission.
+    ///
+    /// # Errors
+    /// As for [`Self::first_send`], or stale if the live evidence differs.
+    pub fn first_send_with_fence(
+        &mut self,
+        key: RouteKey<'_>,
+        entry: &LocationCall,
+        live: &LiveRoute,
+    ) -> Result<Option<RouteSerial>, VfsError> {
+        let serial = self.record_first_send(key, entry, Some(live.fence))?;
+        if let Some(end) = entry.first_sent.and_then(|sent| self.first_end(sent)) {
+            Self::cap(&mut self.active.end, end);
+        } else {
+            self.active.staging = None;
+        }
+        self.evaluate(live, self.routes.sending_mark, false)?;
+        Ok(serial)
+    }
+
+    fn first_end(&self, sent: Stamp) -> Option<BootDeadline> {
+        Some(BootDeadline::after(sent.boot, AGE)?.min(self.routes.sending_mark))
+    }
+
+    fn record_first_send(
+        &mut self,
+        key: RouteKey<'_>,
+        entry: &LocationCall,
+        first_fence: Option<Fence>,
+    ) -> Result<Option<RouteSerial>, VfsError> {
         if self.routes.closing {
             return Err(VfsError::Interrupted);
         }
         let Some(name) = self.routes.index(key) else {
             return Err(self.active.defeat());
         };
-        if self.active.defeated || entry.first_sent.is_none() {
+        if self.active.defeated
+            || entry.first_sent.is_none()
+            || self.active.combined != first_fence.is_some()
+        {
             return Err(self.active.defeat());
         }
         if let Some(sent) = self.active.pending {
-            if sent.name != name || sent.call != *entry {
+            if sent.name != name || sent.call != *entry || sent.first_fence != first_fence {
                 return Err(self.active.defeat());
             }
             return Ok(sent.serial);
@@ -596,8 +803,123 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             serial,
             name,
             call: *entry,
+            first_fence,
         });
         Ok(serial)
+    }
+
+    /// Rechecks the exact route named by a retained directory dependency.
+    /// Holds its earliest end for this request, even below the selection
+    /// margin for choosing a route for new work.
+    ///
+    /// # Errors
+    /// As for [`Self::check`], or stale if the serial or original fence differs.
+    pub fn retained_route(
+        &mut self,
+        serial: RouteSerial,
+        live: &LiveRoute,
+        deadline: BootDeadline,
+    ) -> Result<RetainedRoute, VfsError> {
+        if !self.active.combined {
+            return Err(VfsError::Stale);
+        }
+        let (now, _) = self.evaluate(live, deadline, false)?;
+        let place = self
+            .routes
+            .places
+            .iter_mut()
+            .find(|place| {
+                !place.ended
+                    && place.pair().is_some_and(|pair| pair.serial == serial)
+                    && place
+                        .borrow
+                        .is_none_or(|borrow| borrow.serial == serial && borrow.refusal.is_none())
+                    && place
+                        .kept
+                        .as_ref()
+                        .is_some_and(|kept| kept.first_fence == Some(live.fence))
+            })
+            .ok_or(VfsError::Stale)?;
+        Self::cap(
+            &mut self.active.end,
+            place.pair().ok_or(VfsError::Stale)?.end,
+        );
+        place.borrow = Some(Borrow {
+            serial,
+            refusal: None,
+        });
+        Ok(RetainedRoute {
+            serial,
+            fence: live.fence,
+            checked_at: now,
+            end: self.active.end.ok_or(VfsError::Stale)?,
+        })
+    }
+
+    /// Builds a directory proof on the checked pair's original location
+    /// observations and this request's own file observations.
+    ///
+    /// # Errors
+    /// As for [`Self::retained_route`], or stale if the object or observations
+    /// do not match the checked route.
+    pub fn bind_retained(
+        &mut self,
+        key: RouteKey<'_>,
+        serial: RouteSerial,
+        live: &LiveRoute,
+        deadline: BootDeadline,
+        file: FileProofInput,
+    ) -> Result<RetainedProof, VfsError> {
+        let route = self.retained_route(serial, live, deadline)?;
+        let pair = self.pair(key, serial, live, deadline)?;
+        let location = live.location.ok_or(VfsError::Stale)?;
+        let file_link = live.file.ok_or(VfsError::Stale)?;
+        if file.key.route_scope() != key.scope
+            || file.key.file.volume != pair.volume()
+            || file.status.observation.first_sent < pair.address_sent.boot
+            || file.data.is_some_and(|data| {
+                data.observation.first_sent < file.status.observation.first_sent
+            })
+        {
+            return Err(VfsError::Stale);
+        }
+        let observation = |sent: Stamp, call| Observation {
+            first_sent: sent.boot,
+            fence: route.fence,
+            ticket: TicketIdentity {
+                owner: live.owner,
+                endpoint: live.endpoint,
+                link: location.identity,
+                call,
+            },
+            permit_end: route.end(),
+        };
+        let input = ProofInput {
+            entry: observation(pair.entry_sent, pair.entry_call),
+            address: observation(pair.address_sent, pair.address_call),
+            status: file.status,
+            data: file.data,
+            run_end: file.run_end,
+        };
+        RetainedProof::new(
+            file.key,
+            file.operation,
+            input,
+            file.first_send_cap,
+            route.checked_at,
+        )
+        .map(|proof| proof.bind_route(serial))
+        .filter(|proof| {
+            proof.live_links(&LiveFence {
+                fence: live.fence,
+                owner: live.owner,
+                endpoint: live.endpoint,
+                location: location.identity,
+                file: file_link.link.identity,
+                route: Some(route),
+            })
+        })
+        .ok_or(VfsError::Stale)
     }
 
     /// Cancels the entire qualification. Call when discarding the entry
@@ -623,7 +945,8 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         live: &LiveRoute,
         deadline: BootDeadline,
     ) -> Result<(), RouteError> {
-        self.check(live, deadline).map_err(RouteError::Request)?;
+        self.evaluate(live, deadline, false)
+            .map_err(RouteError::Request)?;
         let index = self.settled_index(entry)?;
         let result = self.compare_entry(index, identity, entry.values, entry.site.is_some());
         if matches!(result, Err(RouteError::Identity(_))) {
@@ -660,6 +983,39 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         live: &LiveRoute,
         deadline: BootDeadline,
     ) -> Result<bool, RouteError> {
+        self.admit_mode(replies, live, deadline, None)
+    }
+
+    /// Qualifies the combined route after the directory store has compared
+    /// this entry's raw words. An unkept record allows fresh use only.
+    /// Save the admitted serial from the first hand-off for use across requests.
+    ///
+    /// # Errors
+    /// Applies [`Self::admit`]'s ticket and identity checks.
+    pub fn admit_directory(
+        &mut self,
+        replies: &Replies<'_>,
+        live: &LiveRoute,
+        deadline: BootDeadline,
+        record: LocationUse,
+    ) -> Result<bool, RouteError> {
+        self.admit_mode(replies, live, deadline, Some(record))
+    }
+
+    fn admit_mode(
+        &mut self,
+        replies: &Replies<'_>,
+        live: &LiveRoute,
+        deadline: BootDeadline,
+        record: Option<LocationUse>,
+    ) -> Result<bool, RouteError> {
+        let fenced = self
+            .active
+            .pending
+            .is_some_and(|pending| pending.first_fence.is_some());
+        if record != fenced.then_some(LocationUse::Kept) {
+            self.active.staging = None;
+        }
         self.admit_with(replies, live, deadline, |account, slots| {
             account.fixed_vec(slots)
         })
@@ -672,7 +1028,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         deadline: BootDeadline,
         allocate: impl FnOnce(&'a Account, usize) -> Result<(Vec<Pair>, Allocation<'a>), ReserveError>,
     ) -> Result<bool, RouteError> {
-        let checked = self.check(live, deadline);
+        let checked = self.evaluate(live, deadline, false);
         let staging = self.active.staging.take();
         let index = checked
             .map_err(RouteError::Request)
@@ -686,10 +1042,10 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             replies.entry.site.is_some(),
         )?;
         let address = self.checked_address(replies, live)?;
-        let (Some(_staging), Some(serial)) = (staging, pending.and_then(|sent| sent.serial)) else {
+        let (Some(_staging), Some(pending)) = (staging, pending) else {
             return Ok(false);
         };
-        let Some(pair) = self.candidate(replies, address, live, serial) else {
+        let Some(pair) = self.candidate(replies, address, live, pending) else {
             return Ok(false);
         };
         let (Some(location), Some(file)) = (live.location, replies.file) else {
@@ -719,6 +1075,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             *old = pair;
             kept.location_peer = location_peer;
             kept.file_peer = file_peer;
+            kept.first_fence = pending.first_fence;
         } else {
             let Ok(mut storage) =
                 Funded::with_allocator(1, |slots| allocate(self.routes.account, slots))
@@ -730,6 +1087,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
                 slot: storage,
                 location_peer,
                 file_peer,
+                first_fence: pending.first_fence,
             });
         }
         place.ended = false;
@@ -796,7 +1154,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         replies: &Replies<'_>,
         address: &Address<'_>,
         live: &LiveRoute,
-        serial: RouteSerial,
+        pending: Pending,
     ) -> Option<Pair> {
         let location = live.location?;
         let file = replies.file?;
@@ -811,7 +1169,12 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         {
             return None;
         }
-        let end = BootDeadline::after(entry_sent.boot, AGE)?.min(self.routes.sending_mark);
+        let combined = pending.first_fence.is_some();
+        let end = if combined {
+            self.active.end?
+        } else {
+            self.first_end(entry_sent)?
+        };
         let (family, octets) = match address.peer.ip() {
             IpAddr::V4(ip) => {
                 let [a, b, c, d] = ip.octets();
@@ -830,7 +1193,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             file_permit: file.link.identity.permit,
             endpoint: live.endpoint,
             network: live.network,
-            serial,
+            serial: pending.serial?,
             end,
             server,
             address: octets,
@@ -840,7 +1203,13 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             family,
             row,
         };
-        pair.effective_end(live, location.identity.peer, file.link.identity.peer)?;
+        let checked_end = if combined { end } else { live.bound(end) };
+        pair.effective_end(
+            live,
+            location.identity.peer,
+            file.link.identity.peer,
+            checked_end,
+        )?;
         Some(pair)
     }
 
@@ -859,7 +1228,10 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
     /// advance the suspicion count on an applicable known difference and
     /// finish the handle and its cookies at once on an open difference.
     /// A changed decision for an existing borrow defeats the request with
-    /// stale. Verification at claim only confirms the held decision.
+    /// stale. A combined route still needs the selection margin for new
+    /// work. Use [`Self::retained_route`] to verify an existing dependency.
+    /// Combined callers select through
+    /// [`crate::directory::CombinedDirectories::select_route`] for retirement.
     pub fn select(
         &mut self,
         key: RouteKey<'_>,
@@ -867,11 +1239,9 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         live: &LiveRoute,
         deadline: BootDeadline,
     ) -> Result<Option<RouteSerial>, RouteError> {
-        let checked = self.evaluate(live, deadline);
+        let checked = self.evaluate(live, deadline, false);
         for place in &mut self.routes.places {
-            if place.ended {
-                place.kept = None;
-            }
+            place.reap_ended(false);
         }
         let (now, _) = checked.map_err(RouteError::Request)?;
         if self.active.mode == RequestMode::Startup {
@@ -880,21 +1250,34 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         let Some(index) = self.routes.index(key) else {
             return Ok(None);
         };
-        let Some(place) = self.routes.places.get(index) else {
+        let Some(place) = self.routes.places.get(index).filter(|place| !place.ended) else {
             return Ok(None);
         };
         let (Some(pair), Some(kept)) = (place.pair(), &place.kept) else {
             return Ok(None);
         };
-        let Some(end) = pair.effective_end(live, kept.location_peer, kept.file_peer) else {
+        let combined = kept.first_fence.is_some();
+        if combined != self.active.combined {
             return Ok(None);
+        }
+        let end = if combined {
+            pair.end
+        } else {
+            live.bound(pair.end)
         };
-        if place.borrow.is_none() && end.remaining(now) < SELECTION_MARGIN {
+        let selection_end = if combined {
+            self.active.end.map_or(end, |earlier| end.min(earlier))
+        } else {
+            end
+        };
+        if (place.borrow.is_none() || combined) && selection_end.remaining(now) < SELECTION_MARGIN {
             return Ok(None);
         }
         let serial = pair.serial;
         let decision = self.compare_entry(index, identity, pair.values(), true);
-        if let Some(borrow) = place.borrow {
+        if let Some(borrow) = place.borrow
+            && !(combined && is_incarnation_difference(&decision))
+        {
             let held = borrow
                 .refusal
                 .map_or(Ok(()), |reason| Err(RouteError::Identity(reason)));
@@ -921,7 +1304,8 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
     /// Checks every borrowed serial and the pending location hand-off.
     /// Recheck before each later hand-off and use. At claim, verify routes
     /// for route-dependent answers and checked refusals (first mount §5.2
-    /// point 7). Generic call failures, local refusals and driver replacements
+    /// point 7). An ended pair can confirm only its recorded refusal.
+    /// Generic call failures, local refusals and driver replacements
     /// use the owner's deadline-only check and keep their result if it passes.
     /// Pass the original boot deadline before capping later work. The owner
     /// separately checks its latched deadline and doubt, final drain, file
@@ -938,17 +1322,19 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         live: &LiveRoute,
         deadline: BootDeadline,
     ) -> Result<BootDeadline, VfsError> {
-        self.evaluate(live, deadline).map(|(_, end)| end)
+        self.evaluate(live, deadline, true).map(|(_, end)| end)
     }
 
     fn evaluate(
         &mut self,
         live: &LiveRoute,
         deadline: BootDeadline,
+        confirm_refusal: bool,
     ) -> Result<(BootInstant, BootDeadline), VfsError> {
-        self.observe(live);
+        let refusal = self.observe(live);
         let now = live.sample.ok_or(VfsError::TimedOut)?.boot;
-        if self.active.end.is_some_and(|end| end.has_passed(now)) {
+        let expired = self.active.end.is_some_and(|end| end.has_passed(now));
+        if expired {
             self.active.defeat();
         }
         if deadline.has_passed(now) {
@@ -957,7 +1343,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         if self.routes.closing {
             return Err(VfsError::Interrupted);
         }
-        if self.active.defeated {
+        if self.active.defeated && !(confirm_refusal && refusal && !expired) {
             return Err(VfsError::Stale);
         }
         Ok((
@@ -982,7 +1368,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         live: &LiveRoute,
         deadline: BootDeadline,
     ) -> Result<&Pair, VfsError> {
-        self.check(live, deadline)?;
+        self.evaluate(live, deadline, false)?;
         self.routes
             .index(key)
             .and_then(|i| self.routes.places.get(i))
@@ -996,10 +1382,10 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             .ok_or(VfsError::Stale)
     }
 
-    fn observe(&mut self, live: &LiveRoute) {
+    fn observe(&mut self, live: &LiveRoute) -> bool {
         if live.scope != self.routes.scope || live.owner != self.routes.owner {
             self.routes.close(Some(self.active));
-            return;
+            return false;
         }
         if self
             .active
@@ -1008,6 +1394,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         {
             self.active.defeat();
         }
+        self.active.end = self.active.end.map(|end| live.bound(end));
         self.routes.retire_prior_period(live, Some(self.active));
         if let Some(file) = live.file
             && Some(file.link.identity.connection) != self.routes.retired_file
@@ -1015,13 +1402,15 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             self.routes.file_period = Some((file.link.identity.connection, live.fence.period));
         }
         let mut defeated = false;
+        let mut refusal = false;
         for place in &mut self.routes.places {
-            let end = place.effective_end(live);
+            let end = place.observe_end(live);
             place.ended |= place.kept.is_some() && end.is_none();
             if let Some(borrow) = place.borrow {
-                if place.ended || place.pair().is_none_or(|pair| pair.serial != borrow.serial) {
+                if end.is_none() || place.pair().is_none_or(|pair| pair.serial != borrow.serial) {
                     defeated = true;
                 } else if let Some(end) = end {
+                    refusal |= place.ended && borrow.refusal.is_some();
                     Self::cap(&mut self.active.end, end);
                 }
             }
@@ -1029,5 +1418,6 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         if defeated {
             self.active.defeat();
         }
+        refusal && !defeated
     }
 }
