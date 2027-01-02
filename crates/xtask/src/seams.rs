@@ -65,6 +65,7 @@
 
 mod census;
 mod clock;
+mod combined_model;
 mod fixtures;
 mod mount_pause;
 mod self_test;
@@ -1023,7 +1024,7 @@ fn definitions(tokens: &[Token], name: &str) -> Vec<Found> {
         let Some(close) = closing(tokens, open) else {
             continue;
         };
-        let Some(body) = (close..tokens.len()).find(|at| is_punct(tokens, *at, '{')) else {
+        let Some(body) = rust_source::type_stop(tokens, close + 1, tokens.len(), &['{']) else {
             continue;
         };
         let Some(end) = closing(tokens, body) else {
@@ -2266,8 +2267,9 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         census::self_test::run(&workspace.target_dir, output)?;
         return clock::self_test::run(&workspace.target_dir, output);
     }
-    let workspace = metadata::load(None, &[])?;
-    run_workspace(&workspace, output)
+    let (workspace, packages) = metadata::offline_graph()?;
+    run_workspace(&workspace, output)?;
+    combined_model::run(&workspace, &packages, output)
 }
 
 fn run_workspace(workspace: &Workspace, output: &mut impl Write) -> Result<(), Error> {

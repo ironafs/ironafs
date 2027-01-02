@@ -10,6 +10,7 @@ use ironafs_proto::{ErrorKind, VolumeId};
 
 use super::invariants::SEED_SERVER as FIRST;
 use super::invariants::vl::address_frame;
+use super::invariants::wire::word;
 use super::support::{capture, fixture, put_word};
 
 const DEMO: &[u8] = b"vol.demo";
@@ -354,6 +355,54 @@ fn lookup_checks_the_whole_name_and_all_active_identities() {
             }
         }
     }
+}
+
+#[test]
+fn lookup_location_words_cover_the_checked_suffix_even_offline() {
+    let request = lookup(DEMO, Version::ReadWrite);
+    let mut wire = capture(TWO);
+    put_word(&mut wire, 64, u32::MAX);
+    put_word(&mut wire, 261, 0x1234_abcd);
+    for has_site in [true, false] {
+        if !has_site {
+            for index in 65..=261 {
+                put_word(
+                    &mut wire,
+                    index,
+                    0xa5a5_0000 | u32::try_from(index).unwrap(),
+                );
+            }
+            put_word(&mut wire, 65, 0);
+            put_word(&mut wire, 248, 7);
+        }
+        let reply = request
+            .decode(&wire, &mut LookupDiagnostics::default())
+            .unwrap();
+        assert_eq!(
+            reply.entry.map(|_| ()).map_err(|error| error.kind),
+            if has_site {
+                Ok(())
+            } else {
+                Err(ErrorKind::Offline)
+            }
+        );
+        let words: [u32; 197] = reply.location_words();
+        for (index, value) in (65..=261).zip(words) {
+            assert_eq!(
+                value,
+                word(&wire, index),
+                "wire word {index}, site {has_site}"
+            );
+        }
+    }
+    put_word(&mut wire, 248, 1 << 31);
+    assert_eq!(
+        request
+            .decode(&wire, &mut LookupDiagnostics::default())
+            .unwrap_err()
+            .kind,
+        ErrorKind::ReplyInvalid
+    );
 }
 
 #[test]

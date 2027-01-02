@@ -130,6 +130,29 @@ impl Directory {
         self.records.iter().filter_map(|slot| self.entry(slot))
     }
 
+    /// Lists entries in record order, including dots, with each name's octet
+    /// offset in the original directory object.
+    ///
+    /// # Errors
+    ///
+    /// An item reports `IndexOutOfRange` if its name or offset cannot be represented.
+    pub fn indexed_entries(
+        &self,
+    ) -> impl Iterator<Item = Result<(DirectoryEntry<'_>, u32), DirError>> {
+        self.records
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| matches!(slot, Record::Start(_)))
+            .map(|(record, slot)| {
+                self.entry(slot)
+                    .zip(name_offset(record).and_then(|offset| u32::try_from(offset).ok()))
+                    .ok_or(DirError::new(
+                        DirErrorKind::IndexOutOfRange,
+                        Some(DirLocation::Record(record)),
+                    ))
+            })
+    }
+
     /// Counts the whole enumeration, including dot entries when present.
     #[must_use]
     pub fn entry_count(&self) -> usize {
@@ -238,6 +261,10 @@ fn read<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
     Some(*bytes.get(offset..)?.first_chunk::<N>()?)
 }
 
+fn name_offset(record: usize) -> Option<usize> {
+    record.checked_mul(RECORD_SIZE)?.checked_add(NAME_OFFSET)
+}
+
 fn check_headers(bytes: &[u8]) -> Result<usize, DirError> {
     let bad_length = DirError::new(DirErrorKind::BadLength, None);
     if !valid_object_length(bytes.len() as u64) {
@@ -316,7 +343,7 @@ impl<'a> Reader<'a, '_> {
             vnode: Vnode(u32::from_be_bytes(vnode.ok_or(index_error)?)),
             uniquifier: Uniquifier(u32::from_be_bytes(unique.ok_or(index_error)?)),
         };
-        let name = self.read_name(offset, page, overlap)?;
+        let name = self.read_name(record, page, overlap)?;
         check_name(name, location)?;
 
         if name_bucket(name) != Some(bucket) {
@@ -346,12 +373,12 @@ impl<'a> Reader<'a, '_> {
 
     fn read_name(
         &mut self,
-        offset: usize,
+        record: usize,
         page: usize,
         overlap: DirError,
     ) -> Result<&'a [u8], DirError> {
         let error = DirError::new(DirErrorKind::NameUnterminated, overlap.location);
-        let start = offset.checked_add(NAME_OFFSET).ok_or(error)?;
+        let start = name_offset(record).ok_or(error)?;
         let page_end = page
             .checked_add(1)
             .and_then(|end| end.checked_mul(PAGE_SIZE))

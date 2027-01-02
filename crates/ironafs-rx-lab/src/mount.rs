@@ -28,6 +28,8 @@ pub use limit::{
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(any(target_os = "linux", test))]
+mod mode;
+#[cfg(any(target_os = "linux", test))]
 mod nonblocking;
 #[cfg(any(target_os = "linux", test))]
 mod parent;

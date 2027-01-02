@@ -74,6 +74,9 @@ impl<D: Datagram> Owner<'_, D> {
         let Ok(now) = self.sample() else {
             return self.idle_outcome();
         };
+        if self.reap_combined_idle(now).is_err() {
+            return self.idle_outcome();
+        }
         let Some(idle) = &self.idle else {
             return IdleStep::WrongState;
         };
@@ -177,7 +180,7 @@ impl<D: Datagram> Owner<'_, D> {
             let Some((batch, _)) = self.start_batch(&[]) else {
                 return false;
             };
-            match self.receive_after(batch) {
+            match self.receive_after(batch, &[]) {
                 Ok(None) => (),
                 Ok(Some(_)) | Err(NotSentCause::Deadline) => {
                     if let Some((_, true)) = self.start_batch(&[])

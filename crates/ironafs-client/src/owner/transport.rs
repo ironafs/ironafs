@@ -26,6 +26,7 @@ impl<D: Datagram> Owner<'_, D> {
     /// Runs due work, sends and a bounded receive turn.
     /// Returns true when idle polling can make progress.
     pub fn turn(&mut self) -> bool {
+        self.settle_combined_idle();
         self.pending_read = None;
         self.call_turn(&[])
     }
@@ -56,7 +57,7 @@ impl<D: Datagram> Owner<'_, D> {
         let mut read = false;
         for _ in 0..READ_BATCH {
             let received = if self.resend_state().is_some() {
-                self.receive_after(batch)
+                self.receive_after(batch, earlier)
             } else {
                 self.receive(None).map(Some)
             };
@@ -109,7 +110,7 @@ impl<D: Datagram> Owner<'_, D> {
             started_ready = ready;
             let before = remaining;
             for _ in 0..READ_BATCH.min(remaining) {
-                match self.receive_after(now) {
+                match self.receive_after(now, earlier) {
                     Ok(None) => break,
                     Ok(Some(Io::WouldBlock)) => {
                         empty = true;
@@ -144,6 +145,7 @@ impl<D: Datagram> Owner<'_, D> {
     pub(super) fn start_batch(&mut self, earlier: &[Ticket]) -> Option<(Stamp, bool)> {
         let now = self.sample_for_tick().ok()?;
         self.tick(now);
+        self.guard_active_kind(earlier, now);
         let ready = self.ready_at(now);
         // An unhanded call has no ACKs and cannot match replies. Its Rx
         // read count stays zero while first DATA is waiting for evidence.
@@ -206,12 +208,16 @@ impl<D: Datagram> Owner<'_, D> {
         margin: Duration,
         record_veto: bool,
     ) -> Result<(), CallError> {
-        if self.guard_routes(now).is_err()
+        let guarded = self.guard_routes(now);
+        if guarded.is_err()
             || self
                 .route_end()
                 .is_some_and(|end| end.remaining(now.boot) < margin)
         {
             if record_veto && let Some(trial) = &mut self.trial {
+                if guarded.is_ok() {
+                    trial.veto_kept_margin(now, margin);
+                }
                 trial.veto = Some(id);
             }
             return Err(CallError::Stale);
@@ -265,12 +271,19 @@ impl<D: Datagram> Owner<'_, D> {
         let mut pre = None;
         let guard = self.pre_send(action, &mut pre, earlier);
         if action.retransmission {
-            self.send_resend(action, bytes, pre, guard.map_err(|(_, fault)| fault));
+            self.send_resend(
+                action,
+                bytes,
+                pre,
+                guard.map_err(|(_, fault)| fault),
+                earlier,
+            );
             return;
         }
         let (fault, refusal);
         let mut post = None;
         let mut ticket = None;
+        let mut location = None;
         let attempted = guard
             .map_err(|(error, missing)| (Some(error), missing))
             .and_then(|()| {
@@ -283,6 +296,16 @@ impl<D: Datagram> Owner<'_, D> {
                     ticket = self.active.as_ref().and_then(|call| self.make_ticket(call));
                     if ticket.is_none() {
                         return Err((Some(self.send_refusal(NotSentCause::Admission)), false));
+                    }
+                    if self.combined_trial()
+                        && ticket
+                            .as_ref()
+                            .is_some_and(|ticket| ticket.server == Server::Location)
+                    {
+                        location = Some(
+                            self.route_facts(|_| pre)
+                                .map_err(|_| (Some(CallError::Stale), false))?,
+                        );
                     }
                 }
                 self.attempt(action, bytes, earlier)
@@ -309,7 +332,9 @@ impl<D: Datagram> Owner<'_, D> {
                         refusal = refused;
                         RequestResult::Blocked(post.map(|stamp| stamp.awake))
                     } else {
-                        refusal = self.handed(action, ticket, bracket, sent).or(refused);
+                        refusal = self
+                            .handed(action, ticket, bracket, sent, location.as_ref())
+                            .or(refused);
                         if sent == Io::Accepted(()) {
                             RequestResult::Accepted(bracket)
                         } else {
@@ -329,6 +354,12 @@ impl<D: Datagram> Owner<'_, D> {
             }
         };
         self.resolve_send(action, result, refusal, Bracket { pre, post }, fault, None);
+        if action.kind == SendKind::Request
+            && !fault
+            && let Some(now) = post
+        {
+            self.guard_active_kind(earlier, now);
+        }
     }
 
     fn send_resend(
@@ -337,6 +368,7 @@ impl<D: Datagram> Owner<'_, D> {
         bytes: &[u8],
         pre: Option<Stamp>,
         guard: Result<(), bool>,
+        earlier: &[Ticket],
     ) {
         let mut post = None;
         let mut cutoff = None;
@@ -382,6 +414,9 @@ impl<D: Datagram> Owner<'_, D> {
             fault,
             cutoff,
         );
+        if !fault && let Some(now) = post {
+            self.guard_active_kind(earlier, now);
+        }
     }
 
     fn resolve_send(
@@ -485,6 +520,7 @@ impl<D: Datagram> Owner<'_, D> {
         ticket: Option<Ticket>,
         bracket: Bracket,
         sent: Io<()>,
+        location: Option<&ironafs_cache::routes::LiveRoute>,
     ) -> Option<CallError> {
         let call = self.active.as_mut()?;
         let failure = bracket.failure(call.deadline);
@@ -493,9 +529,17 @@ impl<D: Datagram> Owner<'_, D> {
             if failure.is_none()
                 && let Some(stamp) = bracket.pre
             {
-                ticket.record_first_send(stamp, self.network);
+                let network = location.map_or(self.network, |live| live.network);
+                ticket.record_first_send(stamp, network);
+                #[cfg(test)]
+                {
+                    ticket.accepted_first_send = sent == Io::Accepted(());
+                }
+                if let Some(live) = location {
+                    ticket.record_location_fence(live.fence);
+                }
                 if let Some(trial) = &mut self.trial
-                    && trial.sent(&ticket).is_err()
+                    && trial.sent(&ticket, location).is_err()
                 {
                     trial.veto = Some(call.id);
                     veto = Some(CallError::Stale);
@@ -664,6 +708,12 @@ impl<D: Datagram> Owner<'_, D> {
                 }
                 if call.cancel.is_set() {
                     return Ok((result, Some(rpc(NotSentCause::Cancelled, true))));
+                }
+                if self.combined_trial()
+                    && let Some(kind) = call.kind_hand_off
+                    && let Err(cause) = check_time(call.deadline, now, kind.half)
+                {
+                    return Ok((result, Some(rpc(cause, true))));
                 }
                 if let Err(e) = self
                     .route_guard(action.call, now, self.data_margin(), true)
@@ -993,23 +1043,32 @@ impl<D: Datagram> Owner<'_, D> {
     }
 
     /// Checks the receive boundary against the batch that just ran due work.
-    pub(super) fn receive_after(&mut self, batch: Stamp) -> Result<Option<Io<()>>, NotSentCause> {
+    pub(super) fn receive_after(
+        &mut self,
+        batch: Stamp,
+        earlier: &[Ticket],
+    ) -> Result<Option<Io<()>>, NotSentCause> {
         let pre = self.sample()?;
-        if self.cancelled().is_some() || self.timer_due(pre) || pre.doubt != batch.doubt {
+        if !self.guard_active_kind(earlier, pre)
+            || self.cancelled().is_some()
+            || self.timer_due(pre)
+            || pre.doubt != batch.doubt
+        {
             return Ok(None);
         }
-        self.receive_at(None, Some(pre)).map(Some)
+        self.receive_at(None, Some(pre), earlier).map(Some)
     }
 
     pub(super) fn receive(&mut self, drained: Option<&mut usize>) -> Result<Io<()>, NotSentCause> {
         let pre = self.idle.is_some().then(|| self.sample()).transpose()?;
-        self.receive_at(drained, pre)
+        self.receive_at(drained, pre, &[])
     }
 
     fn receive_at(
         &mut self,
         mut drained: Option<&mut usize>,
         pre: Option<Stamp>,
+        earlier: &[Ticket],
     ) -> Result<Io<()>, NotSentCause> {
         if let Some(pre) = pre
             && let Some(idle) = &mut self.idle
@@ -1059,6 +1118,7 @@ impl<D: Datagram> Owner<'_, D> {
                     return Err(NotSentCause::Closed);
                 }
                 let _ = self.acceptor.tick_doubt(now);
+                self.guard_active_kind(earlier, now);
             }
             Some(now)
         } else {
@@ -1097,6 +1157,9 @@ impl<D: Datagram> Owner<'_, D> {
         // call that it ends is `Closed` by the veto of an exhausted count.
         let discard = exhausted || drained.is_some() && self.idle.is_none();
         let result = self.route_read(read, packet, discard);
+        if let Ok(now) = sampled {
+            self.guard_active_kind(earlier, now);
+        }
         if exhausted {
             self.enter_closing();
             self.retire_closing();

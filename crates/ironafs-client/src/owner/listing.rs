@@ -17,8 +17,8 @@ use ironafs_rx::{ConnId, NotSentCause, NullClass, Peer, ServiceId, machine::Loca
 use ironafs_time::{Deadline, Stamp, WatchRef};
 use ironafs_vfs::{LinkTarget, MAX_LINK_TARGET_BYTES};
 
-use super::calls::{ListingFence, PublicationEnd, check_time};
-use super::{Call, Connection, OpenRefusal, Owner, PublishError, ResultReply, Server, Ticket};
+use super::calls::{ListingFence, ListingReply, PublicationEnd, check_time};
+use super::{Call, CallError, Connection, OpenRefusal, Owner, PublishError, Server, Ticket};
 use crate::Datagram;
 use crate::mount_tables::chains::VolumeSlot;
 
@@ -32,7 +32,9 @@ mod tests;
 
 pub use error::ListingError;
 #[cfg(test)]
-pub(super) use tests::prepared;
+pub(crate) use tests::prepared;
+#[cfg(test)]
+pub(crate) use tests::{DirectoryEvent, during_directory_decodes};
 
 const MAX_VOLUME_ID: u32 = i32::MAX as u32;
 const MAX_PATH_COMPONENTS: usize = 32;
@@ -914,7 +916,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         connection: ConnId,
         lookup: Lookup<'_>,
         fence: ListingFence<'_>,
-    ) -> Result<ResultReply, ListingError> {
+    ) -> Result<ListingReply, ListingError> {
         self.listing_call(
             request,
             (connection, Procedure::GetEntryByName),
@@ -1046,14 +1048,35 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     ListingFence::Legacy(_) => ListingError::Address(error),
                 }),
         )?;
-        if let Some(ticket) = &result.ticket {
-            self.fresh_after_decode(ticket)?;
+        let use_reply = if self.combined_trial() {
+            let ticket = result
+                .ticket
+                .as_ref()
+                .ok_or(ListingError::Stale(Procedure::GetAddrs))?;
+            Some(
+                self.settled_observation(
+                    (ticket, result.comparison_refusal),
+                    fence.earlier(),
+                    request.cancel.as_ref(),
+                    Procedure::GetAddrs,
+                )?
+                .1,
+            )
+        } else {
+            if let Some(ticket) = &result.ticket {
+                self.fresh_after_decode(ticket)?;
+            }
+            None
+        };
+        let address =
+            addresses.usable(request.location_loopback_only && request.location.is_loopback());
+        if let Some(use_reply) = use_reply {
+            let peer = address.map(|address| self.server_peer(Server::File, address));
+            let retirement = self.retire_changed_file(None, peer);
+            use_reply?;
+            retirement?;
         }
-        Ok((
-            addresses.usable(request.location_loopback_only && request.location.is_loopback()),
-            result.ticket,
-            addresses.server(),
-        ))
+        Ok((address, result.ticket, addresses.server()))
     }
 
     /// Retires a connection whose completed reply failed protocol validation.
@@ -1076,7 +1099,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         caps: (usize, usize),
         (planning, fits): (Option<&Ticket>, impl FnMut(&[u8]) -> bool),
         fence: ListingFence<'_>,
-    ) -> Result<(ResultReply, Connection<'a>), ListingError> {
+    ) -> Result<(ListingReply, Connection<'a>), ListingError> {
         if let ListingFence::Checked(earlier) | ListingFence::RetryChecked(earlier) = fence {
             self.claim_deadline(request.deadline)
                 .map_err(ListingError::Publish)?;
@@ -1235,7 +1258,7 @@ impl VolumeRead<'_> {
         while let Some(plan) = assembly.next_fetch()? {
             let (mut result, _) = self.data(owner, plan, &planning, |_| true)?;
             if self.crossing.is_some() {
-                self.decode_crossing_data(owner, plan, &planning, &mut result)?;
+                self.decode_crossing_data(owner, plan, &planning, &mut result, Operation::Read)?;
             }
             let bytes = &result.reply.bytes;
             let fetched = match assembly.push(bytes) {
@@ -1280,7 +1303,14 @@ impl VolumeRead<'_> {
             LinkTarget::check(reply.data()).is_ok()
         })?;
         if self.crossing.is_some() {
-            let fetched = self.decode_crossing_frame(owner, plan, &planning, &mut result)?;
+            let fetched = self.decode_crossing_frame(
+                owner,
+                plan,
+                &planning,
+                &mut result,
+                Operation::ReadLink,
+                None,
+            )?;
             let target = LinkTarget::new(fetched.data());
             self.ledger()?.contents(
                 target
@@ -1368,7 +1398,8 @@ impl VolumeRead<'_> {
             operation,
             CrossingOperation::Access | CrossingOperation::Search
         );
-        let (record, planning, link) = self.status_record_with_extent(owner, fid, !check_access)?;
+        let (record, planning, link) =
+            self.status_record_with_extent(owner, fid, !check_access, None)?;
         if let Some(ledger) = &self.crossing {
             if ledger.kind != Some(operation) {
                 return Err(ListingError::VolumeMismatch);
@@ -1453,7 +1484,7 @@ impl VolumeRead<'_> {
         owner: &mut Owner<'a, impl Datagram>,
         fid: FileId,
     ) -> Result<(StatusRecord, Ticket, Connection<'a>), ListingError> {
-        self.status_record_with_extent(owner, fid, true)
+        self.status_record_with_extent(owner, fid, true, None)
     }
 
     fn status_record_with_extent<'a>(
@@ -1461,6 +1492,7 @@ impl VolumeRead<'_> {
         owner: &mut Owner<'a, impl Datagram>,
         fid: FileId,
         qualify_extent: bool,
+        directory: Option<Operation>,
     ) -> Result<(StatusRecord, Ticket, Connection<'a>), ListingError> {
         if let Some(ledger) = &self.crossing
             && owner.has_trial()
@@ -1499,22 +1531,28 @@ impl VolumeRead<'_> {
             self.connection,
             decode(&result.reply.bytes).map_err(ListingError::from),
         )?;
-        if matches!(self.mode, ReadMode::Startup(_)) || self.crossing.is_some() {
+        if !owner.combined_trial()
+            && (matches!(self.mode, ReadMode::Startup(_)) || self.crossing.is_some())
+        {
             owner.crossing_fence(&self.tickets, self.request.cancel.as_ref())?;
         }
         ticket.volume = Some(fid.volume);
-        if let Some(ledger) = &mut self.crossing {
-            self.tickets.push(ticket.clone());
-            ledger.file(
-                &ticket,
-                crossing::FileObservation::new(
-                    ledger.current_slot,
-                    fid,
-                    status,
-                    self.location,
-                    None,
-                ),
-                true,
+        if let Some(ledger) = &self.crossing {
+            let file = crossing::FileObservation::new(
+                ledger.current_slot,
+                fid,
+                status,
+                self.location,
+                None,
+            );
+            let compare = directory.is_none() || !owner.combined_trial();
+            let operation = directory.unwrap_or(Operation::ReadDirectory);
+            self.record_crossing_file(
+                owner,
+                (ticket.clone(), result.comparison_refusal),
+                file,
+                (operation, None),
+                compare,
             )?;
             return Ok((status, ticket, link));
         }
@@ -1528,13 +1566,44 @@ impl VolumeRead<'_> {
         Ok((status, ticket, link))
     }
 
+    fn record_crossing_file(
+        &mut self,
+        owner: &mut Owner<'_, impl Datagram>,
+        (ticket, refusal): (Ticket, Option<CallError>),
+        mut file: crossing::FileObservation,
+        (operation, whole): (Operation, Option<crossing::WholeFetch<'_, '_>>),
+        compare: bool,
+    ) -> Result<(), ListingError> {
+        self.tickets.push(ticket);
+        if owner.combined_trial() {
+            let open = self
+                .crossing
+                .as_ref()
+                .and_then(|ledger| ledger.opening_directory(file.fid));
+            file.observed = owner
+                .observe_combined_file(
+                    &self.tickets,
+                    &file,
+                    operation,
+                    (whole, open, refusal),
+                    self.request.cancel.as_ref(),
+                )?
+                .map(|verdict| (operation, verdict));
+        }
+        let ticket = self.tickets.last().ok_or(ListingError::VolumeMismatch)?;
+        self.crossing
+            .as_mut()
+            .ok_or(ListingError::VolumeMismatch)?
+            .file(ticket, file, compare)
+    }
+
     fn data<'a>(
         &mut self,
         owner: &mut Owner<'a, impl Datagram>,
         plan: FetchPlan,
         planning: &Ticket,
         fits: impl Fn(fs::FetchReply<'_>) -> bool,
-    ) -> Result<(ResultReply, Connection<'a>), ListingError> {
+    ) -> Result<(ListingReply, Connection<'a>), ListingError> {
         if let Some(ledger) = &self.crossing
             && owner.has_trial()
         {
@@ -1570,14 +1639,18 @@ impl VolumeRead<'_> {
         owner: &mut Owner<'_, impl Datagram>,
         plan: FetchPlan,
         planning: &Ticket,
-        result: &'a mut ResultReply,
+        result: &'a mut ListingReply,
+        operation: Operation,
+        index_source: Option<crossing::LookupDecoder<'_>>,
     ) -> Result<fs::FetchReply<'a>, ListingError> {
         let bytes = &result.reply.bytes;
         let (contents, record) = owner.checked_reply(
             self.connection,
             plan.frame(bytes).map_err(ListingError::from),
         )?;
-        owner.crossing_fence(&self.tickets, self.request.cancel.as_ref())?;
+        if !owner.combined_trial() {
+            owner.crossing_fence(&self.tickets, self.request.cancel.as_ref())?;
+        }
         let mut ticket = result
             .ticket
             .take()
@@ -1588,23 +1661,29 @@ impl VolumeRead<'_> {
         let location = self.location;
         let ledger = self.ledger()?;
         let fid = ledger.planned_file(planning)?;
-        ledger.file(
-            &ticket,
-            crossing::FileObservation::new(
-                ledger.current_slot,
-                fid,
-                record,
-                location,
-                Some(crossing::FetchProof {
-                    plan,
-                    planning: planning.call,
-                    count,
-                    verdict: decoded.map(|_| ()),
-                }),
-            ),
+        let file = crossing::FileObservation::new(
+            ledger.current_slot,
+            fid,
+            record,
+            location,
+            Some(crossing::FetchProof {
+                plan,
+                planning: planning.call,
+                count,
+                verdict: decoded.map(|_| ()),
+            }),
+        );
+        let whole = decoded
+            .ok()
+            .filter(|_| file.whole_directory())
+            .map(|reply| (reply.data(), index_source));
+        self.record_crossing_file(
+            owner,
+            (ticket, result.comparison_refusal.take()),
+            file,
+            (operation, whole),
             false,
         )?;
-        self.tickets.push(ticket);
         match decoded {
             Ok(fetched) => Ok(fetched),
             Err(error) if error.field == "mount text version" => Err(error.into()),
@@ -1621,9 +1700,10 @@ impl VolumeRead<'_> {
         owner: &mut Owner<'_, impl Datagram>,
         plan: FetchPlan,
         planning: &Ticket,
-        result: &'a mut ResultReply,
+        result: &'a mut ListingReply,
+        operation: Operation,
     ) -> Result<fs::FetchReply<'a>, ListingError> {
-        let fetched = self.decode_crossing_frame(owner, plan, planning, result)?;
+        let fetched = self.decode_crossing_frame(owner, plan, planning, result, operation, None)?;
         self.observe_fetch_extent(fetched.status_reply())?;
         Ok(fetched)
     }
@@ -1680,11 +1760,25 @@ impl VolumeRead<'_> {
         operation: Operation,
         legacy_root: bool,
     ) -> Result<(Directory, ListingGrant, StatusReply), ListingError> {
-        let (record, planning, link) = self.status_record(owner, fid)?;
+        let (record, planning, link) =
+            self.status_record_with_extent(owner, fid, true, Some(operation))?;
         if let Some(ledger) = &self.crossing {
-            let (status, plan) =
-                crossing::directory_plan(record, ledger.replaying_edge(), ledger.single())?;
+            let (status, plan) = crossing::directory_plan(
+                record,
+                ledger.replaying_edge(),
+                ledger.single(),
+                matches!(
+                    ledger.kind,
+                    Some(crossing::CrossingOperation::KeptDirectory(_))
+                ),
+            )?;
             self.observe_grant(operation, false)?;
+            if owner.combined_trial()
+                && status.status.grants().decision(operation) == Decision::Granted
+            {
+                self.ledger()?.compare_last(fid)?;
+                self.ledger()?.check_revalidation()?;
+            }
             return self.directory_contents(owner, status, plan, &planning, operation, legacy_root);
         }
         let status = match known_status(record, false) {
@@ -1741,17 +1835,33 @@ impl VolumeRead<'_> {
     ) -> Result<(Directory, ListingGrant, StatusReply), ListingError> {
         let fid = status.fid;
         let is_root = fid == self.location.root;
-        let decode_body = |reply: fs::FetchReply<'_>| {
-            Directory::decode(reply.data(), fid, is_root).map_err(ListingError::from)
-        };
+        let decode_body = |reply: fs::FetchReply<'_>| decode_directory(reply.data(), fid, is_root);
         let (mut result, link) = self.data(owner, plan, planning, |reply| {
             reply.status_reply().status.grants().decision(operation) != Decision::Granted
                 || decode_body(reply).is_ok()
         })?;
         if self.crossing.is_some() {
-            let fetched = self.decode_crossing_data(owner, plan, planning, &mut result)?;
-            self.observe_grant(operation, true)?;
-            let decoded = decode_body(fetched);
+            let mut decoded = None;
+            let index_source =
+                (operation == Operation::Lookup || owner.has_start_fill()).then_some(&mut decoded);
+            let fetched = self.decode_crossing_frame(
+                owner,
+                plan,
+                planning,
+                &mut result,
+                operation,
+                index_source,
+            )?;
+            let combined = owner.combined_trial();
+            if combined {
+                self.observe_grant(operation, true)?;
+                self.observe_fetch_extent(fetched.status_reply())?;
+                self.ledger()?.check_revalidation()?;
+            } else {
+                self.observe_fetch_extent(fetched.status_reply())?;
+                self.observe_grant(operation, true)?;
+            }
+            let decoded = decoded.unwrap_or_else(|| decode_body(fetched));
             self.ledger()?.contents(
                 decoded
                     .as_ref()
@@ -1762,6 +1872,9 @@ impl VolumeRead<'_> {
                 Ok(directory) => directory,
                 Err(error) => return self.defer_refusal(owner, error),
             };
+            if combined {
+                owner.crossing_fence(&self.tickets, self.request.cancel.as_ref())?;
+            }
             let status = fetched.status_reply();
             return Ok((
                 directory,
@@ -1894,6 +2007,13 @@ fn link_status(status: StatusReply) -> Result<(), ListingError> {
     }
     let (length, _) = status.status.extent().ok_or_else(invalid_link_target)?;
     check_mount_link_length(length).map_err(ListingError::Plan)
+}
+
+fn decode_directory(bytes: &[u8], file: FileId, root: bool) -> Result<Directory, ListingError> {
+    let directory = Directory::decode(bytes, file, root).map_err(ListingError::from);
+    #[cfg(test)]
+    tests::directory_event(DirectoryEvent::Decoded);
+    directory
 }
 
 fn require_extent(status: StatusRecord) -> Result<(), ListingError> {

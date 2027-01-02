@@ -103,7 +103,7 @@ fn unbounded_resend_resolves_clock_failure_or_accounts_for_post_sample() {
         clock.push_sample(SampleStep::Override(post));
         let after = !matches!(sample, Sample::MissingPre);
         if after {
-            owner.send_resend(action, payload, Some(now), Ok(()));
+            owner.send_resend(action, payload, Some(now), Ok(()), &[]);
         } else {
             owner.send(action, payload, &[]);
         }
@@ -903,14 +903,15 @@ fn f74_f78_deferred_retirement_refuses_a_ready_callback_reply() {
         let site = Site::new();
         let (mut owner, fs) = ready_callback(&site);
         if deferred {
-            owner.deferred_file_retirement = Some(fs);
+            owner.test_defer_file_retirement(Some(fs));
         }
         owner.answer();
         assert_eq!(owner.io.0.len(), if deferred { 1 } else { 2 });
         assert_eq!(owner.acceptor_reply_refused(), u64::from(deferred));
-        assert!(owner.machine.is_open(fs));
+        assert!(owner.test_link_is_open(fs));
         owner.settle_crossing();
-        assert_eq!(owner.machine.is_open(fs), !deferred);
+        assert!(!owner.test_has_deferred_retirement());
+        assert_eq!(owner.test_link_is_open(fs), !deferred);
     }
 }
 
@@ -1365,7 +1366,7 @@ fn live_poll_waits_with_a_queued_answer_and_stale_evidence() {
 
     assert!(owner.turn());
     assert!(owner.acceptor.ready().is_some());
-    assert_eq!(owner.poll(&Flag::default()), Ok(()));
+    assert_eq!(owner.poll(&Flag::default(), &[]), Ok(()));
     assert_eq!(time.last_wait_kind(), Some(ClockKind::Awake));
 }
 

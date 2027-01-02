@@ -58,6 +58,104 @@ fn nonpage_and_empty_settlements_refuse_entries_and_consume_the_effect() {
 }
 
 #[test]
+fn the_open_reply_matches_the_reserved_capability() {
+    use ironafs_vfs::Reply;
+
+    let mint = Mint::new();
+    let mut tables = attach();
+    let cap = tables
+        .prepare_handle(
+            &mint,
+            MountTables::root(),
+            HandleKind::Directory,
+            LOCATION,
+            1,
+        )
+        .unwrap();
+    let other = mint.handle(cap.binding(), cap.handle(), 2);
+    assert!(
+        tables
+            .reserve_reply(&Ok(Reply::DirectoryOpened(cap)))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        tables
+            .reserve_reply(&Ok(Reply::DirectoryOpened(other)))
+            .err(),
+        Some(VfsError::Protocol)
+    );
+}
+
+#[test]
+fn the_page_reply_matches_the_reserved_cookie_positions() {
+    use ironafs_vfs::{Listing, Reply};
+
+    let mint = Mint::new();
+    let mut tables = attach();
+    let cap = open(
+        &mut tables,
+        &mint,
+        MountTables::root(),
+        HandleKind::Directory,
+        1,
+    );
+    let listing = page(&mut tables, &cap, Cookie::START, 9, &directory()).unwrap();
+    let mut entries = listing.entries().to_vec();
+    entries.first_mut().unwrap().next.0 += 1;
+    let other = Listing::new(entries, listing.ended()).unwrap();
+    assert!(
+        tables
+            .reserve_reply(&Ok(Reply::Listing(listing)))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        tables.reserve_reply(&Ok(Reply::Listing(other))).err(),
+        Some(VfsError::Protocol)
+    );
+    let empty = Listing::new(Vec::new(), true).unwrap();
+    assert_eq!(
+        tables.reserve_reply(&Ok(Reply::Listing(empty))).err(),
+        Some(VfsError::Protocol)
+    );
+}
+
+#[test]
+fn a_page_claim_rechecks_the_admitted_snapshot_even_at_the_same_cookie() {
+    use crate::mount_tables::handles::HandleState;
+    let mint = Mint::new();
+    let mut tables = attach();
+    let root = MountTables::root();
+    let cap = open(&mut tables, &mint, root, HandleKind::Directory, 1);
+    let content = directory();
+    let first = page(&mut tables, &cap, Cookie::START, 9, &content).unwrap();
+    let cookie = first.entries().first().unwrap().next;
+    tables.settle(Some(1)).unwrap();
+    let held = handle(&mut tables, &cap, root).unwrap();
+    let basic_claim = held.claim();
+    let claim = held.claim_page(cookie).unwrap();
+    assert_eq!(tables.check_handle_claim(&claim, false), Ok(()));
+    let record = tables.handles.records.get_mut(&cap.nonce()).unwrap();
+    let original = core::mem::replace(&mut record.state, HandleState::File);
+    assert_eq!(
+        tables.check_handle_claim(&basic_claim, false),
+        Err(VfsError::Stale)
+    );
+    tables.handles.records.get_mut(&cap.nonce()).unwrap().state = original;
+    page(&mut tables, &cap, cookie, 9, &content).unwrap();
+    tables.settle(Some(1)).unwrap();
+    handle(&mut tables, &cap, root)
+        .unwrap()
+        .check_cookie(cookie)
+        .unwrap();
+    assert_eq!(
+        tables.check_handle_claim(&claim, false),
+        Err(VfsError::Stale)
+    );
+}
+
+#[test]
 fn forget_invalidates_a_reserved_lookup_without_restoring_a_balance() {
     let mut tables = attach();
     let root = MountTables::root();
@@ -279,6 +377,71 @@ fn only_delivered_cookies_are_good_and_the_high_water_mark_never_recedes() {
         assert_eq!(
             handle(&mut tables, &cap, root).unwrap().check_cookie(last),
             Ok(())
+        );
+    }
+}
+
+#[test]
+fn a_page_claim_accepts_only_its_recorded_snapshot_ending() {
+    for change in [
+        "ending",
+        "other handle",
+        "other snapshot",
+        "later snapshot",
+        "unrecorded",
+        "continuation",
+        "unjustified continuation",
+    ] {
+        let mint = Mint::new();
+        let mut tables = attach();
+        let root = MountTables::root();
+        let content = directory();
+        let first = open(&mut tables, &mint, root, HandleKind::Directory, 1);
+        let second = open(&mut tables, &mint, root, HandleKind::Directory, 2);
+        for cap in [&first, &second] {
+            page(&mut tables, cap, Cookie::START, 9, &content).unwrap();
+            tables.claim_page(tables.test_reservation(), true).unwrap();
+            tables.settle(Some(1)).unwrap();
+        }
+        let mut claim = handle(&mut tables, &first, root)
+            .unwrap()
+            .claim_page(if change.ends_with("continuation") {
+                Cookie(65_537)
+            } else {
+                Cookie::START
+            })
+            .unwrap();
+        if change == "other snapshot" {
+            page(&mut tables, &first, Cookie::START, 9, &content).unwrap();
+            tables.claim_page(tables.test_reservation(), true).unwrap();
+            tables.settle(Some(1)).unwrap();
+        }
+        if change == "unrecorded" {
+            tables
+                .handles
+                .records
+                .get_mut(&first.nonce())
+                .unwrap()
+                .state = super::HandleState::Directory(None);
+        } else {
+            tables.reconcile_pins(
+                |id| change == "other handle" && id == first.handle(),
+                Some(&mut claim),
+                change == "continuation",
+            );
+        }
+        if matches!(change, "later snapshot" | "other handle") {
+            page(&mut tables, &first, Cookie::START, 9, &content).unwrap();
+            tables.settle(Some(1)).unwrap();
+        }
+        assert_eq!(
+            tables.check_handle_claim(&claim, false),
+            if matches!(change, "ending" | "continuation") {
+                Ok(())
+            } else {
+                Err(VfsError::Stale)
+            },
+            "{change}"
         );
     }
 }

@@ -11,11 +11,10 @@ use std::sync::Arc;
 use ironafs_test_support::{Flag, ScriptedCore, SeededClock};
 use ironafs_time::{AwakeInstant, BootInstant, Clock, Stamp, WallTime};
 use ironafs_vfs::{
-    AccessMask, AccessMode, Ack, Attestation, Attributes, BindingId, Completion, ContextId,
-    Disposition, Effects, Envelope, Event, Extensions, FileSize, FsStatistics, Invalidation,
-    LinkTarget, MAX_NAME_BYTES, Mode, Name, NodeId, NodeKind, Open, OpenFlags, OpenTarget,
-    Overflow, Promise, PromiseScope, Reply, RequestId, Revision, ShareAccess, StatusChange,
-    VfsError,
+    AccessMask, Ack, Attestation, Attributes, BindingId, Completion, ContextId, Effects, Envelope,
+    Event, Extensions, FileSize, FsStatistics, Invalidation, LinkTarget, MAX_NAME_BYTES, Mode,
+    Name, NodeId, NodeKind, Open, OpenTarget, Overflow, Promise, PromiseScope, Reply, RequestId,
+    Revision, StatusChange, VfsError,
 };
 
 pub(crate) const ALICE: Attestation = Attestation::FuseUid { uid: 1000 };
@@ -113,15 +112,7 @@ pub(crate) fn sample_statistics() -> FsStatistics {
 }
 
 pub(crate) fn open_read(target: OpenTarget) -> Open {
-    Open {
-        target,
-        disposition: Disposition::Open,
-        access: AccessMode::Read,
-        share: ShareAccess::from_bits(ShareAccess::ALL).unwrap(),
-        flags: OpenFlags::from_bits(0).unwrap(),
-        mode: None,
-        stream: None,
-    }
+    ironafs_test_support::read_only_open(target).unwrap()
 }
 
 /// Scripts a tree with root, a subdirectory, a regular file with different

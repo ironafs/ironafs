@@ -259,6 +259,30 @@ pub(super) fn spawn(command: &mut Command, step: &Step) -> io::Result<Child> {
         .spawn()
 }
 
+/// Runs a prepared tool command with bounded capture and a deadline.
+///
+/// # Errors
+///
+/// Returns a failure if the child cannot be launched, read or waited for,
+/// exceeds the output limit or outlasts the deadline.
+pub(crate) fn capture(
+    command: &mut Command,
+    name: &'static str,
+    limit: Duration,
+) -> Result<Ran, Failure> {
+    let program = Program {
+        path: Path::new(name),
+        read: "read tool output",
+        wait: "wait for tool",
+        end: "end tool",
+    };
+    let countdown =
+        Countdown::new(limit).map_err(Failure::io("start tool deadline", program.path))?;
+    let step = Step::new(name, []);
+    let child = spawn(command, &step).map_err(Failure::io("start tool", program.path))?;
+    collect(child, &program, &step, &countdown)
+}
+
 /// A time limit that runs out by itself. A thread waits for it, so no
 /// clock is read (coding standards rule 7).
 #[derive(Debug)]

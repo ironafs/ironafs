@@ -7,13 +7,14 @@ use core::time::Duration;
 use std::collections::VecDeque;
 
 use ironafs_budget::{Account, Allocation, ReserveError};
+use ironafs_cache::routes::RouteSerial;
 use ironafs_proto::{FileId, ObjectKind, Procedure, fs::InlineBulkStatus};
 use ironafs_rx::{
     NoReplyCause, NotSentCause, Peer, RpcError,
     machine::{CallId, Failure, Outcome},
 };
 use ironafs_time::{BootInstant, ClockKind, Deadline, Stamp, WatchRef};
-use ironafs_vfs::NodeKind;
+use ironafs_vfs::{HandleId, NodeKind};
 
 use super::{
     Connection, Owner, SECOND,
@@ -144,6 +145,13 @@ impl<'a> KindRecords<'a> {
 
 const _: () = assert!(core::mem::size_of::<Record<'_>>() <= 128);
 
+/// Authority held by the original page throughout fitted work.
+#[derive(Clone, Copy)]
+pub(crate) enum PageEvidence<'t> {
+    Server(&'t [Ticket]),
+    Local(HandleId, RouteSerial),
+}
+
 enum Batch {
     Accepted(Vec<Option<ObjectKind>>),
     Doubtful,
@@ -152,43 +160,95 @@ enum Batch {
     Local(NotSentCause),
 }
 
+fn kind_refusal(error: PublishError) -> Option<NotSentCause> {
+    match error {
+        PublishError::Refused(cause) if cause != NotSentCause::Deadline => Some(cause),
+        _ => None,
+    }
+}
+
 impl<'a, D: Datagram> Owner<'a, D> {
     /// Enriches a held page without consuming its proof or opening a link.
     pub(crate) fn page_kinds(
         &mut self,
         ids: &[FileId],
-        tickets: &[Ticket],
+        evidence: PageEvidence<'_>,
         request: Deadline,
         cancel: &WatchRef,
     ) -> (Vec<Option<NodeKind>>, Option<NotSentCause>) {
-        let mut hints = vec![None; ids.len()];
+        let hints = vec![None; ids.len()];
         let now = match self.sample() {
             Ok(now) => now,
             Err(error) => return (hints, Some(error)),
         };
-        let Some(ticket) = tickets
-            .last()
-            .filter(|ticket| ticket.server == Server::File)
-        else {
-            return (hints, None);
+        let (tickets, volume, ticket) = match evidence {
+            PageEvidence::Server(tickets) => {
+                let Some(ticket) = tickets
+                    .last()
+                    .filter(|ticket| ticket.server == Server::File)
+                else {
+                    return (hints, None);
+                };
+                (tickets, ticket.volume, Some(ticket))
+            }
+            PageEvidence::Local(handle, serial) => {
+                let Some(volume) = self.local_kind_volume(handle, serial) else {
+                    self.begin_kind_page();
+                    self.veto_kind_page();
+                    return (hints, None);
+                };
+                (&[][..], Some(volume), None)
+            }
         };
-        if self.has_trial() && ids.iter().any(|id| Some(id.volume) != ticket.volume) {
+        if self.has_trial() && ids.iter().any(|id| Some(id.volume) != volume) {
             return (hints, None);
         }
-        let link = match self.check_ticket_link(ticket, true) {
+        let link = match ticket.map_or_else(
+            || {
+                Ok(self
+                    .file_connection
+                    .and_then(|(id, _)| self.links.get(&id))
+                    .copied())
+            },
+            |ticket| self.check_ticket_link(ticket, true),
+        ) {
             Ok(Some(link)) => link,
             Ok(None) => return (hints, None),
             Err(cause) => return (hints, Some(cause)),
         };
-        let window = match self.fit_kind_window(request, now) {
+        self.begin_kind_page();
+        if self.combined_trial()
+            && let Err(error) = self.guard_kind_page(tickets, cancel.as_ref(), now)
+        {
+            return (hints, kind_refusal(error));
+        }
+        let (window, built) = match self.fit_kind_window(request, now) {
             Ok(Some(window)) => window,
             Ok(None) => return (hints, None),
             Err(cause) => return (hints, Some(cause)),
         };
+        if self.combined_trial()
+            && let Err(error) = self.guard_kind_page(tickets, cancel.as_ref(), built)
+        {
+            return (hints, kind_refusal(error));
+        }
         let key = RecordKey::from(link);
         if self.kind_records.skips(key, now.boot) {
             return (hints, None);
         }
+        self.run_kind_batches(ids, hints, link, (window, now), cancel, tickets)
+    }
+
+    fn run_kind_batches(
+        &mut self,
+        ids: &[FileId],
+        mut hints: Vec<Option<NodeKind>>,
+        link: Connection<'a>,
+        (window, now): (KindWindow, Stamp),
+        cancel: &WatchRef,
+        tickets: &[Ticket],
+    ) -> (Vec<Option<NodeKind>>, Option<NotSentCause>) {
+        let key = RecordKey::from(link);
         let mut accepted = false;
         let mut batches = ids
             .chunks(InlineBulkStatus::MAX_IDS)
@@ -197,10 +257,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
         while let Some((ids, batch_hints)) = batches.next() {
             // Pending packets can cross the original page, even before the first kind call.
             if let Err(error) = self.drain(tickets, cancel.as_ref(), Some(window.deadline)) {
-                if let PublishError::Refused(cause) = error
-                    && cause != NotSentCause::Deadline
-                {
+                if let Some(cause) = kind_refusal(error) {
                     return (hints, Some(cause));
+                }
+                if error != PublishError::Refused(NotSentCause::Deadline) {
+                    self.veto_kind_page();
                 }
                 completed = false;
                 break;
@@ -236,21 +297,64 @@ impl<'a, D: Datagram> Owner<'a, D> {
         (hints, None)
     }
 
+    pub(super) fn guard_kind_page(
+        &mut self,
+        tickets: &[Ticket],
+        cancel: &dyn ironafs_time::Watch,
+        now: Stamp,
+    ) -> Result<(), PublishError> {
+        let result = self.crossing_at(tickets, cancel, Some(now));
+        if result.is_err() {
+            self.veto_kind_page();
+        }
+        result
+    }
+
+    /// Checks the held page independently of expiry of the optional call.
+    pub(super) fn guard_active_kind(&mut self, earlier: &[Ticket], now: Stamp) -> bool {
+        if !self.combined_trial() {
+            return true;
+        }
+        let Some((id, deadline, cancel)) = self.active.as_ref().and_then(|call| {
+            call.kind_hand_off
+                .map(|_| (call.id, call.deadline, call.cancel.clone()))
+        }) else {
+            return true;
+        };
+        if self.guard_kind_page(earlier, cancel.as_ref(), now).is_ok() {
+            return true;
+        }
+        if check_time(deadline, now, Duration::ZERO).is_ok()
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|call| call.outcome.is_none())
+        {
+            self.step_machine(ironafs_rx::machine::Input::Cancel(id), Some(now));
+        }
+        false
+    }
+
     fn fit_kind_window(
         &mut self,
         request: Deadline,
         now: Stamp,
-    ) -> Result<Option<KindWindow>, NotSentCause> {
-        let Some(interval) = kind_interval(request, now, self.margin, self.route_end()) else {
+    ) -> Result<Option<(KindWindow, Stamp)>, NotSentCause> {
+        let Some(interval) = kind_interval(request, now, self.margin, self.kind_route_end()) else {
             return Ok(None);
         };
         let Ok(ticks) = u64::try_from(interval.as_nanos()) else {
             return Ok(None);
         };
-        let (deadline, _) = self.deadline_from_arrival(ClockKind::Boot, now, interval)?;
-        Ok(deadline.map(|deadline| KindWindow {
-            deadline,
-            half: Duration::from_nanos(ticks.div_ceil(2)),
+        let (deadline, built) = self.deadline_from_arrival(ClockKind::Boot, now, interval)?;
+        Ok(deadline.map(|deadline| {
+            (
+                KindWindow {
+                    deadline,
+                    half: Duration::from_nanos(ticks.div_ceil(2)),
+                },
+                built,
+            )
         }))
     }
 
@@ -266,6 +370,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
             Ok(now) => now,
             Err(cause) => return Batch::Local(cause),
         };
+        if self.combined_trial()
+            && let Err(error) = self.guard_kind_page(tickets, cancel.as_ref(), now)
+        {
+            return kind_refusal(error).map_or(Batch::Stop, Batch::Local);
+        }
         if let Err(cause) = check_time(window.deadline, now, window.half) {
             return if cause == NotSentCause::Deadline {
                 Batch::Stop
@@ -330,7 +439,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             _ => false,
         };
         if call.must_retire(&outcome, malformed) {
-            if settlement.is_err() {
+            if settlement.is_err() && !self.combined_trial() {
                 // A local refusal already ends the page. No claim needs its link.
                 let _ = self.retire(call.link.wire.handle);
             } else {
@@ -341,11 +450,19 @@ impl<'a, D: Datagram> Owner<'a, D> {
             Ok(settled) => settled,
             Err(cause) => return Some(Batch::Local(cause)),
         };
+        let page = if self.combined_trial() {
+            self.guard_kind_page(tickets, call.cancel.as_ref(), now)
+        } else {
+            Ok(())
+        };
         let batch = match decoded {
             Some(Err(_)) => {
                 self.kind_records
                     .record(call.link.into(), KindFailure::Skip, now.boot);
                 Batch::Stop
+            }
+            Some(Ok(_)) if let Err(error) = page => {
+                kind_refusal(error).map_or(Batch::Stop, Batch::Local)
             }
             Some(Ok(_))
                 if call
@@ -355,10 +472,15 @@ impl<'a, D: Datagram> Owner<'a, D> {
             {
                 Batch::Stop
             }
-            Some(Ok(_)) if self.has_trial() && self.check_earlier(tickets, now, true).is_err() => {
+            Some(Ok(_))
+                if self.has_trial()
+                    && !self.combined_trial()
+                    && self.check_earlier(tickets, now, true).is_err() =>
+            {
                 Batch::Stop
             }
             Some(Ok(_)) if late => Batch::Late,
+            Some(Ok(_)) if self.combined_trial() && !self.ready_at(now) => Batch::Stop,
             Some(Ok(Ok(kinds))) => Batch::Accepted(kinds),
             Some(Ok(Err(_))) => Batch::Doubtful,
             None => Batch::Stop,
@@ -423,6 +545,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let call = self.active.as_ref()?;
         if call.id != id
             || call.kind_hand_off.is_none()
+            || self.combined_trial()
+                && now.is_none_or(|now| {
+                    check_time(call.deadline, now, Duration::ZERO) == Err(NotSentCause::ClockFailed)
+                })
             || !call.must_retire(result, false)
             || call.cancel.is_set()
             || self

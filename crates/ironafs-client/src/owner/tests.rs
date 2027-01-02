@@ -20,6 +20,22 @@ use ironafs_time::{AwakeInstant, BootInstant, ClockKind, WallTime};
 use super::{listing::prepared::script, *};
 use crate::{Call, CallError, Io, Received, time::deadline_after};
 
+impl<D> Owner<'_, D> {
+    pub(crate) fn test_defer_file_retirement(&mut self, connection: Option<ConnId>) -> ConnId {
+        let connection = connection.unwrap_or_else(|| self.file_connection.unwrap().0);
+        self.deferred_file_retirement = Some(connection);
+        connection
+    }
+
+    pub(crate) fn test_has_deferred_retirement(&self) -> bool {
+        self.deferred_file_retirement.is_some()
+    }
+
+    pub(crate) fn test_link_is_open(&self, connection: ConnId) -> bool {
+        self.machine.is_open(connection)
+    }
+}
+
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
 
 pub(super) const FID: FileId = FileId {
@@ -1036,6 +1052,68 @@ fn network_overflow_preserves_stop_rank_and_counts_once() {
             assert_eq!(owner.network, u64::MAX);
             assert_eq!(owner.count, 1);
         }
+    }
+}
+
+impl<D> Owner<'_, D> {
+    pub(crate) fn test_kept_stop_watch(&mut self, watch: ironafs_time::WatchRef) {
+        self.idle.as_mut().unwrap().watch = watch;
+    }
+
+    pub(crate) fn test_route_end(&self) -> Option<ironafs_time::BootDeadline> {
+        self.route_end()
+    }
+
+    pub(crate) fn test_change_kept_fact(&mut self, fact: &str)
+    where
+        D: Datagram,
+    {
+        match fact {
+            "context" | "credential" | "configuration low" | "configuration high" => {
+                let mut context = self.policy.unwrap().permit().unwrap();
+                match fact {
+                    "context" => context.credential.0 += 1,
+                    "credential" => context.credential.1 += 1,
+                    "configuration low" => context.configuration[0] += 1,
+                    _ => context.configuration[15] += 1,
+                }
+                self.policy = Some(Policy::new(context, None, None, false, false));
+            }
+            "owner" => self.route_identity.as_mut().unwrap().owner += 1,
+            "location link" => self.location_connection = None,
+            "file link" => self.file_connection = None,
+            "policy" => self.policy = None,
+            "close file" => self.close(Close::Connection(self.file_connection.unwrap().0)),
+            "admission" => self.admission = Admission::Closed,
+            "withdraw policy" => self.close(Close::Policy(None)),
+            "service" => self.service_lost = true,
+            "network" => self.network += 1,
+            "period" => self.period += 1,
+            "endpoint" => self.local.1.0 += 1,
+            "location permit" | "file permit" => {
+                let id = if fact == "location permit" {
+                    self.location_connection.unwrap()
+                } else {
+                    self.file_connection.unwrap().0
+                };
+                self.links.get_mut(&id).unwrap().wire.permit += 1;
+            }
+            _ => panic!("unknown kept fact"),
+        }
+    }
+}
+
+#[test]
+fn a_model_fact_change_can_leave_the_count_alone() {
+    let fixture = crate::owner::listing::prepared::TrialFixture::new();
+    let mut owner = fixture.trial_owner();
+    let count = owner.suspect_count();
+    assert_eq!(owner.test_route_end(), None);
+    owner.test_count_reference(BootInstant::from_nanos(1));
+    owner.test_kept_stop_watch(std::sync::Arc::new(Flag::default()));
+    for fact in ["network", "period", "endpoint"] {
+        owner.test_change_kept_fact(fact);
+        assert_eq!(owner.suspect_count(), count);
     }
 }
 

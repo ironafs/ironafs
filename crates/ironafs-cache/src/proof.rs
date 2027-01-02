@@ -10,6 +10,9 @@ use ironafs_vfs::{BindingId, ContextId, CredentialGeneration};
 
 use crate::routes::{LiveRoute, RetainedRoute, RouteScope, RouteSerial};
 
+mod qualification;
+pub use qualification::{PromiseQualification, QualifiedPromise};
+
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -73,31 +76,6 @@ impl CacheKey {
 
     pub(crate) fn same_directory(self, other: Self) -> bool {
         self.cell_scope() == other.cell_scope() && self.file == other.file
-    }
-}
-
-/// Authority to interpret a promise's form, object and lifetime.
-/// The qualified decoder must supply the converted lifetime. There is no
-/// public mint.
-///
-/// ```compile_fail,E0423
-/// use core::time::Duration;
-/// use ironafs_cache::proof::PromiseQualification;
-///
-/// let qualification = PromiseQualification(Duration::from_secs(1));
-/// ```
-#[derive(Debug)]
-pub struct PromiseQualification(Duration);
-
-/// A qualified promise with a positive lifetime from first send.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct QualifiedPromise(Duration);
-
-impl QualifiedPromise {
-    /// Takes a qualified conversion to a duration. Zero keeps no proof.
-    #[must_use]
-    pub fn new(qualification: &PromiseQualification) -> Option<Self> {
-        (!qualification.0.is_zero()).then_some(Self(qualification.0))
     }
 }
 
@@ -291,7 +269,10 @@ impl RetainedProof {
             if grant.decision != Decision::Granted {
                 return None;
             }
-            let promise_end = grant.observation.first_sent.checked_add(grant.promise.0)?;
+            let promise_end = grant
+                .observation
+                .first_sent
+                .checked_add(grant.promise.span())?;
             end = end.min(promise_end).min(grant.grant_end.instant());
         }
         let expires = BootDeadline::at(end);
@@ -329,14 +310,9 @@ impl RetainedProof {
             && !location.expires.has_passed(now.boot)
             && !file.link.expires.has_passed(now.boot)
             && self.route.is_none_or(|serial| holder == Some(serial))
-            && self.live_links(&LiveFence {
-                fence: live.fence,
-                owner: live.owner,
-                endpoint: live.endpoint,
-                location: location.identity,
-                file: file.link.identity,
-                route: None,
-            })
+            && live
+                .proof_fence(None)
+                .is_some_and(|current| self.live_links(&current))
     }
 
     /// The exact borrowed slot, when this proof depends on one.

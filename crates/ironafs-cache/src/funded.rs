@@ -13,12 +13,17 @@ mod tests;
 #[derive(Debug)]
 pub(crate) struct Funded<'a, T> {
     pub(crate) storage: Vec<T>,
-    _charge: Allocation<'a>,
+    charge: Allocation<'a>,
 }
 
 impl<'a, T> Funded<'a, T> {
     pub(crate) fn new(account: &'a Account, slots: usize) -> Result<Self, ReserveError> {
         Self::with_allocator(slots, |slots| account.fixed_vec(slots))
+    }
+
+    /// Transfers the allocation with its charge to another storage owner.
+    pub(crate) fn into_parts(self) -> (Vec<T>, Allocation<'a>) {
+        (self.storage, self.charge)
     }
 
     pub(super) fn with_allocator(
@@ -30,10 +35,7 @@ impl<'a, T> Funded<'a, T> {
     }
 
     fn exact(storage: Vec<T>, charge: Allocation<'a>, slots: usize) -> Result<Self, ReserveError> {
-        let funded = Self {
-            storage,
-            _charge: charge,
-        };
+        let funded = Self { storage, charge };
         if funded.storage.capacity() != slots {
             return Err(ReserveError::Busy);
         }

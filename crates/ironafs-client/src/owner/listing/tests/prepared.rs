@@ -5,19 +5,85 @@
 
 use super::*;
 use crate as client;
+use ironafs_budget::Account;
 use ironafs_time::Clock;
 
 #[path = "../../../../tests/it/vl_fs.rs"]
-pub(in crate::owner) mod fixture;
+pub(crate) mod fixture;
 #[path = "../../../../tests/it/script.rs"]
 #[expect(
     dead_code,
     reason = "rule 15: the shared transport also scripts low-level integration cases"
 )]
-pub(in crate::owner) mod script;
+pub(crate) mod script;
 
 use fixture::{Frames, STATUS_START, VOLUME, driver, endpoint, inputs, patch, queue_body};
 use script::{Draw, Script, Time, cell, owner_with_budget};
+
+pub(crate) struct TrialFixture {
+    pub(crate) time: Arc<Time>,
+    draw: Draw,
+    cell: ironafs_config::CellName,
+    pub(crate) io: Script,
+    pub(crate) account: Account,
+    pub(crate) frames: Frames,
+}
+
+impl TrialFixture {
+    pub(crate) fn new() -> Self {
+        Self::with_room(fixture::crossing::ROOM)
+    }
+
+    pub(crate) fn with_room(room: usize) -> Self {
+        Self {
+            time: Arc::new(Time::new()),
+            draw: Draw::new(),
+            cell: cell(),
+            io: fixture::driver(),
+            account: Account::new(room),
+            frames: Frames::new(0),
+        }
+    }
+
+    pub(crate) fn owner(&self) -> Owner<'_, Script> {
+        owner_with_budget(&self.time, &self.draw, &self.cell, self.io.clone(), 300_000)
+    }
+
+    pub(crate) fn trial_owner(&self) -> Owner<'_, Script> {
+        fixture::crossing::trial_owner(
+            self.owner(),
+            &self.time,
+            &self.account,
+            &crate::owner::tests::Stop,
+        )
+    }
+}
+
+pub(crate) fn crossing_entries(frames: &Frames) -> [Vec<u8>; 2] {
+    let mut binding = frames.replies[0].clone();
+    patch(&mut binding, 996, VOLUME + 1);
+    [binding, fixture::crossing::second_entry(frames, VOLUME + 2)]
+}
+
+pub(crate) fn queue_start(io: &Script, frames: &Frames, count: usize, root_status: &[u8]) {
+    for (call, entry) in [1, 3].into_iter().zip(crossing_entries(frames)).take(count) {
+        queue_location(io, frames, &entry, call);
+    }
+    for call in [1, 2].into_iter().take(count) {
+        queue_body(io, call, endpoint(2), root_status);
+    }
+}
+
+pub(crate) fn queue_plain_location(fixture: &TrialFixture, call: u32) {
+    fixture.io.would_block();
+    let [entry, _] = crossing_entries(&fixture.frames);
+    queue_location(&fixture.io, &fixture.frames, &entry, call);
+}
+
+pub(crate) fn queue_location(io: &Script, frames: &Frames, entry: &[u8], call: u32) {
+    queue_body(io, call, endpoint(0), entry);
+    queue_body(io, call + 1, endpoint(0), &frames.replies[1]);
+}
 
 pub(super) fn fixture_route_limit(time: &Time) -> crate::SendLimit<'static> {
     use crate::owner::{
@@ -85,8 +151,8 @@ fn last_identity_opens_and_the_next_open_reports_exhaustion() {
             Err(ListingError::IdentityExhausted(Procedure::FetchStatus)),
             "link limit {link_limit}"
         );
+        assert_eq!(fixture::procedures_on_wire(&socket).len(), 2);
         let requests = fixture::requests_on_wire(&socket);
-        assert_eq!(requests.len(), 2);
         for ((bytes, peer), call) in requests.iter().zip([1, 2]) {
             assert_eq!(*peer, endpoint(0).0);
             assert_eq!(u32::from_be_bytes(bytes[4..8].try_into().unwrap()), 16_384);

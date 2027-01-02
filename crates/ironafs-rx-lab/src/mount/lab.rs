@@ -63,6 +63,19 @@ impl<'a> LabMount<'a> {
         Ok(lab)
     }
 
+    /// Reads the single-volume lab geometry.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a missing argument, a second volume or an invalid endpoint or name.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn parse_one(words: &'a [impl AsRef<OsStr>]) -> Result<Self, BadArgument> {
+        if words.len() != 4 {
+            return Err(BadArgument("CELL VOLUME LOCATION-IP:PORT FILE-IP:PORT"));
+        }
+        Self::parse(words)
+    }
+
     /// Returns the fixed endpoints in location-service and file-service order.
     #[must_use]
     pub fn endpoints(&self) -> [SocketAddrV4; 2] {

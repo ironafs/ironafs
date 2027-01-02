@@ -29,11 +29,16 @@ mod calls;
 mod idle;
 mod idle_wait;
 mod kinds;
+pub(crate) use kinds::PageEvidence;
 mod listing;
+#[cfg(test)]
+pub(crate) mod promise;
 pub(crate) use listing::crossing::{
     CrossingCheck, CrossingClaim, CrossingDecision, CrossingInput, CrossingOperation,
     CrossingOutcome, check_attributes,
 };
+#[cfg(test)]
+pub(crate) use listing::{DirectoryEvent, during_directory_decodes, prepared};
 pub(crate) use listing::{FileRead, VolumeRead};
 mod send_limit;
 mod transport;
@@ -140,7 +145,10 @@ pub struct Owner<'a, D> {
     #[cfg(test)]
     link_limit: usize,
     pending_read: Option<u64>,
+    #[cfg(test)]
+    model_promises: Option<promise::Script>,
     deferred_file_retirement: Option<ConnId>,
+    deferred_after_unbind: bool,
     kind_records: kinds::KindRecords<'a>,
     count: u64,
     period: u64,
@@ -200,7 +208,10 @@ impl<'a, D: Datagram> Owner<'a, D> {
             #[cfg(test)]
             link_limit: IDENTITIES,
             pending_read: None,
+            #[cfg(test)]
+            model_promises: None,
             deferred_file_retirement: None,
+            deferred_after_unbind: false,
             kind_records: kinds::KindRecords::default(),
             count: 0,
             period: 0,
@@ -516,6 +527,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     /// Ends what a closing refuses, then reports an entry that had no sample.
     fn retire_closing(&mut self) {
+        if self.deferred_after_unbind {
+            self.settle_crossing();
+        }
         self.retire_refused();
         if matches!(self.admission, Admission::Closing(None)) && !self.terminal() {
             self.fault_at(None);
@@ -558,10 +572,14 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
     }
 
-    fn retire(&mut self, id: ConnId) -> Result<(), NotSentCause> {
+    fn clear_deferred_retirement(&mut self, id: ConnId) {
         if self.deferred_file_retirement == Some(id) {
-            self.deferred_file_retirement = None;
+            (self.deferred_file_retirement, self.deferred_after_unbind) = (None, false);
         }
+    }
+
+    fn retire(&mut self, id: ConnId) -> Result<(), NotSentCause> {
+        self.clear_deferred_retirement(id);
         if self.location_connection == Some(id) {
             self.location_connection = None;
         }
@@ -699,6 +717,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         cancel: ironafs_time::WatchRef,
         length: Duration,
     ) -> Result<(ironafs_vfs::Ingress, Option<ironafs_time::Deadline>), NotSentCause> {
+        self.settle_combined_idle();
         let ingress = ironafs_vfs::Ingress {
             request,
             arrival: self.sample_running_clock()?,
@@ -948,3 +967,5 @@ impl<D> fmt::Debug for Owner<'_, D> {
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::{Site, Socket, StopOnRepeat, exhaust_suspect_count};
+#[cfg(test)]
+pub(crate) use transport::tests::send_limit::stopped;

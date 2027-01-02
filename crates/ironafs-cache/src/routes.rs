@@ -16,6 +16,7 @@ use ironafs_proto::{
 use ironafs_time::{BootDeadline, BootInstant, Stamp};
 use ironafs_vfs::{BindingId, ContextId, CredentialGeneration, VfsError};
 
+use crate::directory::LiveProofs;
 use crate::funded::Funded;
 use crate::location::LocationUse;
 use crate::proof::{
@@ -103,7 +104,48 @@ pub struct LiveRoute {
 }
 
 impl LiveRoute {
-    fn bound(&self, end: BootDeadline) -> BootDeadline {
+    fn before_deadline(&self, deadline: BootDeadline) -> Result<BootInstant, VfsError> {
+        let now = self.sample.ok_or(VfsError::TimedOut)?.boot;
+        (!deadline.has_passed(now))
+            .then_some(now)
+            .ok_or(VfsError::TimedOut)
+    }
+
+    /// Supplies the current link identities for retained proof checks.
+    pub(crate) fn proof_fence(&self, route: Option<RetainedRoute>) -> Option<LiveFence> {
+        Some(LiveFence {
+            fence: self.fence,
+            owner: self.owner,
+            endpoint: self.endpoint,
+            location: self.location?.identity,
+            file: self.file?.link.identity,
+            route,
+        })
+    }
+
+    /// Supplies the checked route's stamp, or the current stamp for an unbound proof.
+    #[must_use]
+    pub fn live_proofs(
+        &self,
+        key: CacheKey,
+        open_right: bool,
+        route: Option<RetainedRoute>,
+    ) -> Option<LiveProofs> {
+        let now = match route {
+            Some(route) => route.checked_at,
+            None => self.sample?.boot,
+        };
+        Some(LiveProofs {
+            key,
+            now,
+            current: self.proof_fence(route)?,
+            open_right,
+        })
+    }
+
+    /// Caps a held end by the current permits without extending it.
+    #[must_use]
+    pub fn bound(&self, end: BootDeadline) -> BootDeadline {
         let end = self.location.map_or(end, |link| end.min(link.expires));
         self.file.map_or(end, |file| end.min(file.link.expires))
     }
@@ -312,6 +354,18 @@ struct Place<'a> {
 }
 
 impl Place<'_> {
+    fn bounded_pair(&self, live: &LiveRoute, held: Option<BootDeadline>) -> Option<BootDeadline> {
+        let kept = self.kept.as_ref()?;
+        let pair = self.pair()?;
+        let end = live.bound(pair.end);
+        pair.effective_end(
+            live,
+            kept.location_peer,
+            kept.file_peer,
+            held.map_or(end, |held| end.min(held)),
+        )
+    }
+
     fn reap_ended(&mut self, finishing: bool) {
         let fence = self.kept.as_ref().and_then(|kept| kept.first_fence);
         let free = self.borrow.is_none() || fence.is_none();
@@ -329,19 +383,14 @@ impl Place<'_> {
         if self.ended && self.borrow.is_none_or(|borrow| borrow.refusal.is_none()) {
             return None;
         }
-        let kept = self.kept.as_mut()?;
-        let pair = kept.slot.storage.first_mut()?;
-        let end = pair.effective_end(
-            live,
-            kept.location_peer,
-            kept.file_peer,
-            live.bound(pair.end),
-        );
+        self.pair()?;
+        let end = self.bounded_pair(live, None);
         if let Some(borrow) = self.borrow.as_mut().filter(|_| end.is_none()) {
             borrow.refusal = None;
         }
-        if let Some(end) = end
+        if let (Some(end), Some(kept)) = (end, &mut self.kept)
             && kept.first_fence.is_some()
+            && let Some(pair) = kept.slot.storage.first_mut()
         {
             pair.end = end;
         }
@@ -440,7 +489,7 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
         if self.observe_active(live) {
             return;
         }
-        if live.scope != self.store.scope || live.owner != self.store.owner {
+        if !self.store.same_owner(live) {
             self.close();
             return;
         }
@@ -486,6 +535,8 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
             combined,
             staging: None,
             pending: None,
+            admitted: None,
+            retained: None,
             end: None,
             defeated: false,
             fresh,
@@ -546,8 +597,7 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
     ) -> Option<RouteSerial> {
         if self.store.closing
             || self.store.scope != key.route_scope()
-            || self.store.scope != live.scope
-            || self.store.owner != live.owner
+            || !self.store.same_owner(live)
             || self
                 .store
                 .file_period
@@ -610,7 +660,95 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
     }
 }
 
+impl Routes<'_, '_, 1> {
+    /// Checks the request's actual borrow for a sealed retirement refusal.
+    pub(crate) fn check_retired_request(
+        &mut self,
+        key: RouteKey<'_>,
+        (pre, deciding): (Fence, Option<RouteSerial>),
+        live: &LiveRoute,
+        deadline: BootDeadline,
+        retired: bool,
+    ) -> Result<Option<BootDeadline>, VfsError> {
+        let request = self.combined_request()?;
+        let borrowed = request.borrowed_serial();
+        if deciding.is_some() && deciding != borrowed {
+            return Err(VfsError::Stale);
+        }
+        let Some(serial) = borrowed else {
+            return Ok(None);
+        };
+        let expected = request.active.retained.map(|_| pre);
+        let end = self.check_retired_borrow(key, serial, expected, live, deadline, retired)?;
+        if deciding.is_some() {
+            return self.combined_request()?.check(live, deadline).map(Some);
+        }
+        Ok(Some(end))
+    }
+
+    /// Checks the held route of a sealed retirement refusal without reopening it.
+    pub(crate) fn check_retired_borrow(
+        &mut self,
+        key: RouteKey<'_>,
+        serial: RouteSerial,
+        expected_527: Option<Fence>,
+        live: &LiveRoute,
+        deadline: BootDeadline,
+        retired: bool,
+    ) -> Result<BootDeadline, VfsError> {
+        live.before_deadline(deadline)?;
+        if self.store.closing {
+            return Err(VfsError::Interrupted);
+        }
+        if !retired || !self.store.same_owner(live) || !self.store.current_file_period(live) {
+            return Err(VfsError::Stale);
+        }
+        let active = self
+            .active
+            .as_mut()
+            .filter(|active| active.combined && active.defeated)
+            .ok_or(VfsError::Stale)?;
+        let place = self
+            .store
+            .index(key)
+            .and_then(|i| self.store.places.get(i))
+            .filter(|place| {
+                place.ended && place.borrow.is_some_and(|borrow| borrow.serial == serial)
+            })
+            .ok_or(VfsError::Stale)?;
+        if place.pair().is_none_or(|pair| pair.serial != serial)
+            || match expected_527 {
+                Some(fence) => {
+                    active.retained != Some(serial)
+                        || place.kept.as_ref().and_then(|kept| kept.first_fence) != Some(fence)
+                }
+                None => active.retained == Some(serial),
+            }
+        {
+            return Err(VfsError::Stale);
+        }
+        let held = active.end.ok_or(VfsError::Stale)?;
+        let held = live.bound(held);
+        active.end = Some(held);
+        let end = place
+            .bounded_pair(live, Some(held))
+            .ok_or(VfsError::Stale)?;
+        active.end = Some(end);
+        Ok(end.min(deadline))
+    }
+}
+
 impl<const N: usize> RouteStore<'_, '_, N> {
+    fn same_owner(&self, live: &LiveRoute) -> bool {
+        live.scope == self.scope && live.owner == self.owner
+    }
+
+    fn current_file_period(&self, live: &LiveRoute) -> bool {
+        live.file.is_some_and(|file| {
+            self.file_period == Some((file.link.identity.connection, live.fence.period))
+        })
+    }
+
     fn clear_borrows(&mut self) {
         for place in &mut self.places {
             place.borrow = None;
@@ -679,6 +817,8 @@ struct ActiveRequest<'a> {
     combined: bool,
     staging: Option<Reservation<'a>>,
     pending: Option<Pending>,
+    admitted: Option<RouteSerial>,
+    retained: Option<RouteSerial>,
     end: Option<BootDeadline>,
     defeated: bool,
     fresh: Reservation<'a>,
@@ -824,36 +964,92 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             return Err(VfsError::Stale);
         }
         let (now, _) = self.evaluate(live, deadline, false)?;
-        let place = self
-            .routes
-            .places
-            .iter_mut()
-            .find(|place| {
-                !place.ended
-                    && place.pair().is_some_and(|pair| pair.serial == serial)
-                    && place
-                        .borrow
-                        .is_none_or(|borrow| borrow.serial == serial && borrow.refusal.is_none())
-                    && place
-                        .kept
-                        .as_ref()
-                        .is_some_and(|kept| kept.first_fence == Some(live.fence))
-            })
+        let (index, route) = self
+            .retained_candidate(Some(serial), live, now)
             .ok_or(VfsError::Stale)?;
-        Self::cap(
-            &mut self.active.end,
-            place.pair().ok_or(VfsError::Stale)?.end,
-        );
+        let place = self.routes.places.get_mut(index).ok_or(VfsError::Stale)?;
+        Self::cap(&mut self.active.end, route.end());
         place.borrow = Some(Borrow {
             serial,
             refusal: None,
         });
-        Ok(RetainedRoute {
-            serial,
-            fence: live.fence,
-            checked_at: now,
-            end: self.active.end.ok_or(VfsError::Stale)?,
-        })
+        self.active.retained = Some(serial);
+        Ok(route)
+    }
+
+    fn preview_now(
+        &self,
+        live: &LiveRoute,
+        deadline: BootDeadline,
+    ) -> Result<BootInstant, VfsError> {
+        let now = live.before_deadline(deadline)?;
+        if self.routes.closing || !self.routes.same_owner(live) {
+            return Err(VfsError::Interrupted);
+        }
+        let defeated = self.active.defeated;
+        if defeated
+            || !self.active.combined
+            || self
+                .active
+                .end
+                .is_some_and(|end| live.bound(end).has_passed(now))
+            || self
+                .active
+                .pending
+                .is_some_and(|sent| !sent.call.matches(live))
+            || self.routes.places.iter().any(|place| {
+                place.borrow.is_some_and(|borrow| {
+                    place.ended
+                        || borrow.refusal.is_some()
+                        || place.pair().is_none_or(|pair| borrow.serial != pair.serial)
+                        || !self.routes.current_file_period(live)
+                        || place.bounded_pair(live, self.active.end).is_none()
+                })
+            })
+        {
+            return Err(VfsError::Stale);
+        }
+        Ok(now)
+    }
+
+    fn retained_candidate(
+        &self,
+        serial: Option<RouteSerial>,
+        live: &LiveRoute,
+        now: BootInstant,
+    ) -> Option<(usize, RetainedRoute)> {
+        if self.active.mode != RequestMode::Serving || !self.routes.current_file_period(live) {
+            return None;
+        }
+        self.routes
+            .places
+            .iter()
+            .enumerate()
+            .find_map(|(index, place)| {
+                let pair = place.pair()?;
+                if !place.ended
+                    && serial.is_none_or(|serial| pair.serial == serial)
+                    && place.borrow.is_none_or(|borrow| {
+                        borrow.serial == pair.serial && borrow.refusal.is_none()
+                    })
+                    && place
+                        .kept
+                        .as_ref()
+                        .is_some_and(|kept| kept.first_fence == Some(live.fence))
+                {
+                    Some((
+                        index,
+                        RetainedRoute {
+                            serial: pair.serial,
+                            fence: live.fence,
+                            checked_at: now,
+                            end: place.bounded_pair(live, self.active.end)?,
+                        },
+                    ))
+                } else {
+                    None
+                }
+            })
     }
 
     /// Builds a directory proof on the checked pair's original location
@@ -870,12 +1066,60 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         deadline: BootDeadline,
         file: FileProofInput,
     ) -> Result<RetainedProof, VfsError> {
-        let route = self.retained_route(serial, live, deadline)?;
-        let pair = self.pair(key, serial, live, deadline)?;
-        let location = live.location.ok_or(VfsError::Stale)?;
-        let file_link = live.file.ok_or(VfsError::Stale)?;
-        if file.key.route_scope() != key.scope
-            || file.key.file.volume != pair.volume()
+        self.bind_with_route(key, serial, live, deadline, &file)
+            .map(|(proof, _)| proof)
+    }
+
+    /// Returns the proof and live route for installation. The qualifying
+    /// borrow or this request's admission already holds the slot in this walk.
+    pub(crate) fn bind_with_route(
+        &mut self,
+        key: RouteKey<'_>,
+        serial: RouteSerial,
+        live: &LiveRoute,
+        deadline: BootDeadline,
+        file: &FileProofInput,
+    ) -> Result<(RetainedProof, RetainedRoute), VfsError> {
+        let (proof, route) = self.preview_binding(key, serial, live, deadline, file)?;
+        Ok((proof.bind_route(serial), route))
+    }
+
+    /// Finds this request's offered pair without borrowing or extending authority.
+    pub(crate) fn preview_binding_route(
+        &self,
+        key: RouteKey<'_>,
+        serial: RouteSerial,
+        live: &LiveRoute,
+        deadline: BootDeadline,
+        file: CacheKey,
+    ) -> Result<(RetainedRoute, &Pair), VfsError> {
+        let now = self.preview_now(live, deadline)?;
+        let (index, route) = self
+            .retained_candidate(Some(serial), live, now)
+            .ok_or(VfsError::Stale)?;
+        let place = self.routes.places.get(index).ok_or(VfsError::Stale)?;
+        let pair = place.pair().ok_or(VfsError::Stale)?;
+        if self.routes.index(key) != Some(index)
+            || (self.active.admitted != Some(serial) && place.borrow.is_none())
+            || file.route_scope() != key.scope
+            || file.file.volume != pair.volume()
+        {
+            return Err(VfsError::Stale);
+        }
+        Ok((route, pair))
+    }
+
+    fn preview_binding(
+        &self,
+        key: RouteKey<'_>,
+        serial: RouteSerial,
+        live: &LiveRoute,
+        deadline: BootDeadline,
+        file: &FileProofInput,
+    ) -> Result<(RetainedProof, RetainedRoute), VfsError> {
+        let (route, pair) = self.preview_binding_route(key, serial, live, deadline, file.key)?;
+        let fence = live.proof_fence(Some(route)).ok_or(VfsError::Stale)?;
+        if pair.entry_sent.boot > pair.address_sent.boot
             || file.status.observation.first_sent < pair.address_sent.boot
             || file.data.is_some_and(|data| {
                 data.observation.first_sent < file.status.observation.first_sent
@@ -889,7 +1133,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             ticket: TicketIdentity {
                 owner: live.owner,
                 endpoint: live.endpoint,
-                link: location.identity,
+                link: fence.location,
                 call,
             },
             permit_end: route.end(),
@@ -908,17 +1152,8 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             file.first_send_cap,
             route.checked_at,
         )
-        .map(|proof| proof.bind_route(serial))
-        .filter(|proof| {
-            proof.live_links(&LiveFence {
-                fence: live.fence,
-                owner: live.owner,
-                endpoint: live.endpoint,
-                location: location.identity,
-                file: file_link.link.identity,
-                route: Some(route),
-            })
-        })
+        .filter(|proof| proof.live_links(&fence))
+        .map(|proof| (proof, route))
         .ok_or(VfsError::Stale)
     }
 
@@ -931,9 +1166,10 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
     /// Checks current authority and the settled entry ticket before deciding
     /// whether to ask for the address. Supply the original deadline and the
     /// retained identity evidence. Act on the entry only after this check.
-    /// An identity refusal releases staging. The pending hand-off keeps its
-    /// serial for the claim recheck. A later [`Self::admit`] of the same
-    /// qualification returns `Ok(false)` if it passes the other checks.
+    /// An identity refusal releases staging, as does any combined entry refusal.
+    /// The pending hand-off keeps its serial for the claim recheck. A later
+    /// [`Self::admit`] of the same qualification returns `Ok(false)` if it passes
+    /// the other checks.
     ///
     /// # Errors
     /// Applies [`Self::check`]'s error order before comparing any entry
@@ -949,7 +1185,8 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             .map_err(RouteError::Request)?;
         let index = self.settled_index(entry)?;
         let result = self.compare_entry(index, identity, entry.values, entry.site.is_some());
-        if matches!(result, Err(RouteError::Identity(_))) {
+        if matches!(result, Err(RouteError::Identity(_))) || self.active.combined && result.is_err()
+        {
             self.active.staging = None;
         }
         result
@@ -1091,6 +1328,9 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             });
         }
         place.ended = false;
+        if pending.first_fence.is_some() {
+            self.active.admitted = pending.serial;
+        }
         Ok(true)
     }
 
@@ -1383,7 +1623,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
     }
 
     fn observe(&mut self, live: &LiveRoute) -> bool {
-        if live.scope != self.routes.scope || live.owner != self.routes.owner {
+        if !self.routes.same_owner(live) {
             self.routes.close(Some(self.active));
             return false;
         }
@@ -1419,5 +1659,40 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
             self.active.defeat();
         }
         refusal && !defeated
+    }
+}
+
+impl Request<'_, '_, '_, 1> {
+    /// Gives up a retained dependency for a fresh attempt. The existing borrow,
+    /// its bound and the request's disposition remain in force.
+    pub fn release_retained(&mut self) {
+        self.active.retained = None;
+    }
+
+    /// The sole serial actually borrowed by this request.
+    #[must_use]
+    pub fn borrowed_serial(&self) -> Option<RouteSerial> {
+        self.routes
+            .places
+            .first()?
+            .borrow
+            .map(|borrow| borrow.serial)
+    }
+
+    /// Looks for the retained dependency without taking a borrow or changing its end.
+    pub(crate) fn preview_route(
+        &self,
+        key: CacheKey,
+        live: &LiveRoute,
+        deadline: BootDeadline,
+    ) -> Result<Option<RetainedRoute>, VfsError> {
+        let now = self.preview_now(live, deadline)?;
+        Ok(self
+            .retained_candidate(None, live, now)
+            .and_then(|(index, route)| {
+                let pair = self.routes.places.get(index)?.pair()?;
+                (key.route_scope() == self.routes.scope && pair.volume() == key.file.volume)
+                    .then_some(route)
+            }))
     }
 }

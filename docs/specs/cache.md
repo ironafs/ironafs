@@ -202,12 +202,16 @@ age, admission order, expiry and comparison are pure state in
    alongside it. One eligible image can serve both operations if it
    independently qualifies for each.
    Prefer an eligible matching image. Use at most one image per full
-   directory key. For a fill replace that key's unpinned, unreserved
+   directory key. The image limits count installed slots; a staged candidate
+   uses the comparison buffer and staging index through settlement and still
+   takes part in whole-fetch comparison under §5.6.2 point 3.
+   For a fill replace that key's unpinned, unreserved
    image first. If the key is new, take a free slot, then the oldest
    defeated or expired unpinned and unreserved image, then the oldest
-   eligible one that is unpinned and unreserved. Order by accepted
-   installation. Hits leave the order alone. Compare under §5.6.2
-   before reserving the destination. Stage in the comparison buffer
+   eligible one that is unpinned and unreserved. Judge each installed
+   image's eligibility by its own proofs and the routes those proofs rest on.
+   Order by accepted installation. Hits leave the order alone.
+   Compare under §5.6.2 before reserving the destination. Stage in the comparison buffer
    and staging index without overwriting that slot. After accepted
    settlement under first mount §5.2 point 7, swap the buffers and
    receipts with the destination without allocation. Use the displaced
@@ -266,8 +270,9 @@ age, admission order, expiry and comparison are pure state in
 2. `[ADR 0019 points 1–2: Firm]` A kept continuation with unusable proof
    fetches a fresh entry and address, then follows
    [first mount §5.8 point 2](first-read-only-mount.md#58-operations)
-   for listing, including EOF. Apply §5.6.2 to each reply. If fresh proof
-   passes, equal incarnation, version, extent and bytes permit this server-backed page
+   for listing, including EOF. Apply §5.6.2 to each reply.
+   A revalidation's planning status gives the data bound's `Protocol` before a denial's `Access` and a version change's `Stale`. An undecided grant leaves the version to the whole fetch.
+   If fresh proof passes, equal incarnation, version, extent and bytes permit this server-backed page
    alone under its single-use grant. The pin remains and gains no new proof.
    In the combined build first mount §5.6 point 10 permits a live route
    for that fresh fetch.

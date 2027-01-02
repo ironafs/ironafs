@@ -7,7 +7,17 @@ use super::*;
 use core::sync::atomic::{AtomicU64, Ordering};
 use ironafs_proto::{Uniquifier, Vnode, VolumeId};
 
-pub(crate) const CAP: Duration = Duration::from_secs(30);
+use super::qualification::tests::test_promise;
+pub(crate) use super::qualification::tests::{CAP, model_promise};
+
+#[test]
+fn model_promise_has_a_positive_bounded_span() {
+    assert!(model_promise(Duration::ZERO).is_none());
+    assert!(model_promise(Duration::from_nanos(1)).is_some());
+    assert!(model_promise(CAP).is_some());
+    assert!(model_promise(CAP + Duration::from_nanos(1)).is_none());
+}
+
 static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn key() -> CacheKey {
@@ -75,7 +85,7 @@ pub(crate) fn evidence() -> ProofInput {
             incarnation: 1,
             version: DataVersion(1),
             decision: Decision::Granted,
-            promise: QualifiedPromise::new(&PromiseQualification(Duration::from_secs(40))).unwrap(),
+            promise: test_promise(Duration::from_secs(40)).unwrap(),
             grant_end: BootDeadline::at(seconds(60)),
         },
         data: None,
@@ -199,8 +209,7 @@ fn proof_expires_at_the_earliest_bound_without_renewal() {
         (
             {
                 let mut input = evidence();
-                input.status.promise =
-                    QualifiedPromise::new(&PromiseQualification(Duration::from_secs(3))).unwrap();
+                input.status.promise = test_promise(Duration::from_secs(3)).unwrap();
                 input
             },
             6,
@@ -230,10 +239,7 @@ fn proof_expires_at_the_earliest_bound_without_renewal() {
 
 #[test]
 fn proof_rejects_zero_lifetime_overflow_and_non_grants() {
-    assert_eq!(
-        QualifiedPromise::new(&PromiseQualification(Duration::ZERO)),
-        None
-    );
+    assert_eq!(test_promise(Duration::ZERO), None);
     let end = BootInstant::from_nanos(u64::MAX);
     let sent = BootInstant::from_nanos(u64::MAX - 2_000_000_000);
     let observation = Observation {
@@ -253,7 +259,7 @@ fn proof_rejects_zero_lifetime_overflow_and_non_grants() {
         status: GrantEvidence {
             observation: at_end(input.status.observation),
             grant_end: BootDeadline::at(end),
-            promise: QualifiedPromise::new(&PromiseQualification(Duration::from_secs(1))).unwrap(),
+            promise: test_promise(Duration::from_secs(1)).unwrap(),
             ..evidence().status
         },
         data: None,
@@ -264,7 +270,7 @@ fn proof_rejects_zero_lifetime_overflow_and_non_grants() {
         None
     );
     let mut input = evidence();
-    input.status.promise = QualifiedPromise::new(&PromiseQualification(Duration::MAX)).unwrap();
+    input.status.promise = test_promise(Duration::MAX).unwrap();
     assert_eq!(
         RetainedProof::new(key(), Operation::ReadDirectory, input, CAP, seconds(4)),
         None
@@ -443,8 +449,7 @@ fn image_proof_takes_the_data_cap_permit_and_promise_bounds() {
         ),
         (
             GrantEvidence {
-                promise: QualifiedPromise::new(&PromiseQualification(Duration::from_secs(6)))
-                    .unwrap(),
+                promise: test_promise(Duration::from_secs(6)).unwrap(),
                 ..grant
             },
             7,

@@ -14,6 +14,7 @@ pub(super) const fn listing_error(error: ListingError) -> VfsError {
         ListingError::IdentityExhausted(_) | ListingError::Allocation | ListingError::CallLimit => {
             VfsError::Busy
         }
+        ListingError::AllocationOverflow => VfsError::OutOfRange,
         ListingError::NotSent(_, cause) | ListingError::Close(_, cause) => not_sent(cause),
         ListingError::NoReply(_, cause) => match cause {
             NoReplyCause::Deadline | NoReplyCause::PeerLost | NoReplyCause::ClockFailed => {

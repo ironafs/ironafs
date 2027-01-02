@@ -7,6 +7,7 @@ use core::mem::size_of;
 use core::time::Duration;
 use ironafs_budget::{Account, Reservation};
 use ironafs_proto::{DataVersion, Decision, FileId, ObjectKind, Operation, Uniquifier, Vnode};
+use ironafs_proto::{VolumeId, directory::DirectoryEntry};
 use ironafs_time::{BootDeadline, BootInstant};
 use ironafs_vfs::{BindingId, ContextId, HandleId, VfsError};
 
@@ -21,7 +22,8 @@ mod combined;
 pub(crate) mod tests;
 
 pub use combined::{
-    CheckedDirectoryStatus, CombinedDirectories, CombinedFillReply, DirectoryLimits, NameAnswer,
+    CheckedDirectoryStatus, CombinedDirectories, CombinedFillReply, DirectoryLimits, FillInput,
+    FixedCombinedDirectories, NameAnswer,
 };
 
 /// Total trial byte allowance, including the fresh comparison buffer.
@@ -90,6 +92,19 @@ pub struct IndexRecord {
 }
 
 impl IndexRecord {
+    /// Reads this entry within the supplied directory bytes.
+    #[must_use]
+    pub fn entry(self, bytes: &[u8], volume: VolumeId) -> Option<DirectoryEntry<'_>> {
+        Some(DirectoryEntry {
+            name: bytes.get(self.range()?)?,
+            id: FileId {
+                volume,
+                vnode: self.vnode,
+                uniquifier: self.uniquifier,
+            },
+        })
+    }
+
     fn range(self) -> Option<core::ops::Range<usize>> {
         if self.length == 0 {
             return None;
@@ -575,6 +590,33 @@ impl<'a> DirectoryStore<'a> {
         let Some(proof) = proof else {
             return ObservationUse::FreshOnly;
         };
+        let Some(slot) = self.open_slot(handle, status, live) else {
+            return ObservationUse::FreshOnly;
+        };
+        let Some(proof) = proof.with_first_send_cap(FIRST_SEND_CAP, live.now) else {
+            return ObservationUse::FreshOnly;
+        };
+        if !proof.matches(live.key, Operation::ReadDirectory, &live.current, live.now)
+            || proof.has_data()
+            || !proof.is_for(status.incarnation, status.version)
+        {
+            return ObservationUse::FreshOnly;
+        }
+        *slot = Some(Open {
+            handle,
+            status,
+            proof,
+            defeated: false,
+        });
+        ObservationUse::Proceed
+    }
+
+    fn open_slot(
+        &mut self,
+        handle: HandleId,
+        status: DirectoryStatus,
+        live: &LiveProofs,
+    ) -> Option<&mut Option<Open>> {
         if self.image_slots == 0
             || !self.has_location()
             || status.key.context != self.context
@@ -584,33 +626,15 @@ impl<'a> DirectoryStore<'a> {
             || !usize::try_from(status.extent).is_ok_and(|length| length <= MAX_IMAGE_BYTES)
             || status.key != live.key
             || !live.open_right
-            || proof.has_data()
-            || !proof.is_for(status.incarnation, status.version)
-        {
-            return ObservationUse::FreshOnly;
-        }
-        let Some(proof) = proof.with_first_send_cap(FIRST_SEND_CAP, live.now) else {
-            return ObservationUse::FreshOnly;
-        };
-        if !proof.matches(live.key, Operation::ReadDirectory, &live.current, live.now)
             || self
                 .opens
                 .iter()
                 .flatten()
                 .any(|open| open.handle == handle)
         {
-            return ObservationUse::FreshOnly;
+            return None;
         }
-        let Some(slot) = self.opens.iter_mut().find(|open| open.is_none()) else {
-            return ObservationUse::FreshOnly;
-        };
-        *slot = Some(Open {
-            handle,
-            status,
-            proof,
-            defeated: false,
-        });
-        ObservationUse::Proceed
+        self.opens.iter_mut().find(|open| open.is_none())
     }
 
     /// Call on handle release, finish, or an unaccepted open. Finish

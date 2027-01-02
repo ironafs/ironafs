@@ -7,8 +7,7 @@ use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
-    const KEEP_ROUTES: bool = true;
-    ironafs_rx_lab::mount::linux::run_mount_program::<KEEP_ROUTES>()
+    ironafs_rx_lab::mount::linux::run_routes_program()
 }
 
 #[cfg(not(target_os = "linux"))]

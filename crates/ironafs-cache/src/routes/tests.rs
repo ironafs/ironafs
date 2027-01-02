@@ -10,6 +10,16 @@ mod qualification;
 use super::*;
 use ironafs_time::{AwakeInstant, Doubt, WallTime};
 
+impl<const N: usize> Routes<'_, '_, N> {
+    pub(crate) fn test_other_serial(&self) -> RouteSerial {
+        RouteSerial(self.store.serial + 1)
+    }
+
+    pub(crate) fn test_combined_mode(&mut self, combined: bool) {
+        self.active.as_mut().unwrap().combined = combined;
+    }
+}
+
 const SECOND: u64 = 1_000_000_000;
 const ROOT: &str = "root";
 const OTHER: &str = "Root.other";
@@ -1714,25 +1724,30 @@ fn ended_pair_from_old_doubt_epoch_does_not_block_newer_hand_off() {
 
 #[test]
 fn checked_entry_values_survive_site_offline_and_reject_malformed_ids() {
-    let reply = ironafs_proto::vl::LookupReply {
-        read_write_id: VolumeId(7),
-        read_only_id: 19,
-        read_write_server: Some(SITE),
-        entry: Err(ironafs_proto::Error {
-            kind: ironafs_proto::ErrorKind::Offline,
-            procedure: ironafs_proto::Procedure::GetEntryByName,
-            field: "site",
-        }),
-    };
+    use ironafs_proto::vl::{Lookup, LookupDiagnostics, Version};
+
+    let mut frame = [0; 1048];
+    frame[3] = b'r';
+    let decoded = Lookup::new(b"r", b"r", Version::ReadWrite)
+        .unwrap()
+        .decode(&frame, &mut LookupDiagnostics::default())
+        .unwrap();
+    assert_eq!(
+        decoded.entry.unwrap_err().kind,
+        ironafs_proto::ErrorKind::Offline
+    );
+
+    let mut reply = decoded;
+    reply.read_write_id = VolumeId(7);
+    reply.read_only_id = 19;
+    reply.read_write_server = Some(SITE);
     assert_eq!(
         RouteValues::from_entry(Some(&reply)).complete(),
         Some((VolumeId(7), VolumeId(19), SITE))
     );
     assert_eq!(RouteValues::from_entry(None), RouteValues::default());
-    let malformed = ironafs_proto::vl::LookupReply {
-        read_write_id: VolumeId(1 << 31),
-        ..reply
-    };
+    let mut malformed = reply;
+    malformed.read_write_id = VolumeId(1 << 31);
     assert_eq!(
         RouteValues::from_entry(Some(&malformed)),
         RouteValues::default()

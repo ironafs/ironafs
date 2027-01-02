@@ -3,9 +3,10 @@
 
 //! Installed and staged images for the combined directory trial.
 
+use alloc::boxed::Box;
 use core::mem::{self, size_of};
 use core::time::Duration;
-use ironafs_budget::Account;
+use ironafs_budget::{Account, Allocation};
 use ironafs_proto::directory::compare_names;
 use ironafs_proto::{Decision, FileId, ObjectKind, Operation};
 use ironafs_time::{BootDeadline, BootInstant};
@@ -18,12 +19,18 @@ use super::{
 };
 use crate::funded::Funded;
 use crate::location::{LOCATION_WORDS, LocationUse};
-use crate::proof::{CacheKey, Fence, Observation, RetainedProof};
+use crate::proof::{CacheKey, Fence, FileProofInput, Observation, RetainedProof};
 use crate::routes::{
     IdentityCheck, LiveRoute, RequestMode, RetainedRoute, RouteError, RouteKey, RouteSerial,
     Routes, is_incarnation_difference,
 };
 use ironafs_budget::Reservation;
+
+#[cfg(test)]
+type LookupFillState = (
+    alloc::vec::Vec<(DirectoryStatus, usize, bool)>,
+    Option<(usize, bool)>,
+);
 
 /// Bounds for the combined directory trial.
 #[derive(Clone, Copy, Debug)]
@@ -126,8 +133,27 @@ pub struct CombinedFillReply<'a> {
     pub index: &'a [IndexRecord],
     /// The request operation's proof from planning and data.
     pub proof: RetainedProof,
+    /// The whole reply's own first-hand-off fence.
+    pub fence: Fence,
     /// The current live facts.
     pub live: LiveProofs,
+}
+
+/// Checked whole-data evidence and optional installation authority.
+#[derive(Clone, Copy, Debug)]
+pub struct FillInput<'a> {
+    /// Status and both decisions from the whole data reply.
+    pub checked: CheckedDirectoryStatus,
+    /// The operation for which the fetch was checked.
+    pub op: Operation,
+    /// The whole reply's data, for comparison even when staging is unavailable.
+    pub bytes: &'a [u8],
+    /// The handle right checked for this page; LOOKUP supplies false.
+    pub open_right: bool,
+    /// Route, request deadline and the planning and data grants.
+    pub offer: (RouteKey<'a>, RouteSerial, BootDeadline, FileProofInput),
+    /// The other operation's independent grants from the same replies.
+    pub other: Option<FileProofInput>,
 }
 
 /// The result of consulting a kept parent directory.
@@ -196,6 +222,46 @@ pub struct CombinedDirectories<'a> {
     pub(in crate::directory) state: DirectoryStore<'a>,
 }
 
+/// Out-of-line storage for one combined directory state and its metadata charge.
+#[derive(Debug)]
+pub struct FixedCombinedDirectories<'a> {
+    storage: Box<[CombinedDirectories<'a>; 1]>,
+    _charge: Allocation<'a>,
+}
+
+impl<'a> FixedCombinedDirectories<'a> {
+    /// Funds the fixed allocation and its directory buffers in the same account.
+    ///
+    /// # Errors
+    /// Refuses invalid limits and unavailable or excess required capacity.
+    pub fn new(
+        account: &'a Account,
+        scope: CacheKey,
+        limits: DirectoryLimits,
+    ) -> Result<Self, VfsError> {
+        let layout = CombinedDirectories::buffer_layout(limits)?;
+        let mut funded = Funded::new(account, 1)?;
+        funded.storage.push(CombinedDirectories::fund(
+            account, scope, limits, layout, 0,
+        )?);
+        let (storage, charge) = funded.into_parts();
+        let storage = storage
+            .into_boxed_slice()
+            .try_into()
+            .map_err(|_| VfsError::Busy)?;
+        Ok(Self {
+            storage,
+            _charge: charge,
+        })
+    }
+
+    /// Borrows the directory state without transferring its storage charge.
+    pub fn directories(&mut self) -> &mut CombinedDirectories<'a> {
+        let [directories] = self.storage.as_mut();
+        directories
+    }
+}
+
 impl<'a> CombinedDirectories<'a> {
     /// Funds comparison room first. Supply the configured volume and reader.
     /// Pressure can leave fewer installed slots available.
@@ -207,6 +273,11 @@ impl<'a> CombinedDirectories<'a> {
         scope: CacheKey,
         limits: DirectoryLimits,
     ) -> Result<Self, VfsError> {
+        let layout = Self::buffer_layout(limits)?;
+        Self::fund(account, scope, limits, layout, size_of::<Self>())
+    }
+
+    fn buffer_layout(limits: DirectoryLimits) -> Result<(usize, usize, usize), VfsError> {
         if limits.images > 2
             || limits.image_bytes > MAX_IMAGE_BYTES
             || limits.records > MAX_INDEX
@@ -229,12 +300,22 @@ impl<'a> CombinedDirectories<'a> {
             .checked_add(index)
             .ok_or(VfsError::OutOfRange)?;
         let room = limits.bytes.checked_sub(fresh).ok_or(VfsError::Busy)?;
+        Ok((room, index, slot))
+    }
+
+    fn fund(
+        account: &'a Account,
+        scope: CacheKey,
+        limits: DirectoryLimits,
+        (room, index, slot): (usize, usize, usize),
+        local_metadata: usize,
+    ) -> Result<Self, VfsError> {
         let mut state = DirectoryStore::fund_fresh(
             account,
             scope.context,
             scope.binding,
             limits.image_bytes,
-            metadata,
+            local_metadata,
             0,
         )?;
         let mut spare = [None, None];
@@ -276,36 +357,95 @@ impl<'a> CombinedDirectories<'a> {
     /// last time for dependent work.
     /// The caller handles special names and crossings before selection.
     /// Each lookup scans at most 1,600 checked index records.
+    ///
+    /// # Errors
+    /// A refused request or failed borrow supplies no name answer.
     pub fn kept_name(
+        &mut self,
+        incarnation: u64,
+        name: &Name,
+        key: CacheKey,
+        routes: &mut Routes<'_, '_, 1>,
+        at: &LiveRoute,
+        deadline: BootDeadline,
+    ) -> Result<NameAnswer<'_>, VfsError> {
+        let mut request = routes.combined_request()?;
+        let Some(route) = request.preview_route(key, at, deadline)? else {
+            return Ok(NameAnswer::AskFresh);
+        };
+        let live = at
+            .live_proofs(key, true, Some(route))
+            .ok_or(VfsError::Stale)?;
+        self.select_name(
+            incarnation,
+            name,
+            &live,
+            Some(route.serial),
+            Self::read_name,
+            || {
+                request
+                    .retained_route(route.serial, at, deadline)
+                    .map(|_| ())
+            },
+        )
+    }
+
+    fn read_name(image: &Image<'_>, name: &Name) -> Result<Option<FileId>, VfsError> {
+        for record in &image.index.storage {
+            let candidate = record
+                .entry(&image.bytes.storage, image.status.key.file.volume)
+                .ok_or(VfsError::Stale)?;
+            if compare_names(candidate.name, name.as_bytes()).is_eq() {
+                return Ok(Some(candidate.id));
+            }
+        }
+        Ok(None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kept_name_with(
         &mut self,
         incarnation: u64,
         name: &Name,
         live: &LiveProofs,
     ) -> NameAnswer<'_> {
-        self.name_with(incarnation, name, live, |image, name| {
-            for record in &image.index.storage {
-                let candidate = image.bytes.storage.get(record.range()?)?;
-                if compare_names(candidate, name.as_bytes()).is_eq() {
-                    return Some(Some(FileId {
-                        volume: live.key.file.volume,
-                        vnode: record.vnode,
-                        uniquifier: record.uniquifier,
-                    }));
-                }
-            }
-            Some(None)
-        })
+        self.name_with(incarnation, name, live, Self::read_name)
     }
 
+    #[cfg(test)]
     pub(in crate::directory) fn name_with(
         &mut self,
         incarnation: u64,
         name: &Name,
         live: &LiveProofs,
-        read: impl Fn(&Image<'_>, &Name) -> Option<Option<FileId>>,
+        read: impl Fn(&Image<'_>, &Name) -> Result<Option<FileId>, VfsError>,
     ) -> NameAnswer<'_> {
+        self.select_name(incarnation, name, live, None, read, || Ok(()))
+            .unwrap_or(NameAnswer::AskFresh)
+    }
+
+    #[cfg(test)]
+    pub(in crate::directory) fn name_with_borrow(
+        &mut self,
+        incarnation: u64,
+        name: &Name,
+        live: &LiveProofs,
+        borrow: impl FnOnce() -> Result<(), VfsError>,
+    ) -> Result<NameAnswer<'_>, VfsError> {
+        self.select_name(incarnation, name, live, None, Self::read_name, borrow)
+    }
+
+    fn select_name(
+        &mut self,
+        incarnation: u64,
+        name: &Name,
+        live: &LiveProofs,
+        serial: Option<RouteSerial>,
+        read: impl Fn(&Image<'_>, &Name) -> Result<Option<FileId>, VfsError>,
+        borrow: impl FnOnce() -> Result<(), VfsError>,
+    ) -> Result<NameAnswer<'_>, VfsError> {
         if self.name.is_some() || self.work.is_some() || !self.state.has_location() {
-            return NameAnswer::AskFresh;
+            return Ok(NameAnswer::AskFresh);
         }
         let Some((slot, image, proof)) =
             self.state
@@ -320,20 +460,22 @@ impl<'a> CombinedDirectories<'a> {
                         incarnation,
                         live,
                     )
+                    .filter(|proof| serial.is_none() || proof.route_serial() == serial)
                     .map(|proof| (slot, image, proof))
                 })
         else {
-            return NameAnswer::AskFresh;
+            return Ok(NameAnswer::AskFresh);
         };
-        let Some(result) = read(image, name) else {
-            return NameAnswer::AskFresh;
+        let Ok(result) = read(image, name) else {
+            return Ok(NameAnswer::AskFresh);
         };
         let mut bytes = [0; MAX_NAME_BYTES];
         let length = name.as_bytes().len();
         let Some(dst) = bytes.get_mut(..length) else {
-            return NameAnswer::AskFresh;
+            return Ok(NameAnswer::AskFresh);
         };
         dst.copy_from_slice(name.as_bytes());
+        borrow()?;
         self.name = Some(HeldName {
             slot,
             bytes,
@@ -345,18 +487,55 @@ impl<'a> CombinedDirectories<'a> {
             child_route: None,
         });
         let end = proof.live_bound(&live.current);
-        result.map_or(NameAnswer::Absent(proof, end), |file| {
+        Ok(result.map_or(NameAnswer::Absent(proof, end), |file| {
             NameAnswer::Found(file, end)
-        })
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_child_location(&self) -> Option<bool> {
+        let held = self.name.as_ref()?;
+        held.status.map(|_| held.location.is_some())
+    }
+
+    /// Rechecks the parent, component and exact selected identity or absence.
+    #[must_use]
+    pub fn check_selection(
+        &self,
+        incarnation: u64,
+        name: &Name,
+        live: &LiveProofs,
+        expected: Option<FileId>,
+    ) -> bool {
+        self.check_selection_bytes(incarnation, name.as_bytes(), live, expected)
+    }
+
+    /// Rechecks the exact selected component from the owner's bounded request storage.
+    #[must_use]
+    pub fn check_selection_bytes(
+        &self,
+        incarnation: u64,
+        name: &[u8],
+        live: &LiveProofs,
+        expected: Option<FileId>,
+    ) -> bool {
+        self.name
+            .as_ref()
+            .is_some_and(|held| held.child == expected)
+            && self.check_name_bytes(incarnation, name, live)
     }
 
     /// Rechecks the held parent and exact name against the latest live proof.
     /// The owner also checks any fresh child status before publication.
     #[must_use]
     pub fn check_name(&self, incarnation: u64, name: &Name, live: &LiveProofs) -> bool {
+        self.check_name_bytes(incarnation, name.as_bytes(), live)
+    }
+
+    fn check_name_bytes(&self, incarnation: u64, name: &[u8], live: &LiveProofs) -> bool {
         self.state.has_location()
             && self.name.as_ref().is_some_and(|held| {
-                held.bytes.get(..held.length) == Some(name.as_bytes())
+                held.bytes.get(..held.length) == Some(name)
                     && self.parent_proof(held, incarnation, live).is_some()
             })
     }
@@ -546,14 +725,43 @@ impl<'a> CombinedDirectories<'a> {
         live: &LiveRoute,
         deadline: BootDeadline,
     ) -> Result<Option<RouteSerial>, RouteError> {
-        let result = routes
-            .combined_request()
-            .map_err(RouteError::Request)?
-            .select(key, identity, live, deadline);
+        let mut request = routes.combined_request().map_err(RouteError::Request)?;
+        let result = request.select(key, identity, live, deadline);
         if is_incarnation_difference(&result) {
             self.retire(routes);
         }
         result
+    }
+
+    /// Checks an ended borrow for the sealed retirement refusal alone.
+    ///
+    /// # Errors
+    /// Deadline and Closing precede stale evidence.
+    pub fn check_retired_borrow(
+        &self,
+        routes: &mut Routes<'_, '_, 1>,
+        key: RouteKey<'_>,
+        serial: RouteSerial,
+        expected_527: Option<Fence>,
+        at: &LiveRoute,
+        deadline: BootDeadline,
+    ) -> Result<BootDeadline, VfsError> {
+        routes.check_retired_borrow(key, serial, expected_527, at, deadline, self.state.retired)
+    }
+
+    /// Checks the request's borrow, if any, after the deciding prefix retired the volume.
+    ///
+    /// # Errors
+    /// Refuses a missing deciding borrow or an ended borrow whose evidence no longer holds.
+    pub fn check_retired_request(
+        &self,
+        routes: &mut Routes<'_, '_, 1>,
+        key: RouteKey<'_>,
+        prefix: (Fence, Option<RouteSerial>),
+        at: &LiveRoute,
+        deadline: BootDeadline,
+    ) -> Result<Option<BootDeadline>, VfsError> {
+        routes.check_retired_request(key, prefix, at, deadline, self.state.retired)
     }
 
     /// Supplies checked location evidence under the listing store's rules.
@@ -584,29 +792,84 @@ impl<'a> CombinedDirectories<'a> {
         handle: HandleId,
         checked: CheckedDirectoryStatus,
         routes: &mut Routes<'_, '_, 1>,
-        proof: Option<RetainedProof>,
-        live: &LiveProofs,
+        fence: Fence,
+        at: &LiveRoute,
+        offer: Option<(RouteKey<'_>, RouteSerial, BootDeadline, FileProofInput)>,
     ) -> ObservationUse {
+        match self.observe_open(routes, checked, fence) {
+            ObservationUse::Proceed => {}
+            result => return result,
+        }
         let status = checked.status;
-        let proof = proof
-            .filter(|_| {
-                self.in_scope(status.key)
-                    && self.state.opens.iter().flatten().count() < self.limits.opens
-                    && usize::try_from(status.extent).is_ok_and(|n| n <= self.limits.image_bytes)
-            })
-            .and_then(|proof| proof.with_first_send_cap(self.limits.first_send, live.now));
-        let result = self.observe_status(
+        let Some(offer @ (_, _, _, file)) = offer else {
+            return ObservationUse::FreshOnly;
+        };
+        let Some(mut live) = Self::fill_facts(
+            routes,
+            fence,
+            at,
+            &offer,
+            checked.listing == Decision::Granted,
+        ) else {
+            return ObservationUse::FreshOnly;
+        };
+        if !self.open_room(status)
+            || self.state.open_slot(handle, status, &live).is_none()
+            || file.data.is_some()
+        {
+            return ObservationUse::FreshOnly;
+        }
+        let Some(proof) = self.bind_offer(
             routes,
             checked,
             Operation::ReadDirectory,
-            live.current.fence,
-        );
+            at,
+            offer,
+            &mut live,
+        ) else {
+            return ObservationUse::FreshOnly;
+        };
+        self.state.keep_open(handle, status, Some(&proof), &live)
+    }
+
+    fn observe_open(
+        &mut self,
+        routes: &mut Routes<'_, '_, 1>,
+        checked: CheckedDirectoryStatus,
+        fence: Fence,
+    ) -> ObservationUse {
+        let result = self.observe_status(routes, checked, Operation::ReadDirectory, fence);
         if result != ObservationUse::Retire && checked.listing != Decision::Granted {
             return ObservationUse::Reject(VfsError::Access);
         }
+        result
+    }
+
+    fn open_room(&self, status: DirectoryStatus) -> bool {
+        self.in_scope(status.key)
+            && self.state.opens.iter().flatten().count() < self.limits.opens
+            && usize::try_from(status.extent).is_ok_and(|n| n <= self.limits.image_bytes)
+    }
+
+    /// Exercises open admission with proofs already built by the pure models.
+    #[cfg(test)]
+    pub(crate) fn admit_open_with(
+        &mut self,
+        handle: HandleId,
+        checked: CheckedDirectoryStatus,
+        routes: &mut Routes<'_, '_, 1>,
+        fence: Fence,
+        proof: Option<&RetainedProof>,
+        live: &LiveProofs,
+    ) -> ObservationUse {
+        let result = self.observe_open(routes, checked, fence);
         if result != ObservationUse::Proceed {
             return result;
         }
+        let status = checked.status;
+        let proof = proof
+            .filter(|_| fence == live.current.fence && self.open_room(status))
+            .and_then(|proof| proof.with_first_send_cap(self.limits.first_send, live.now));
         self.state.keep_open(handle, status, proof.as_ref(), live)
     }
 
@@ -618,31 +881,94 @@ impl<'a> CombinedDirectories<'a> {
         self.state.has_location() && self.state.open(handle, live).is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_open_keys(&self) -> impl Iterator<Item = (HandleId, CacheKey)> + '_ {
+        self.state
+            .opens
+            .iter()
+            .flatten()
+            .map(|open| (open.handle, open.status.key))
+    }
+
+    /// Rechecks provisional open retention under the checked handle right.
+    /// The optional offer supplies no borrow or new bound for the answer.
+    pub fn check_offered_open(
+        &self,
+        handle: HandleId,
+        routes: &mut Routes<'_, '_, 1>,
+        offer: (RouteKey<'_>, RouteSerial, CacheKey),
+        at: &LiveRoute,
+        deadline: BootDeadline,
+        right: Option<HandleId>,
+    ) -> bool {
+        Self::offered_proof_facts(routes, offer, at, deadline, right == Some(handle))
+            .is_some_and(|live| self.check_open(handle, &live))
+    }
+
     /// Reserves an installed listing image for a Start. Its age and any
     /// previous snapshot stay in place until the owner settles the reply.
-    #[must_use]
-    pub fn begin_page_reuse(&mut self, handle: HandleId, live: &LiveProofs) -> bool {
+    ///
+    /// # Errors
+    /// A refused request or failed borrow supplies no Start reservation.
+    pub fn begin_page_reuse(
+        &mut self,
+        handle: HandleId,
+        key: CacheKey,
+        open_right: bool,
+        routes: &mut Routes<'_, '_, 1>,
+        at: &LiveRoute,
+        deadline: BootDeadline,
+    ) -> Result<bool, VfsError> {
+        let mut request = routes.combined_request()?;
+        let Some(route) = request.preview_route(key, at, deadline)? else {
+            return Ok(false);
+        };
+        let live = at
+            .live_proofs(key, open_right, Some(route))
+            .ok_or(VfsError::Stale)?;
+        let serial = route.serial;
+        let Some(pin) = self.reuse_pin(handle, &live, Some(serial)) else {
+            return Ok(false);
+        };
+        request.retained_route(serial, at, deadline)?;
+        self.reserve_reuse(pin);
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_page_reuse_with(&mut self, handle: HandleId, live: &LiveProofs) -> bool {
+        let Some(pin) = self.reuse_pin(handle, live, None) else {
+            return false;
+        };
+        self.reserve_reuse(pin);
+        true
+    }
+
+    fn reuse_pin(
+        &self,
+        handle: HandleId,
+        live: &LiveProofs,
+        serial: Option<RouteSerial>,
+    ) -> Option<Pin> {
         if self.name.is_some()
             || self.work.is_some()
             || self.state.pin_target(handle, self.limits.pins).is_none()
         {
-            return false;
+            return None;
         }
-        let Some(pin) = self
-            .state
+        self.state
             .images
             .iter()
             .enumerate()
             .map(|(slot, _)| Pin { handle, slot })
-            .find(|&pin| self.page_image(pin, live).is_some())
-        else {
-            return false;
-        };
+            .find(|&pin| self.page_image(pin, live, serial).is_some())
+    }
+
+    fn reserve_reuse(&mut self, pin: Pin) {
         self.work = Some(Work::Reuse {
             pin,
             claimed: false,
         });
-        true
     }
 
     /// Applies the checked planning or whole-fetch evidence for one
@@ -677,11 +1003,26 @@ impl<'a> CombinedDirectories<'a> {
             && self.begin_fill(open.status, Some(handle), live)
     }
 
+    /// Reserves a fresh Start fill using the qualifying route without borrowing it.
+    pub fn begin_offered_page_fill(
+        &mut self,
+        handle: HandleId,
+        routes: &mut Routes<'_, '_, 1>,
+        offer: (RouteKey<'_>, RouteSerial, CacheKey),
+        at: &LiveRoute,
+        deadline: BootDeadline,
+        right: Option<HandleId>,
+    ) -> bool {
+        let open_right = right == Some(handle);
+        Self::offered_proof_facts(routes, offer, at, deadline, open_right)
+            .is_some_and(|live| self.begin_page_fill(handle, &live))
+    }
+
     /// Borrows a Start page only while the open and image proofs both hold.
     #[must_use]
     pub fn staged_page(&self, live: &LiveProofs) -> Option<ImageView<'_>> {
         if let Some(Work::Reuse { pin, .. }) = self.work {
-            return self.page_image(pin, live);
+            return self.page_image(pin, live, None);
         }
         let Some(Work::Staged(staged)) = &self.work else {
             return None;
@@ -697,27 +1038,76 @@ impl<'a> CombinedDirectories<'a> {
     }
 
     /// Checks a pinned snapshot, including at EOF. EOF leaves its pin.
-    #[must_use]
-    pub fn local_page(&self, handle: HandleId, live: &LiveProofs) -> LocalPage<'_> {
+    ///
+    /// # Errors
+    /// A refused request or failed borrow supplies no local page.
+    pub fn local_page(
+        &self,
+        handle: HandleId,
+        key: CacheKey,
+        open_right: bool,
+        routes: &mut Routes<'_, '_, 1>,
+        at: &LiveRoute,
+        deadline: BootDeadline,
+    ) -> Result<LocalPage<'_>, VfsError> {
+        let mut request = routes.combined_request()?;
+        let route = request.preview_route(key, at, deadline)?;
+        let Some(pin) = self.state.pin(handle) else {
+            return Ok(LocalPage::Stale);
+        };
+        let Some(route) = route else {
+            return Ok(LocalPage::Revalidate);
+        };
+        let live = at
+            .live_proofs(key, open_right, Some(route))
+            .ok_or(VfsError::Stale)?;
+        let Some(page) = self.page_image(pin, &live, Some(route.serial)) else {
+            return Ok(LocalPage::Revalidate);
+        };
+        let held = request.retained_route(route.serial, at, deadline)?;
+        Ok(LocalPage::Page(ImageView {
+            end: page.end.min(held.end()),
+            ..page
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn local_page_with(&self, handle: HandleId, live: &LiveProofs) -> LocalPage<'_> {
         let Some(pin) = self.state.pin(handle) else {
             return LocalPage::Stale;
         };
-        self.page_image(pin, live)
+        self.page_image(pin, live, None)
             .map_or(LocalPage::Revalidate, LocalPage::Page)
     }
 
-    fn page_image(&self, pin: Pin, live: &LiveProofs) -> Option<ImageView<'_>> {
+    /// Whether the handle still owns a snapshot pin, regardless of proof expiry.
+    #[must_use]
+    pub fn has_pin(&self, handle: HandleId) -> bool {
+        self.state.pin(handle).is_some()
+    }
+
+    fn page_image(
+        &self,
+        pin: Pin,
+        live: &LiveProofs,
+        serial: Option<RouteSerial>,
+    ) -> Option<ImageView<'_>> {
         self.state.has_location().then_some(())?;
         let open = self.state.open(pin.handle, live)?;
         let image = self
             .state
             .image(pin.slot)
             .filter(|image| image.status == open.status)?;
-        let grant = if image.eligible(open, live) {
+        let on_route = |proof: &RetainedProof| {
+            serial.is_none_or(|serial| proof.route_serial() == Some(serial))
+        };
+        on_route(&open.proof).then_some(())?;
+        let grant = if image.eligible(open, live) && on_route(&image.proof) {
             &image.proof
         } else {
             self.other.get(pin.slot)?.as_ref().filter(|proof| {
-                proof.matches(live.key, Operation::ReadDirectory, &live.current, live.now)
+                on_route(proof)
+                    && proof.matches(live.key, Operation::ReadDirectory, &live.current, live.now)
             })?
         };
         Some(ImageView {
@@ -726,15 +1116,15 @@ impl<'a> CombinedDirectories<'a> {
         })
     }
 
-    /// Ends the handle's retained open and snapshot.
-    pub fn release(&mut self, handle: HandleId, routes: &mut Routes<'_, '_, 1>, live: &LiveRoute) {
+    /// Ends the handle's retained open, fill work and pin. The next sampled
+    /// maintenance turn checks whether any holders of the location record remain.
+    pub fn release_handle(&mut self, handle: HandleId) {
         if matches!(&self.work, Some(Work::Fetch(fill) | Work::Staged(Staged { fill, .. })) if fill.handle == Some(handle))
             || matches!(self.work, Some(Work::Reuse { pin, .. }) if pin.handle == handle)
         {
             self.discard_fill();
         }
         self.state.release_open(handle);
-        self.clear_unused_location(routes, live);
     }
 
     /// Ends a pin when its snapshot ends or an accepted fresh Start replaces it.
@@ -774,11 +1164,14 @@ impl<'a> CombinedDirectories<'a> {
     pub fn end_request(
         &mut self,
         routes: &mut Routes<'a, '_, 1>,
-        live: &LiveRoute,
+        live: Option<&LiveRoute>,
     ) -> Option<Reservation<'a>> {
+        routes.combined_request().ok()?;
         self.discard_fill();
         let fresh = routes.finish_request();
-        self.clear_unused_location(routes, live);
+        if let Some(live) = live {
+            self.clear_unused_location(routes, live);
+        }
         // The finding request could not start a new location record.
         self.state.retired = false;
         fresh
@@ -1013,11 +1406,11 @@ impl<'a> CombinedDirectories<'a> {
         entry_count: usize,
         other: Option<RetainedProof>,
     ) -> ObservationUse {
-        let Some(Work::Fetch(fill)) = self.work.take_if(|work| matches!(work, Work::Fetch(_)))
-        else {
-            return ObservationUse::FreshOnly;
+        let operation = match self.work {
+            Some(Work::Fetch(fill)) => fill.operation(),
+            _ => reply.proof.operation(),
         };
-        let operation = fill.operation();
+        let fence = reply.fence;
         let result = self.observe(
             routes,
             reply.checked,
@@ -1027,86 +1420,372 @@ impl<'a> CombinedDirectories<'a> {
                 length: reply.length,
             },
             operation,
-            reply.live.current.fence,
+            fence,
             None,
         );
+        let fill = self.take_fetch();
         if result != ObservationUse::Proceed {
             return result;
         }
-        if fill.comparison_lost
-            || fill.plan != reply.checked.status
-            || reply.live.key != fill.plan.key
-        {
+        let Some((fill, slot)) = self.fill_destination(
+            routes,
+            fill,
+            reply.checked.status,
+            operation,
+            fence,
+            &reply.live,
+        ) else {
             return ObservationUse::FreshOnly;
-        }
+        };
         let Some(proof) =
             fill.plan
                 .data_proof(&reply.proof, operation, &reply.live, self.limits.first_send)
         else {
             return ObservationUse::FreshOnly;
         };
-        if fill
-            .handle
-            .is_some_and(|handle| self.state.open(handle, &reply.live).is_none())
-            || reply.index.len() != entry_count
-            || entry_count > self.limits.records
-            || !reply.index.iter().all(|record| record.fits(reply.length))
-        {
+        let other = other
+            .filter(|other| {
+                other.route_serial() == proof.route_serial()
+                    && Self::other_granted(reply.checked, operation, other.operation())
+            })
+            .and_then(|other| {
+                fill.plan.data_proof(
+                    &other,
+                    other.operation(),
+                    &reply.live,
+                    self.limits.first_send,
+                )
+            });
+        if !self.stage_index(
+            entry_count,
+            reply.length,
+            reply.index.iter().copied().map(Some),
+        ) {
             return ObservationUse::FreshOnly;
         }
-        let Some(slot) =
-            self.state
-                .fill_slot(fill.plan, &reply.live, true, &self.other, Some(routes))
+        self.keep_fill(fill, slot, reply.length, &proof, other.as_ref())
+    }
+
+    /// Observes the whole reply even when no candidate can be installed.
+    /// The producer supplies a complete validated index in directory order.
+    /// A refused candidate leaves the independently checked fresh bytes usable.
+    pub fn stage_fill_from<I: Iterator<Item = Option<IndexRecord>>>(
+        &mut self,
+        routes: &mut Routes<'_, '_, 1>,
+        reply: FillInput<'_>,
+        fence: Fence,
+        at: &LiveRoute,
+        make_index: impl FnOnce() -> Option<(usize, I)>,
+    ) -> ObservationUse {
+        let result = self.observe_fetch(routes, reply.checked, reply.op, fence, reply.bytes);
+        let fill = self.take_fetch();
+        if result != ObservationUse::Proceed {
+            return result;
+        }
+        let (key, serial, deadline, grants) = reply.offer;
+        let Some(mut live) = Self::fill_facts(routes, fence, at, &reply.offer, reply.open_right)
         else {
             return ObservationUse::FreshOnly;
         };
-        let Some(staging) = self.staging.as_mut() else {
+        let length = reply.bytes.len();
+        if self.state.fresh.storage.get(..length) != Some(reply.bytes)
+            || deadline.has_passed(live.now)
+            || grants.data.is_none()
+            || !Self::file_grants(&grants, reply.checked, reply.op, &live)
+        {
+            return ObservationUse::FreshOnly;
+        }
+        let Some((fill, slot)) =
+            self.fill_destination(routes, fill, reply.checked.status, reply.op, fence, &live)
+        else {
             return ObservationUse::FreshOnly;
         };
-        staging.storage.clear();
-        staging.storage.extend_from_slice(reply.index);
-        let other = other.and_then(|proof| {
-            let other_operation = proof.operation();
-            if other_operation == operation
-                || reply.checked.decision(other_operation) != Decision::Granted
-                || !matches!(
-                    other_operation,
-                    Operation::Lookup | Operation::ReadDirectory
+        if !make_index().is_some_and(|(count, index)| self.stage_index(count, length, index)) {
+            return ObservationUse::FreshOnly;
+        }
+        let Some(proof) =
+            self.bind_offer(routes, reply.checked, reply.op, at, reply.offer, &mut live)
+        else {
+            self.discard_fill();
+            return ObservationUse::FreshOnly;
+        };
+        let other = reply
+            .other
+            .filter(|other| {
+                Self::other_granted(reply.checked, reply.op, other.operation)
+                    && other.status.observation == grants.status.observation
+                    && other.data.map(|grant| grant.observation)
+                        == grants.data.map(|grant| grant.observation)
+            })
+            .and_then(|other| {
+                self.bind_offer(
+                    routes,
+                    reply.checked,
+                    other.operation,
+                    at,
+                    (key, serial, deadline, other),
+                    &mut live,
                 )
-            {
-                return None;
-            }
-            fill.plan
-                .data_proof(&proof, other_operation, &reply.live, self.limits.first_send)
-        });
+            });
+        self.keep_fill(fill, slot, length, &proof, other.as_ref())
+    }
+
+    fn other_granted(
+        checked: CheckedDirectoryStatus,
+        primary: Operation,
+        other: Operation,
+    ) -> bool {
+        other != primary && checked.decision(other) == Decision::Granted
+    }
+
+    fn take_fetch(&mut self) -> Option<Fill> {
+        match self.work.take_if(|work| matches!(work, Work::Fetch(_))) {
+            Some(Work::Fetch(fill)) => Some(fill),
+            _ => None,
+        }
+    }
+
+    fn fill_destination(
+        &self,
+        routes: &Routes<'_, '_, 1>,
+        fill: Option<Fill>,
+        status: DirectoryStatus,
+        operation: Operation,
+        fence: Fence,
+        live: &LiveProofs,
+    ) -> Option<(Fill, usize)> {
+        let fill = fill?;
+        if fill.comparison_lost
+            || fill.plan != status
+            || fill.operation() != operation
+            || live.key != status.key
+            || fence != live.current.fence
+            || !self.state.has_location()
+            || self.state.age.checked_add(1).is_none()
+            || self.staging.is_none()
+            || fill.handle.is_some_and(|handle| {
+                self.state.open(handle, live).is_none()
+                    || self.state.pin_target(handle, self.limits.pins).is_none()
+            })
+        {
+            return None;
+        }
+        let slot = self
+            .state
+            .fill_slot(status, live, true, &self.other, Some(routes))?;
+        Some((fill, slot))
+    }
+
+    fn fill_facts(
+        routes: &mut Routes<'_, '_, 1>,
+        fence: Fence,
+        at: &LiveRoute,
+        (key, serial, deadline, file): &(RouteKey<'_>, RouteSerial, BootDeadline, FileProofInput),
+        open_right: bool,
+    ) -> Option<LiveProofs> {
+        if fence != at.fence {
+            return None;
+        }
+        Self::offered_proof_facts(routes, (*key, *serial, file.key), at, *deadline, open_right)
+    }
+
+    fn offered_proof_facts(
+        routes: &mut Routes<'_, '_, 1>,
+        (key, serial, file): (RouteKey<'_>, RouteSerial, CacheKey),
+        at: &LiveRoute,
+        deadline: BootDeadline,
+        open_right: bool,
+    ) -> Option<LiveProofs> {
+        let (route, _) = routes
+            .combined_request()
+            .ok()?
+            .preview_binding_route(key, serial, at, deadline, file)
+            .ok()?;
+        at.live_proofs(file, open_right, Some(route))
+    }
+
+    fn capped_file(&self, mut file: FileProofInput) -> FileProofInput {
+        file.first_send_cap = file.first_send_cap.min(self.limits.first_send);
+        file
+    }
+
+    fn file_grants(
+        file: &FileProofInput,
+        checked: CheckedDirectoryStatus,
+        operation: Operation,
+        live: &LiveProofs,
+    ) -> bool {
+        file.key == checked.status.key
+            && file.operation == operation
+            && checked.decision(operation) == Decision::Granted
+            && [Some(file.status), file.data]
+                .into_iter()
+                .flatten()
+                .all(|grant| {
+                    grant.incarnation == checked.status.incarnation
+                        && grant.version == checked.status.version
+                        && grant.decision == Decision::Granted
+                        && grant.observation.fence == live.current.fence
+                })
+    }
+
+    fn bind_offer(
+        &self,
+        routes: &mut Routes<'_, '_, 1>,
+        checked: CheckedDirectoryStatus,
+        operation: Operation,
+        at: &LiveRoute,
+        (key, serial, deadline, file): (RouteKey<'_>, RouteSerial, BootDeadline, FileProofInput),
+        live: &mut LiveProofs,
+    ) -> Option<RetainedProof> {
+        if !Self::file_grants(&file, checked, operation, live) {
+            return None;
+        }
+        let file = self.capped_file(file);
+        let (proof, route) = routes
+            .combined_request()
+            .ok()?
+            .bind_with_route(key, serial, at, deadline, &file)
+            .ok()?;
+        live.current.route = Some(route);
+        Some(proof)
+    }
+
+    fn stage_index(
+        &mut self,
+        count: usize,
+        length: usize,
+        mut index: impl Iterator<Item = Option<IndexRecord>>,
+    ) -> bool {
+        let Some(staging) = &mut self.staging else {
+            return false;
+        };
+        staging.storage.clear();
+        if count > staging.storage.capacity() {
+            return false;
+        }
+        let complete = (0..count).all(|_| {
+            let Some(record) = index.next().flatten().filter(|record| record.fits(length)) else {
+                return false;
+            };
+            staging.storage.push(record);
+            true
+        }) && index.next().is_none();
+        if !complete {
+            staging.storage.clear();
+        }
+        complete
+    }
+
+    fn keep_fill(
+        &mut self,
+        fill: Fill,
+        slot: usize,
+        length: usize,
+        proof: &RetainedProof,
+        other: Option<&RetainedProof>,
+    ) -> ObservationUse {
         self.work = Some(Work::Staged(Staged {
             fill,
             slot,
-            length: reply.length,
-            proof,
-            other,
+            length,
+            proof: *proof,
+            other: other.copied(),
             claimed: false,
         }));
         ObservationUse::Proceed
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_lookup_fill(&self) -> LookupFillState {
+        let images = self
+            .state
+            .images
+            .iter()
+            .zip(&self.other)
+            .filter_map(|(image, other)| {
+                let image = image.as_ref()?;
+                Some((image.status, image.index.storage.len(), other.is_some()))
+            })
+            .collect();
+        let staged = match (&self.work, &self.staging) {
+            (Some(Work::Staged(staged)), Some(index)) => {
+                Some((index.storage.len(), staged.claimed))
+            }
+            _ => None,
+        };
+        (images, staged)
+    }
+
+    /// Rechecks the candidate at a live sample without claiming it.
+    #[must_use]
+    pub fn fill_live(&self, live: &LiveProofs) -> bool {
+        match &self.work {
+            Some(Work::Reuse { pin, .. }) => self.page_image(*pin, live, None).is_some(),
+            Some(Work::Staged(staged)) => self.staged_live(staged, live),
+            _ => false,
+        }
+    }
+
+    /// Rechecks an optional fresh fill against its offered route. This does
+    /// not borrow the route or shorten the checked answer's bound.
+    pub fn check_offered_fill(
+        &mut self,
+        routes: &mut Routes<'_, '_, 1>,
+        offer: (RouteKey<'_>, RouteSerial, CacheKey),
+        at: &LiveRoute,
+        deadline: BootDeadline,
+        claim: bool,
+    ) -> bool {
+        Self::offered_proof_facts(routes, offer, at, deadline, false).is_some_and(|live| {
+            if claim {
+                self.check_fill(&live)
+            } else {
+                self.fill_live(&live)
+            }
+        })
+    }
+
+    /// Rechecks a Start with its checked handle right and returns the earlier open or image end.
+    pub fn check_offered_page(
+        &mut self,
+        routes: &mut Routes<'_, '_, 1>,
+        offer: (RouteKey<'_>, RouteSerial, CacheKey),
+        at: &LiveRoute,
+        deadline: BootDeadline,
+        right: Option<HandleId>,
+        claim: bool,
+    ) -> Option<BootDeadline> {
+        let handle = match &self.work {
+            Some(Work::Staged(staged)) => staged.fill.handle,
+            _ => None,
+        };
+        let live = Self::offered_proof_facts(
+            routes,
+            offer,
+            at,
+            deadline,
+            handle.is_some() && handle == right,
+        )?;
+        let end = self.staged_page(&live)?.end();
+        (!claim || self.check_fill(&live)).then_some(end)
+    }
+
     /// Checks the staged proof and reservation with the final live sample.
     /// The owner also checks the deciding reply and performs the full claim.
     pub fn check_fill(&mut self, live: &LiveProofs) -> bool {
-        if let Some(Work::Reuse { pin, .. }) = self.work {
-            let claimed = self.page_image(pin, live).is_some();
-            self.work = Some(Work::Reuse { pin, claimed });
-            return claimed;
-        }
-        let Some(Work::Staged(staged)) = &self.work else {
-            return false;
-        };
-        let claimed = self.staged_live(staged, live);
-        if let Some(Work::Staged(staged)) = &mut self.work {
-            staged.claimed = claimed;
-            staged.other = staged.other.filter(|proof| {
-                proof.matches(live.key, proof.operation(), &live.current, live.now)
-            });
+        let claimed = self.fill_live(live);
+        match &mut self.work {
+            Some(Work::Reuse {
+                claimed: accepted, ..
+            }) => *accepted = claimed,
+            Some(Work::Staged(staged)) => {
+                staged.claimed = claimed;
+                staged.other = staged.other.filter(|proof| {
+                    proof.matches(live.key, proof.operation(), &live.current, live.now)
+                });
+            }
+            _ => {}
         }
         claimed
     }

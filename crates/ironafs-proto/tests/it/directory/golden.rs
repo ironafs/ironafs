@@ -11,7 +11,7 @@ use ironafs_proto::directory::{
     BUDGET, DecodeTrace, DirError, DirErrorKind, DirLocation, Directory,
 };
 
-use super::builder::{OWN, bucket, entry, head, next, pages, put, word};
+use super::builder::{OWN, bucket, entry, head, name_at, next, pages, put, word};
 use crate::support::capture;
 
 #[test]
@@ -20,6 +20,7 @@ fn decode_accepts_empty_page_and_unlinked_records() {
     put(&mut bytes, 13, 65535, b"/", 1, 1);
     let directory = Directory::decode(&bytes, OWN, false).unwrap();
     assert_eq!(directory.entries().next(), None);
+    assert_eq!(directory.indexed_entries().next(), None);
     assert_eq!(directory.lookup(b"a"), Ok(None));
 }
 
@@ -121,7 +122,8 @@ fn decode_reads_full_names_through_the_255_octet_cap() {
         vec![b'e'; 51],
         vec![b'd'; NAME_MAX],
     ];
-    for (record, name) in [13, 14, 16, 18, 20, 65].into_iter().zip(&names) {
+    let records = [13, 14, 16, 18, 20, 65];
+    for (record, name) in records.into_iter().zip(&names) {
         entry(&mut bytes, record, name, 7, 9);
     }
     let decoded = Directory::decode(&bytes, OWN, false).unwrap();
@@ -136,6 +138,21 @@ fn decode_reads_full_names_through_the_255_octet_cap() {
         decoded.lookup(&names[5]).unwrap().unwrap().id,
         fid(17, 7, 9)
     );
+    let indexed = decoded
+        .indexed_entries()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(indexed.len(), decoded.entry_count());
+    for (((entry, offset), record), listed) in
+        indexed.into_iter().zip(records).zip(decoded.entries())
+    {
+        assert_eq!(entry, listed);
+        let offset = usize::try_from(offset).unwrap();
+        assert_eq!(offset, name_at(record));
+        let length = usize::from(u16::try_from(entry.name.len()).unwrap());
+        assert_eq!(&bytes[offset..offset + length], entry.name);
+        assert_eq!(bytes[offset + length], 0);
+    }
 }
 
 #[test]
@@ -181,6 +198,18 @@ fn decode_keeps_dots_at_any_record() {
     let directory = Directory::decode(&bytes, OWN, false).unwrap();
     assert_eq!(directory.lookup(b"..").unwrap().unwrap().id, fid(17, 3, 7));
     assert_eq!(directory.lookup(b".").unwrap().unwrap().id, OWN);
+    let indexed = directory
+        .indexed_entries()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(indexed.len(), directory.entry_count());
+    for ((entry, offset), (name, record, id)) in indexed.into_iter().zip([
+        (b"..".as_slice(), 63, fid(17, 3, 7)),
+        (b".".as_slice(), 127, OWN),
+    ]) {
+        assert_eq!((entry.name, entry.id), (name, id));
+        assert_eq!(usize::try_from(offset).unwrap(), name_at(record));
+    }
 
     let root = Directory::decode(&bytes, OWN, true).unwrap();
     assert_eq!(root.lookup(b"..").unwrap().unwrap().id, fid(17, 3, 7));

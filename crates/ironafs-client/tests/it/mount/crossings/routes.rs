@@ -1009,6 +1009,36 @@ fn failed_write_after_a_successful_claim_discards_the_request() {
 }
 
 #[test]
+fn both_starts_refuse_a_missing_directory_extent_before_kind() {
+    for routes in [false, true] {
+        for kind in [3, 9] {
+            let rig = Rig::new();
+            let account = Account::new(ROOM);
+            let mut owner = if routes {
+                owner(&rig, &account)
+            } else {
+                rig.owner()
+            };
+            let mut mount = if routes {
+                trial_for(&rig, &mut owner, true)
+            } else {
+                rig.mount(&mut owner)
+            };
+            let mut malformed = status_body(&rig.frames, kind, 2048, [8; 2]);
+            patch(&mut malformed, 64, 1);
+            let calls = rig.calls().len();
+            rig.queue(&[&malformed]);
+            refused(
+                lookup_name(&rig, &mut mount, ROOT, b"small.txt"),
+                VfsError::Protocol,
+            );
+            assert_eq!(&rig.calls()[calls..], &[527, 533, 132]);
+            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        }
+    }
+}
+
+#[test]
 fn full_range_at_fresh_pressure_keeps_room_through_settlement() {
     const LENGTH: usize = 4 * BLOCK;
 

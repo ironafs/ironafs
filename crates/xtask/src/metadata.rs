@@ -184,6 +184,17 @@ pub(crate) fn load_in(
     parse_workspace(&output_text(&mut command)?)
 }
 
+/// Reads the locked workspace offline, retaining Cargo's package fields.
+///
+/// # Errors
+///
+/// Returns an error if Cargo fails or its resolved graph is malformed.
+pub(crate) fn offline_graph() -> Result<(Workspace, Value), Error> {
+    let text = output_text(command(None, &[]).arg("--offline"))?;
+    let document = json::parse(&text).map_err(|_| Error::UnexpectedOutput(COMMAND))?;
+    Ok((parse_workspace(&text)?, document))
+}
+
 fn output_text(command: &mut Command) -> Result<String, Error> {
     crate::output_text(command.stderr(Stdio::inherit()), COMMAND)
 }
@@ -229,7 +240,8 @@ fn parse_source_roots(text: &str) -> Result<Vec<SourcePackage>, Error> {
     Ok(roots)
 }
 
-fn package_by_id<'a>(packages: &'a [Value], id: &str) -> Result<&'a Value, Error> {
+/// Finds a package in Cargo's JSON, or reports a missing package id.
+pub(crate) fn package_by_id<'a>(packages: &'a [Value], id: &str) -> Result<&'a Value, Error> {
     packages
         .iter()
         .find(|package| string(package, "id").is_ok_and(|candidate| candidate == id))
@@ -284,7 +296,7 @@ fn declared(package: &Value) -> Result<Vec<Declaration>, Error> {
 }
 
 /// A JSON array of strings.
-fn strings(values: &[Value]) -> Result<Vec<String>, Error> {
+pub(crate) fn strings(values: &[Value]) -> Result<Vec<String>, Error> {
     values
         .iter()
         .map(|value| {
@@ -458,10 +470,7 @@ fn renamed(node: &Value, packages: &[Value]) -> Result<Vec<String>, Error> {
     for dependency in array(node, "deps")? {
         let name = string(dependency, "name")?;
         let id = string(dependency, "pkg")?;
-        let package = packages
-            .iter()
-            .find(|package| string(package, "id").is_ok_and(|candidate| candidate == id))
-            .ok_or(Error::UnexpectedOutput(COMMAND))?;
+        let package = package_by_id(packages, id)?;
         if name != string(package, "name")?.replace('-', "_") {
             renamed.push(name.to_owned());
         }
@@ -509,14 +518,16 @@ fn feature_map(package: &Value) -> Result<Vec<(String, Vec<String>)>, Error> {
     }
 }
 
-fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], Error> {
+/// Reads a named array in Cargo's JSON, or reports malformed metadata.
+pub(crate) fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], Error> {
     value
         .get(key)
         .and_then(Value::as_array)
         .ok_or(Error::UnexpectedOutput(COMMAND))
 }
 
-fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, Error> {
+/// Reads a named string in Cargo's JSON, or reports malformed metadata.
+pub(crate) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, Error> {
     value
         .get(key)
         .and_then(Value::as_str)

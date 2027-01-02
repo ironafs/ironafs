@@ -16,7 +16,7 @@ use ironafs_test_support::Source;
 use ironafs_vfs::{BindingId, ContextId, CredentialGeneration};
 
 mod combined;
-pub(crate) use combined::install_lookup;
+pub(crate) use combined::{assert_active_record_retires_then_keeps, install_lookup};
 
 const HANDLE: HandleId = HandleId(1);
 const WORDS: [u32; LOCATION_WORDS] = [7; LOCATION_WORDS];
@@ -26,6 +26,38 @@ const INDEX: [IndexRecord; 1] = [IndexRecord {
     vnode: Vnode(1),
     uniquifier: Uniquifier(1),
 }];
+
+#[test]
+fn index_entry_requires_a_nonempty_bounded_name() {
+    let volume = VolumeId(9);
+    let [record] = INDEX;
+    let entry = record.entry(b"ab", volume).unwrap();
+    assert_eq!(entry.name, b"a");
+    assert_eq!(
+        entry.id,
+        FileId {
+            volume,
+            vnode: record.vnode,
+            uniquifier: record.uniquifier
+        }
+    );
+    for invalid in [
+        IndexRecord {
+            length: 0,
+            ..record
+        },
+        IndexRecord {
+            length: 3,
+            ..record
+        },
+        IndexRecord {
+            offset: u32::MAX,
+            ..record
+        },
+    ] {
+        assert!(invalid.entry(b"ab", volume).is_none());
+    }
+}
 
 fn status(key: CacheKey, version: u64) -> DirectoryStatus {
     DirectoryStatus {

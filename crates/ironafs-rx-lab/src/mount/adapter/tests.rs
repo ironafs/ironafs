@@ -1582,7 +1582,7 @@ fn delayed_read(trial: trial::Trial) {
 fn assert_borrowed_read(trial: trial::Trial, calls: &Mutex<Vec<u32>>) {
     let pairs = match trial {
         trial::Trial::Fresh => return,
-        trial::Trial::One => 2,
+        trial::Trial::One | trial::Trial::Combined => 2,
         trial::Trial::Two => 4,
     };
     assert_eq!(*lock(calls), [527, 533].repeat(pairs), "{trial:?}");

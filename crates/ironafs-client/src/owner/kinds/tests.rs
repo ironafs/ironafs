@@ -9,7 +9,7 @@ use super::*;
 use crate::owner::{calls::check_time, tests::Site};
 
 use crate::owner::listing::prepared::{
-    fixture::{self, one_reply},
+    fixture::{self, bulk_reply, one_reply},
     script,
 };
 
@@ -26,6 +26,93 @@ pub(in crate::owner) fn link_failure(
         .map(|record| record.failure)
 }
 
+impl<D: Datagram> Owner<'_, D> {
+    pub(crate) fn test_kind_without_socket_freshness(
+        &mut self,
+        deadline: ironafs_time::Deadline,
+        cancel: WatchRef,
+        tickets: &[Ticket],
+    ) {
+        self.queue_page_kind(deadline, cancel, None, Duration::from_millis(500));
+        // Remove the observation between the batch's drain and its first send.
+        self.test_clear_socket_evidence();
+        self.drain_sends(tickets);
+        assert!(matches!(
+            self.take_kind_batch(&InlineBulkStatus::new(&[FID]).unwrap(), tickets),
+            Some(Batch::Local(NotSentCause::SocketGap))
+        ));
+    }
+
+    fn queue_page_kind(
+        &mut self,
+        deadline: ironafs_time::Deadline,
+        cancel: WatchRef,
+        procedure: Option<Procedure>,
+        half: Duration,
+    ) {
+        let connection = self
+            .links
+            .values()
+            .find(|link| link.kind == Server::File)
+            .unwrap()
+            .wire
+            .handle;
+        let mut call = script::call(connection, deadline, None);
+        call.cancel = cancel;
+        queue_batch(self, call, procedure, half);
+    }
+
+    pub(crate) fn test_hand_page_kind(
+        &mut self,
+        deadline: ironafs_time::Deadline,
+        cancel: WatchRef,
+        tickets: &[Ticket],
+    ) {
+        self.begin_kind_page();
+        let now = self.sample().unwrap();
+        let (window, built) = self.fit_kind_window(deadline, now).unwrap().unwrap();
+        self.guard_kind_page(tickets, cancel.as_ref(), built)
+            .unwrap();
+        self.queue_page_kind(
+            window.deadline,
+            cancel,
+            Some(Procedure::InlineBulkStatus),
+            window.half,
+        );
+        self.drain_sends(tickets);
+        assert!(
+            self.active
+                .as_ref()
+                .is_some_and(|call| call.handed && call.outcome.is_none())
+        );
+    }
+
+    pub(crate) fn test_take_kind_refusal(&mut self, tickets: &[Ticket]) -> NotSentCause {
+        let request = InlineBulkStatus::new(&[FID]).unwrap();
+        self.drive_call(tickets, |owner| {
+            match owner.take_kind_batch(&request, tickets)? {
+                Batch::Local(cause) => Some(cause),
+                _ => panic!("expected a local kind refusal"),
+            }
+        })
+    }
+
+    pub(crate) fn test_kind_state(&self) -> (usize, usize, bool) {
+        let records = &self.kind_records.0;
+        (
+            records
+                .iter()
+                .filter(|record| record.failure == KindFailure::Silence)
+                .count(),
+            records
+                .iter()
+                .filter(|record| record.failure == KindFailure::Skip)
+                .count(),
+            self.deferred_file_retirement.is_some(),
+        )
+    }
+}
+
 #[test]
 fn f86_f89_kind_window_reserves_request_time_and_checks_both_margins() {
     let site = Site::new();
@@ -35,7 +122,7 @@ fn f86_f89_kind_window_reserves_request_time_and_checks_both_margins() {
             .unwrap()
     };
     let mut owner = site.owner();
-    let window = owner
+    let (window, _) = owner
         .fit_kind_window(request(1_750_000_000), now)
         .unwrap()
         .unwrap();
@@ -56,7 +143,7 @@ fn f86_f89_kind_window_reserves_request_time_and_checks_both_margins() {
     );
     assert!(kind_interval(request(999_999_999), now, Duration::ZERO, None).is_none());
 
-    let minimum = owner
+    let (minimum, _) = owner
         .fit_kind_window(request(1_500_000_000), now)
         .unwrap()
         .unwrap();
@@ -71,7 +158,7 @@ fn f86_f89_kind_window_reserves_request_time_and_checks_both_margins() {
         Err(ironafs_rx::NotSentCause::Deadline)
     );
 
-    let odd = owner
+    let (odd, _) = owner
         .fit_kind_window(request(1_750_000_002), site.clock.sample().unwrap())
         .unwrap()
         .unwrap();
@@ -114,7 +201,7 @@ use crate::{
 pub(in crate::owner) fn network_veto(owner: &mut Owner<'_, script::Script>, time: &script::Time) {
     let connection = owner.file_connection.unwrap().0;
     let call = script::call(connection, time.deadline_in(SECOND), None);
-    queue_batch(owner, call);
+    queue_batch(owner, call, None, Duration::from_millis(500));
     owner.drain_sends(&[]);
     let call = owner.active.as_ref().unwrap();
     assert!(call.handed);
@@ -146,10 +233,15 @@ fn handed_kind(site: &Site) -> (Owner<'_, Socket>, ConnId, Arc<Flag>) {
 fn queue_kind(owner: &mut Owner<'_, Socket>, site: &Site, connection: ConnId, cancel: WatchRef) {
     let mut call = site.read(connection, Server::File, SECOND);
     call.cancel = cancel;
-    queue_batch(owner, call);
+    queue_batch(owner, call, None, Duration::from_millis(500));
 }
 
-fn queue_batch(owner: &mut Owner<'_, impl Datagram>, call: Call<'_>) {
+fn queue_batch(
+    owner: &mut Owner<'_, impl Datagram>,
+    call: Call<'_>,
+    procedure: Option<Procedure>,
+    half: Duration,
+) {
     let request = InlineBulkStatus::new(&[FID]).unwrap();
     let bytes = request.encode().unwrap();
     let mut call = Call {
@@ -161,9 +253,9 @@ fn queue_batch(owner: &mut Owner<'_, impl Datagram>, call: Call<'_>) {
     owner
         .begin_call(
             call,
-            None,
+            procedure,
             Some(KindHandOff {
-                half: Duration::from_millis(500),
+                half,
                 fence: (owner.count, owner.period),
             }),
         )
@@ -354,8 +446,7 @@ fn f88_local_ends_do_not_record_a_kind_failure() {
         );
         assert!(matches!(take(&mut owner), Batch::Local(_)), "{cause}");
         assert!(!owner.machine.is_open(connection), "{cause}");
-        assert!(owner.kind_records.0.is_empty(), "{cause}");
-        assert_eq!(owner.deferred_file_retirement, None, "{cause}");
+        assert_eq!(owner.test_kind_state(), (0, 0, false), "{cause}");
     }
 }
 
@@ -424,10 +515,7 @@ fn f88_lost_permit_does_not_record_silence() {
         "permit loss recorded a kind failure"
     );
     assert_eq!(owner.deferred_file_retirement, None);
-    assert!(matches!(
-        take(&mut owner),
-        Batch::Local(NotSentCause::Closed)
-    ));
+    assert_eq!(owner.test_take_kind_refusal(&[]), NotSentCause::Closed);
     assert!(!owner.machine.is_open(connection));
 }
 
@@ -573,7 +661,14 @@ fn f84_f90_child_packet_in_last_drain_crosses_the_page_ticket() {
                 .deadline;
             let cancel: WatchRef = cancel;
             assert_eq!(
-                owner.page_kinds(&[FID], &[ticket], request, &cancel).0,
+                owner
+                    .page_kinds(
+                        &[FID],
+                        crate::owner::PageEvidence::Server(&[ticket]),
+                        request,
+                        &cancel
+                    )
+                    .0,
                 [None]
             );
             assert_eq!(owner.io.0.len(), sends);
@@ -688,21 +783,6 @@ fn f78_noncompletion_ack_at_kind_deadline_records_silence() {
     assert!(!owner.machine.is_open(connection));
 }
 
-fn bulk_reply(count: usize) -> Vec<u8> {
-    let one = one_reply();
-    let count_word = u32::try_from(count).unwrap().to_be_bytes();
-    let mut body = count_word.to_vec();
-    for _ in 0..count {
-        body.extend_from_slice(&one[4..88]);
-    }
-    body.extend(count_word);
-    for _ in 0..count {
-        body.extend_from_slice(&one[92..104]);
-    }
-    body.extend_from_slice(&one[104..]);
-    body
-}
-
 fn scripted_page(
     verify: impl FnOnce(&std::rc::Rc<script::Time>, &mut Owner<'_, script::Script>, ConnId, Ticket),
 ) {
@@ -721,10 +801,6 @@ fn scripted_page(
         .ticket
         .unwrap();
     verify(&time, &mut owner, connection, ticket);
-}
-
-fn abort_packet(call: u32, code: i32) -> Vec<u8> {
-    script::packet([42, 4, call, 0, 1], 4, 0, 1, &code.to_be_bytes())
 }
 
 #[test]
@@ -750,9 +826,14 @@ fn f77_f78_matched_abort_keeps_record_and_next_page_tries_again() {
                         ]);
                     });
                 }
-                io.read(abort_packet(2, code));
+                io.read(crate::owner::prepared::fixture::abort_packet(4, 2, 1, code));
                 assert_eq!(
-                    owner.page_kinds(&[FID; 33], &[ticket], deadline, &cancel),
+                    owner.page_kinds(
+                        &[FID; 33],
+                        PageEvidence::Server(&[ticket]),
+                        deadline,
+                        &cancel
+                    ),
                     (vec![None; 33], None)
                 );
                 assert_eq!(
@@ -778,7 +859,12 @@ fn f77_f78_matched_abort_keeps_record_and_next_page_tries_again() {
                 io.would_block();
                 fixture::queue_body(&io, 4, (script::peer(), 1, 4), &one_reply());
                 assert_eq!(
-                    owner.page_kinds(&[FID], &[next], time.deadline(), &cancel),
+                    owner.page_kinds(
+                        &[FID],
+                        crate::owner::PageEvidence::Server(&[next]),
+                        time.deadline(),
+                        &cancel
+                    ),
                     (vec![Some(NodeKind::File)], None)
                 );
                 assert_eq!(fixture::requests_on_wire(&io).len(), 4);
@@ -801,7 +887,12 @@ fn f88_page_kinds_returns_clock_failure_from_each_source() {
             let sends = fixture::requests_on_wire(&owner.io).len();
             time.samples(std::iter::repeat_n(Some(Duration::ZERO), good_samples).chain([None]));
             assert_eq!(
-                owner.page_kinds(&[FID], &[ticket], deadline, &cancel),
+                owner.page_kinds(
+                    &[FID],
+                    crate::owner::PageEvidence::Server(&[ticket]),
+                    deadline,
+                    &cancel
+                ),
                 (vec![None], Some(NotSentCause::ClockFailed)),
                 "{stage}"
             );
@@ -907,7 +998,7 @@ fn clean_batch_keeps_hints_and_silence_on_partial_page(abort: bool) {
     scripted_page(|time, owner, connection, ticket| {
         let (io, now) = queue_first_batch_with_silence(time, owner, connection);
         if abort {
-            io.read(abort_packet(3, 101));
+            io.read(crate::owner::prepared::fixture::abort_packet(4, 3, 1, 101));
         } else {
             let time = time.clone();
             // From the first completion ACK, seven good samples settle
@@ -925,7 +1016,12 @@ fn clean_batch_keeps_hints_and_silence_on_partial_page(abort: bool) {
         }
         let deadline = time.deadline();
         let cancel: WatchRef = Arc::new(Flag::default());
-        let (hints, local) = owner.page_kinds(&[FID; 65], &[ticket], deadline, &cancel);
+        let (hints, local) = owner.page_kinds(
+            &[FID; 65],
+            PageEvidence::Server(&[ticket]),
+            deadline,
+            &cancel,
+        );
         assert_eq!(local, None);
         assert_eq!(&hints[..32], &[Some(NodeKind::File); 32]);
         assert!(hints[32..].iter().all(Option::is_none));
@@ -980,7 +1076,12 @@ fn doubtful_kind_batch_completes_without_counting_as_accepted() {
             let cancel: WatchRef = Arc::new(Flag::default());
             let ids = vec![FID; count + usize::from(followed_by_good)];
             assert_eq!(
-                owner.page_kinds(&ids, &[ticket], time.deadline(), &cancel),
+                owner.page_kinds(
+                    &ids,
+                    crate::owner::PageEvidence::Server(&[ticket]),
+                    time.deadline(),
+                    &cancel
+                ),
                 (expected, None)
             );
             assert!(owner.machine.is_open(connection));
@@ -1024,8 +1125,30 @@ fn f78_only_a_final_late_batch_completes_a_clean_page() {
                 },
             );
             let cancel: WatchRef = Arc::new(Flag::default());
-            let (hints, local) =
-                owner.page_kinds(&vec![FID; count], &[ticket], time.deadline(), &cancel);
+            let other = FileId {
+                uniquifier: ironafs_proto::Uniquifier(FID.uniquifier.0 + 1),
+                ..FID
+            };
+            let mut ids = vec![FID; count];
+            ids[1] = other;
+            ids[32] = other;
+            let (hints, local) = owner.page_kinds(
+                &ids,
+                PageEvidence::Server(&[ticket]),
+                time.deadline(),
+                &cancel,
+            );
+            let sent = fixture::requests_on_wire(&io);
+            let first = InlineBulkStatus::new(&ids[..32]).unwrap().encode().unwrap();
+            assert_eq!(&sent[1].0[28..], first);
+            if !crossed {
+                let end = count.min(64);
+                let second = InlineBulkStatus::new(&ids[32..end])
+                    .unwrap()
+                    .encode()
+                    .unwrap();
+                assert_eq!(&sent[2].0[28..], second);
+            }
             assert_eq!(local, None);
             assert_eq!(&hints[..32], &[Some(NodeKind::File); 32]);
             assert!(hints[32..].iter().all(Option::is_none));
@@ -1055,7 +1178,7 @@ fn f90_each_batch_checks_the_original_page_tickets() {
             let cancel: WatchRef = Arc::new(Flag::default());
             let (_, local) = owner.page_kinds(
                 &[FID; 33],
-                std::slice::from_ref(&ticket),
+                PageEvidence::Server(std::slice::from_ref(&ticket)),
                 time.deadline(),
                 &cancel,
             );
@@ -1126,6 +1249,16 @@ fn clock_gap_at_optional_hand_off_is_a_local_refusal() {
     assert!(owner.machine.is_open(connection));
     assert!(owner.kind_records.0.is_empty());
     assert_eq!(io.writes(), [] as [Vec<u8>; 0]);
+
+    owner.turn();
+    owner.test_kind_without_socket_freshness(time.deadline_in(SECOND), cancel.clone(), &[]);
+    assert!(owner.machine.is_open(connection));
+    assert!(owner.kind_records.0.is_empty());
+    assert_eq!(io.writes(), [] as [Vec<u8>; 0]);
+
+    owner.turn();
+    owner.test_hand_page_kind(time.deadline_in(Duration::from_secs(3)), cancel, &[]);
+    assert_eq!(io.writes().len(), 1);
 }
 
 #[test]

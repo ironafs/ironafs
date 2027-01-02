@@ -5,8 +5,10 @@
 
 use core::net::SocketAddr;
 
+use crate::mount_tables::handles::MAX_HANDLES;
+use ironafs_cache::routes::RouteValues;
 use ironafs_proto::{
-    Decision, FileId, Operation, Procedure,
+    Decision, FileId, ObjectKind, Operation, Procedure,
     fs::{FetchPlan, StatusRecord},
 };
 use ironafs_rx::{Peer, machine::CallId};
@@ -116,11 +118,13 @@ pub(crate) enum Evidence {
 
 pub(crate) struct FileObservation {
     pub(super) slot: VolumeSlot,
-    pub(super) fid: FileId,
+    pub(in crate::owner::listing) fid: FileId,
     location: Location,
     pub(super) record: StatusRecord,
     pub(super) data: Option<FetchProof>,
     agreement: Option<Result<(), ListingError>>,
+    pub(in crate::owner::listing) observed:
+        Option<(Operation, ironafs_cache::directory::ObservationUse)>,
     grant: Option<(Operation, bool, Result<(), ListingError>)>,
     contents: Option<Result<Contents, ListingError>>,
 }
@@ -147,9 +151,34 @@ impl FileObservation {
             location,
             data,
             agreement: None,
+            observed: None,
             grant: None,
             contents: None,
         }
+    }
+
+    pub(super) fn listing_decision(&self, operation: Operation) -> Decision {
+        match (self.record, operation) {
+            (StatusRecord::Known(reply), Operation::Lookup | Operation::ReadDirectory) => {
+                reply.status.grants().decision(operation)
+            }
+            _ => Decision::Undecided,
+        }
+    }
+
+    pub(in crate::owner::listing) fn whole_directory(&self) -> bool {
+        self.data.as_ref().is_some_and(|data| data.verdict.is_ok())
+            && matches!(self.record, StatusRecord::Known(reply) if reply.status.kind() == ObjectKind::Directory)
+    }
+
+    pub(in crate::owner::listing) fn can_observe(&self) -> bool {
+        self.record.extent().is_some()
+            && self.data.as_ref().is_none_or(|fetch| {
+                fetch.verdict.is_ok()
+                    || fetch
+                        .verdict
+                        .is_err_and(|error| matches!(error.field, "kind" | "link kind"))
+            })
     }
 }
 
@@ -177,18 +206,37 @@ struct EdgeProof {
     completed: Option<(FileId, VolumeSlot, FileId)>,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Qualification {
+    Fresh,
+    Routes,
+    Combined,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    Server,
+    KeptName(Option<FileId>),
+    KeptStart(ironafs_vfs::HandleId),
+    KeptPage(ironafs_vfs::HandleId),
+}
+
 pub(crate) struct Ledger {
+    pub(super) origin: Origin,
     pub(super) routes: super::routes::Choices,
-    pub(super) trial: bool,
+    pub(super) qualification: Qualification,
     observations: Vec<Observation>,
     edges: Vec<EdgeProof>,
     pub(super) names: Names,
     pub(crate) current_slot: VolumeSlot,
     pub(crate) checked: bool,
     pub(super) finished: bool,
+    pub(super) retired: Option<super::routes::LocationDifference>,
+    pub(super) opens: Vec<RouteValues>,
     operation: Option<(usize, FileId)>,
     search_status: Option<StatusRecord>,
     pub(in crate::owner::listing) kind: Option<CrossingOperation>,
+    pub(super) prospective_open: Option<ironafs_vfs::HandleId>,
 }
 
 // CrossingCheck includes both inline route choices. Count the replay and edge buffers too.
@@ -197,8 +245,13 @@ const PROOF_SIZE: usize = MAX_TICKETS * (size_of::<Observation>() + size_of::<Ti
     + MAX_DEPTH * size_of::<Edge>()
     + size_of::<CrossingCheck>()
     + size_of::<CrossingClaim>()
-    + ironafs_vfs::MAX_NAME_BYTES;
+    + 2 * ironafs_vfs::MAX_NAME_BYTES;
 const _: () = assert!(PROOF_SIZE <= PROOF_BYTES);
+const _: () = assert!(
+    PROOF_SIZE - (MAX_TICKETS - 7) * (size_of::<Observation>() + size_of::<Ticket>())
+        + (MAX_HANDLES + 1) * size_of::<RouteValues>()
+        <= PROOF_BYTES
+);
 
 fn reserve_proof<T>(storage: &mut Vec<T>, slots: usize) -> Result<(), ListingError> {
     storage
@@ -214,21 +267,62 @@ impl Ledger {
     pub(super) fn new(binding: &[u8], second: &[u8]) -> Self {
         Self {
             routes: [None; 2],
-            trial: false,
+            qualification: Qualification::Fresh,
+            origin: Origin::Server,
             observations: Vec::new(),
             edges: Vec::new(),
             names: Names::new(binding, second),
             current_slot: VolumeSlot::Binding,
             checked: false,
             finished: false,
+            retired: None,
+            opens: Vec::new(),
             operation: None,
             search_status: None,
             kind: None,
+            prospective_open: None,
         }
+    }
+
+    fn uses_routes(&self) -> bool {
+        self.qualification != Qualification::Fresh
+    }
+
+    fn combined(&self) -> bool {
+        self.qualification == Qualification::Combined
+    }
+
+    pub(super) fn kept_child_recorded(&self) -> bool {
+        self.observations.last().is_some_and(|observed| {
+            matches!(&observed.evidence,
+            Evidence::File(file) if file.observed.is_some_and(|(_, verdict)|
+                verdict == ironafs_cache::directory::ObservationUse::Proceed))
+        })
+    }
+
+    pub(super) fn retry(&mut self) {
+        self.routes = [None; 2];
+        self.origin = Origin::Server;
+        self.observations.clear();
+        self.edges.clear();
+        self.checked = false;
+        self.operation = None;
     }
 
     pub(super) fn begin_operation(&mut self, fid: FileId) {
         self.operation = Some((self.observations.len(), fid));
+    }
+
+    pub(in crate::owner::listing) fn opening_directory(
+        &self,
+        fid: FileId,
+    ) -> Option<ironafs_vfs::HandleId> {
+        self.opening_directory_at(self.observations.len(), fid)
+    }
+
+    fn opening_directory_at(&self, index: usize, fid: FileId) -> Option<ironafs_vfs::HandleId> {
+        self.prospective_open
+            .filter(|_| self.operation == Some((index, fid)))
     }
 
     pub(super) fn reserve_workspace(
@@ -259,6 +353,29 @@ impl Ledger {
         reserve_proof(&mut self.edges, depth + usize::from(lookup))
     }
 
+    pub(super) fn reserve_combined(
+        &mut self,
+        tickets: &mut Vec<Ticket>,
+        tables: &crate::mount_tables::MountTables,
+        volume: ironafs_proto::VolumeId,
+        replay: &[Edge],
+    ) -> Result<(), ListingError> {
+        if !replay.is_empty() || !self.single() {
+            return Err(ListingError::VolumeMismatch);
+        }
+        reserve_proof(tickets, 7)?;
+        reserve_proof(&mut self.observations, 7)?;
+        reserve_proof(&mut self.edges, 1)?;
+        reserve_proof(&mut self.opens, MAX_HANDLES + 1)?;
+        for values in tables.binding_values(volume) {
+            if self.opens.len() == MAX_HANDLES {
+                return Err(ListingError::CallLimit);
+            }
+            self.opens.push(values);
+        }
+        Ok(())
+    }
+
     pub(crate) fn reserve(&mut self, tickets: &Vec<Ticket>) -> Result<(), ListingError> {
         self.checked = false;
         if tickets.len() >= tickets.capacity()
@@ -277,13 +394,48 @@ impl Ledger {
         self.checked = true;
     }
 
+    #[cfg(test)]
+    pub(in crate::owner::listing) fn test_files(
+        &self,
+    ) -> impl Iterator<Item = (&Ticket, &FileObservation)> {
+        self.observations
+            .iter()
+            .filter_map(|item| match &item.evidence {
+                Evidence::File(file) => Some((&item.ticket, file)),
+                _ => None,
+            })
+    }
+
+    pub(super) fn retired(&self) -> bool {
+        self.retired.is_some() || self.retiring_file().is_some()
+    }
+
+    pub(super) fn retiring_file(&self) -> Option<CallId> {
+        let last = self.observations.last()?;
+        match &last.evidence {
+            Evidence::File(file)
+                if matches!(
+                    file.observed,
+                    Some((_, ironafs_cache::directory::ObservationUse::Retire))
+                ) =>
+            {
+                Some(last.ticket.call)
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn file(
         &mut self,
         ticket: &Ticket,
         mut observation: FileObservation,
         compare: bool,
     ) -> Result<(), ListingError> {
-        let agreement = compare.then(|| agreement(&self.observations, &observation));
+        let retired = matches!(
+            observation.observed,
+            Some((_, ironafs_cache::directory::ObservationUse::Retire))
+        );
+        let agreement = (compare && !retired).then(|| agreement(&self.observations, &observation));
         observation.agreement = agreement;
         if self.kind == Some(CrossingOperation::Search)
             && self.operation == Some((self.observations.len(), observation.fid))
@@ -291,6 +443,14 @@ impl Ledger {
             self.search_status = Some(observation.record);
         }
         self.push(ticket, Evidence::File(observation));
+        if retired {
+            self.finished = self
+                .routes
+                .iter()
+                .flatten()
+                .any(|choice| choice.context.handle.is_some());
+            return Err(ListingError::VolumeMismatch);
+        }
         agreement.unwrap_or(Ok(()))
     }
 
@@ -334,13 +494,36 @@ impl Ledger {
                 if let Evidence::File(file) = &observation.evidence
                     && file.data.is_none()
                     && observation.ticket.binds(ticket)
-                    && (!self.trial || observation.ticket.same_send(ticket))
+                    && (!self.uses_routes() || observation.ticket.same_send(ticket))
                 {
                     return Some(file);
                 }
                 None
             })
             .ok_or(ListingError::VolumeMismatch)
+    }
+
+    /// A checked revalidation verdict is applied after kind, bound and grant.
+    pub(crate) fn check_revalidation(&self) -> Result<(), ListingError> {
+        match self.observations.last().map(|item| &item.evidence) {
+            Some(Evidence::File(file)) => self.check_file_revalidation(file),
+            _ => Ok(()),
+        }
+    }
+
+    fn check_file_revalidation(&self, file: &FileObservation) -> Result<(), ListingError> {
+        use ironafs_cache::directory::ObservationUse;
+        use ironafs_vfs::VfsError;
+
+        if matches!(self.kind, Some(CrossingOperation::KeptDirectory(_)))
+            && matches!(
+                file.observed,
+                Some((_, ObservationUse::Reject(VfsError::Stale)))
+            )
+        {
+            return Err(ListingError::VolumeMismatch);
+        }
+        Ok(())
     }
 
     pub(crate) fn compare_last(&mut self, fid: FileId) -> Result<(), ListingError> {
@@ -602,7 +785,11 @@ fn agreement(earlier: &[Observation], current: &FileObservation) -> Result<(), L
     for previous in earlier {
         if let Evidence::File(file) = &previous.evidence
             && file.fid == current.fid
-            && file.agreement == Some(Ok(()))
+            && (file.agreement == Some(Ok(()))
+                || current
+                    .data
+                    .as_ref()
+                    .is_some_and(|data| data.planning == previous.ticket.call))
             && (file.record.extent() != current.record.extent()
                 || !same_kind(file.record, current.record))
         {

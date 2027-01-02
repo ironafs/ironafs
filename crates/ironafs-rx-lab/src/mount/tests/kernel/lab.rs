@@ -25,6 +25,11 @@ const SHORT_PARENT: &str = "mount::tests::kernel::lab::short_parent";
 const PARENT_LOSS: &str = "mount::tests::kernel::lab::socket_parent_loss_inside_namespace";
 
 pub(super) const ROUTES_PROGRAM: &str = "ironafs-rx-mount-routes";
+pub(super) const COMBINED_PROGRAM: &str = "ironafs-rx-mount-combined";
+pub(super) const COMBINED_NOTICES: [&str; 2] = [
+    "mount mode: kept directories; production promise supplier returns None",
+    "mount mode: kept directories (serving child); production promise supplier returns None",
+];
 
 fn lab_command(fixture: &Fixture, peers: &Peers, ids: ChildIds, second: Option<&str>) -> Command {
     lab_program(fixture, peers, ids, second, PROGRAM)
@@ -493,7 +498,7 @@ fn sending_mark_ends_a_pending_crossing_and_detaches() {
 fn cold_and_repeat_listing_count_calls_through_both_programs() {
     let fixture = Fixture::new();
     let mut ordinary = None;
-    for program in [PROGRAM, ROUTES_PROGRAM] {
+    for program in [PROGRAM, ROUTES_PROGRAM, COMBINED_PROGRAM] {
         let peers = Peers::start();
         let mut parent = Some(fixture.spawn(
             &mut lab_program(&fixture, &peers, IDS, None, program),
@@ -512,7 +517,7 @@ fn cold_and_repeat_listing_count_calls_through_both_programs() {
             assert_eq!(cold_names.len(), 10);
             eprintln!("{program} cold {cold:?}, repeat {repeat:?}");
             // The page and EOF use two fetches and one fitted kind batch.
-            // The system's ls can add status-only requests. All four listings
+            // The system's ls can add status-only requests. All listings
             // must match the ordinary cold status count, with a minimum of five.
             let (status_calls, cold_pairs, repeat_pairs) = if program == PROGRAM {
                 let status_calls = cold.get(&132).copied().unwrap_or_default();
@@ -557,6 +562,9 @@ fn cold_and_repeat_listing_count_calls_through_both_programs() {
             if program == ROUTES_PROGRAM {
                 assert_eq!(lines.first(), Some(&"mount mode: kept volume routes"));
                 assert!(lines.contains(&"mount mode: kept volume routes (serving child)"));
+            } else if program == COMBINED_PROGRAM {
+                assert_eq!(lines.first(), Some(&COMBINED_NOTICES[0]));
+                assert!(lines.contains(&COMBINED_NOTICES[1]));
             } else {
                 assert!(!stderr.contains("mount mode:"));
             }

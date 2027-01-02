@@ -94,6 +94,26 @@ pub use splitmix64::SplitMix64;
 pub use sweep::{Exhaustive, FailedInput, SweepFailure};
 pub use timing::{TimingError, measure_awake};
 
+/// Opens an existing test file for reading with all share modes permitted.
+///
+/// # Errors
+/// Propagates any refusal of the fixture’s open flags.
+pub fn read_only_open(
+    target: ironafs_vfs::OpenTarget,
+) -> Result<ironafs_vfs::Open, ironafs_vfs::VfsError> {
+    use ironafs_vfs::{AccessMode, Disposition, Open, OpenFlags, ShareAccess};
+
+    Ok(Open {
+        target,
+        disposition: Disposition::Open,
+        access: AccessMode::Read,
+        share: ShareAccess::from_bits(ShareAccess::ALL)?,
+        flags: OpenFlags::from_bits(0)?,
+        mode: None,
+        stream: None,
+    })
+}
+
 /// Returns the octet at a file offset in the nonzero, 251-octet test pattern.
 #[must_use]
 pub fn pattern_byte(offset: u64) -> u8 {

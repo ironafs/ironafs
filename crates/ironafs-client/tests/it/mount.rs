@@ -21,8 +21,8 @@ use ironafs_vfs::{
 use crate::{
     script::{Draw, LOCAL, Script, Time, cell, owner_with_budget, packet},
     vl_fs::{
-        FILE, Frames, STATUS_START, VL, VOLUME, data_body, endpoint, patch, queue_body,
-        requests_on_wire, status_body, suspect,
+        FILE, Frames, STATUS_START, VL, VOLUME, crossing::regular_open, data_body, endpoint, patch,
+        queue_body, requests_on_wire, status_body, suspect,
     },
 };
 
@@ -182,27 +182,12 @@ impl Rig {
 
     fn queue_abort(&self, server_step: usize, calls: &Cell<u32>, code: i32) {
         let call = calls.get() + 1;
-        let (peer, service, connection) = endpoint(server_step);
-        self.script.read_at(
-            peer,
-            LOCAL,
-            false,
-            packet(
-                [42, connection, call, 0, 1],
-                4,
-                0,
-                service,
-                &code.to_be_bytes(),
-            ),
-        );
+        super::vl_fs::queue_abort(&self.script, call, endpoint(server_step), code);
         calls.set(call);
     }
 
     fn calls(&self) -> Vec<u32> {
-        requests_on_wire(&self.script)
-            .iter()
-            .map(|(packet, _)| u32::from_be_bytes(packet[28..32].try_into().unwrap()))
-            .collect()
+        super::vl_fs::procedures_on_wire(&self.script)
     }
 
     fn arrive(&self, mount: &mut Runner<'_, '_>) -> Envelope {
@@ -387,18 +372,6 @@ impl Rig {
                 budget: ListingBudget::new(4096).unwrap(),
             },
         )
-    }
-}
-
-fn regular_open(node: NodeId) -> Open {
-    Open {
-        target: OpenTarget::Node(node),
-        disposition: Disposition::Open,
-        access: AccessMode::Read,
-        share: ShareAccess::from_bits(ShareAccess::ALL).unwrap(),
-        flags: OpenFlags::from_bits(0).unwrap(),
-        mode: None,
-        stream: None,
     }
 }
 

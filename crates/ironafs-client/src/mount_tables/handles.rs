@@ -16,7 +16,7 @@ use super::{
     listing::{Marks, PageUpdate, Snapshot},
 };
 
-const MAX_HANDLES: usize = 1_024;
+pub(crate) const MAX_HANDLES: usize = 1_024;
 
 /// An object kind that this mount can open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +149,14 @@ impl HandleRecord {
     fn matches(&self, binding: BindingId, cap: &HandleCap) -> bool {
         self.authority.binding == binding && cap.binding() == binding && cap.handle() == self.id
     }
+
+    fn finish(&mut self, chains: &mut Chains) {
+        self.state = HandleState::Finished(self.state.kind());
+        self.locations = None;
+        if let Some(identity) = self.identity.take() {
+            chains.drop_user(identity.chain);
+        }
+    }
 }
 
 pub(super) struct Handles {
@@ -159,6 +167,60 @@ pub(super) struct Handles {
 }
 
 impl Handles {
+    pub(super) fn binding_values(
+        &self,
+        volume: VolumeId,
+    ) -> impl Iterator<Item = ironafs_cache::routes::RouteValues> {
+        self.records.values().filter_map(move |record| {
+            record
+                .identity
+                .filter(|identity| identity.file.volume == volume)?;
+            record.locations?.route(VolumeSlot::Binding)
+        })
+    }
+
+    pub(super) fn reconcile_pins(
+        &mut self,
+        mut has_pin: impl FnMut(HandleId) -> bool,
+        mut claim: Option<&mut HandleClaim>,
+        continuation_ending: bool,
+    ) {
+        for record in self.records.values_mut() {
+            if let HandleState::Directory(snapshot) = &mut record.state
+                && snapshot.is_some_and(|snapshot| snapshot.source == super::listing::Source::Kept)
+                && !has_pin(record.id)
+            {
+                if let Some(claim) = claim.as_deref_mut()
+                    && claim.id == record.id
+                    && claim
+                        .page
+                        .is_some_and(|(_, admitted)| admitted == *snapshot)
+                {
+                    if claim
+                        .page
+                        .is_some_and(|(cookie, _)| cookie == Cookie::START)
+                    {
+                        claim.page_ended = true;
+                    } else if continuation_ending {
+                        claim.continuation_ended = true;
+                    }
+                }
+                *snapshot = None;
+            }
+        }
+    }
+
+    pub(super) fn finish_volume(&mut self, volume: VolumeId, chains: &mut Chains) {
+        for record in self.records.values_mut() {
+            if record
+                .identity
+                .is_some_and(|identity| identity.file.volume == volume)
+            {
+                record.finish(chains);
+            }
+        }
+    }
+
     pub(super) const fn new() -> Self {
         Self {
             records: SortedMap::new(),
@@ -260,7 +322,7 @@ impl Handles {
         node: NodeId,
         cap: &HandleCap,
         faults: &mut u64,
-    ) -> Result<ChainId, VfsError> {
+    ) -> Result<Option<(ChainId, HandleId)>, VfsError> {
         let nonce = cap.nonce();
         if let Some(record) = self.records.get(&nonce)
             && record.matches(binding, cap)
@@ -268,12 +330,12 @@ impl Handles {
             if record.state.kind() != kind || record.node != node {
                 return Err(VfsError::Stale);
             }
-            let chain = record.chain();
+            let released = (record.chain(), record.id);
             self.records.remove(&nonce);
-            return Ok(chain);
+            return Ok(Some(released));
         }
         count_fault(faults);
-        Ok(ChainId::EMPTY)
+        Ok(None)
     }
 }
 
@@ -284,20 +346,36 @@ pub(crate) struct HandleClaim {
     authority: Authority,
     node: NodeId,
     identity: Identity,
+    kind: HandleKind,
+    page: Option<(Cookie, Option<Snapshot>)>,
+    // Reconciliation removed this exact admitted kept Start snapshot.
+    page_ended: bool,
+    continuation_ended: bool,
     pub(crate) locations: Option<Locations>,
 }
 
 impl HandleClaim {
+    pub(crate) fn page_right(&self) -> Option<HandleId> {
+        (self.kind == HandleKind::Directory && self.page.is_some()).then_some(self.id)
+    }
+
     pub(super) fn matches(&self, handles: &Handles, authority: Authority, finished: bool) -> bool {
         self.authority == authority
             && handles.records.get(&self.nonce).is_some_and(|record| {
                 self.id == record.id
                     && self.authority == record.authority
                     && self.node == record.node
+                    && self.kind == record.state.kind()
                     && if finished {
                         matches!(record.state, HandleState::Finished(_))
                     } else {
-                        record.identity == Some(self.identity) && record.locations == self.locations
+                        record.identity == Some(self.identity)
+                            && record.locations == self.locations
+                            && self.page.is_none_or(|(cookie, admitted)| {
+                                matches!(record.state, HandleState::Directory(snapshot)
+                                    if (snapshot == admitted || (self.page_ended || self.continuation_ended) && snapshot.is_none())
+                                        && Snapshot::position(admitted, cookie).is_ok())
+                            })
                     }
             })
     }
@@ -312,6 +390,28 @@ pub(super) struct HandleUpdate {
 impl HandleUpdate {
     pub(super) fn chain(&self) -> ChainId {
         self.record.chain()
+    }
+
+    pub(super) fn reply_key(&self) -> (NodeId, HandleId, u128, HandleKind, BindingId) {
+        (
+            self.record.node,
+            self.record.id,
+            self.nonce,
+            self.record.state.kind(),
+            self.record.authority.binding,
+        )
+    }
+
+    pub(super) fn matches_reply(
+        &self,
+        cap: &HandleCap,
+        node: Option<NodeId>,
+        kind: HandleKind,
+    ) -> bool {
+        cap.nonce() == self.nonce
+            && self.record.matches(self.record.authority.binding, cap)
+            && self.record.state.kind() == kind
+            && node.is_none_or(|node| node == self.record.node)
     }
 }
 
@@ -414,8 +514,27 @@ impl HandleUse<'_> {
             authority: self.record.authority,
             node: self.record.node,
             identity: self.identity,
+            kind: self.kind(),
+            page: None,
+            page_ended: false,
+            continuation_ended: false,
             locations: self.record.locations,
         }
+    }
+
+    /// Captures the checked cookie and snapshot for a directory claim.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same wrong-right and stale-cookie errors as cookie admission.
+    pub(crate) fn claim_page(&self, cookie: Cookie) -> Result<HandleClaim, VfsError> {
+        self.check_cookie(cookie)?;
+        let HandleState::Directory(snapshot) = self.record.state else {
+            return Err(VfsError::Stale);
+        };
+        let mut claim = self.claim();
+        claim.page = Some((cookie, snapshot));
+        Ok(claim)
     }
 
     pub(crate) fn replay(&self) -> Result<Vec<Edge>, VfsError> {
@@ -428,11 +547,7 @@ impl HandleUse<'_> {
 
     pub(crate) fn finish(&mut self) {
         *self.reserved = None;
-        self.record.state = HandleState::Finished(self.kind());
-        self.record.locations = None;
-        if let Some(identity) = self.record.identity.take() {
-            self.chains.drop_user(identity.chain);
-        }
+        self.record.finish(self.chains);
     }
 
     /// Checks a listing cookie before the runner makes any call.
@@ -453,14 +568,14 @@ impl HandleUse<'_> {
     pub(crate) fn page_snapshot(
         &self,
         cookie: Cookie,
-    ) -> Result<Option<(DataVersion, usize)>, VfsError> {
+    ) -> Result<Option<super::listing::Source>, VfsError> {
         if cookie == Cookie::START {
             return Ok(None);
         }
         let HandleState::Directory(Some(snapshot)) = &self.record.state else {
             return Err(VfsError::Stale);
         };
-        Ok(Some((snapshot.version, snapshot.count)))
+        Ok(Some(snapshot.source))
     }
 
     /// Builds a page from the freshly granted directory and reserves its effect.
@@ -477,19 +592,37 @@ impl HandleUse<'_> {
         directory: &Directory,
         budget: ListingBudget,
     ) -> Result<(Listing, Vec<FileId>), VfsError> {
+        self.prepare_entries(
+            cookie,
+            version,
+            directory.entry_count(),
+            directory.indexed_entries().map(|entry| {
+                entry
+                    .map(|(entry, _)| entry)
+                    .map_err(|_| VfsError::Protocol)
+            }),
+            budget,
+        )
+    }
+
+    pub(crate) fn prepare_entries<'d>(
+        self,
+        cookie: Cookie,
+        version: DataVersion,
+        count: usize,
+        entries: impl Iterator<Item = Result<ironafs_proto::directory::DirectoryEntry<'d>, VfsError>>,
+        budget: ListingBudget,
+    ) -> Result<(Listing, Vec<FileId>), VfsError> {
         check_slot(self.reserved.as_ref())?;
         self.check_right(KeptRight::List)?;
         let HandleState::Directory(snapshot) = &self.record.state else {
             return Err(VfsError::Stale);
         };
-        let (page, update) = self.marks.prepare(
-            *snapshot,
-            cookie,
-            version,
-            directory.entry_count(),
-            directory.entries(),
-            budget,
-        )?;
+        let (page, update) = self
+            .marks
+            .prepare(*snapshot, cookie, version, count, entries, budget)?;
+        #[cfg(test)]
+        super::tests::page_built();
         *self.reserved = Some(ReservedStep::Page {
             nonce: self.nonce,
             update,

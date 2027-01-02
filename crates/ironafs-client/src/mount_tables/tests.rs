@@ -6,7 +6,7 @@
 use ironafs_proto::{
     DataVersion, FileId, ServerUuid, Uniquifier, Vnode, VolumeId, directory::Directory,
 };
-use ironafs_test_support::wire::read_fixture;
+use ironafs_test_support::wire::proto_fixture;
 use ironafs_vfs::{
     Attestation, BindingId, ContextId, Cookie, CredentialGeneration, HandleCap, HandleId, Listing,
     ListingBudget, Mint, NodeId, VfsError,
@@ -21,6 +21,7 @@ mod model;
 mod reservations;
 
 std::thread_local! {
+    static PAGE_BUILT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static DROPPED_HOLDS: std::cell::Cell<Option<(usize, u64)>> =
         const { std::cell::Cell::new(None) };
 }
@@ -38,7 +39,42 @@ impl Drop for super::nodes::NodeRecord {
     }
 }
 
+pub(super) fn page_built() {
+    let hook = PAGE_BUILT.take();
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 impl MountTables {
+    pub(crate) fn during_page_build<T>(
+        hook: impl FnOnce() + 'static,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        assert!(PAGE_BUILT.replace(Some(Box::new(hook))).is_none());
+        let result = run();
+        PAGE_BUILT.take();
+        result
+    }
+
+    pub(crate) fn test_page_snapshots(&self) -> Vec<(HandleId, u64, usize, bool)> {
+        self.handles
+            .records
+            .values()
+            .filter_map(|record| {
+                let HandleState::Directory(Some(snapshot)) = record.state else {
+                    return None;
+                };
+                Some((
+                    record.id,
+                    snapshot.mark,
+                    snapshot.furthest,
+                    snapshot.source == super::listing::Source::Kept,
+                ))
+            })
+            .collect()
+    }
+
     pub(crate) fn observe_dropped_holds(drop_runner: impl FnOnce()) -> (usize, u64) {
         assert_eq!(DROPPED_HOLDS.replace(Some((0, 0))), None);
         drop_runner();
@@ -63,6 +99,19 @@ impl MountTables {
             self.handles.last_handle,
             self.chains.test_last_id(),
         )
+    }
+
+    pub(crate) fn test_set_last_mark(&mut self, mark: u64) {
+        self.handles.marks.last_mark = mark;
+    }
+
+    pub(crate) fn test_last_mark(&self) -> u64 {
+        self.handles.marks.last_mark
+    }
+
+    /// Gets the effect of an answer constructed directly in a runner test.
+    pub(crate) fn test_reservation(&self) -> Option<super::ReplyReservation> {
+        self.reserved.as_ref().map(super::ReservedStep::identity)
     }
 }
 
@@ -118,9 +167,7 @@ fn handle<'a>(
 }
 
 fn directory_fixture() -> Vec<u8> {
-    let fixtures =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-proto/tests/fixtures");
-    read_fixture(&fixtures, "directory/directory-3-files.page.hex")
+    proto_fixture("directory/directory-3-files.page.hex")
 }
 
 pub(super) fn directory() -> Directory {
@@ -236,9 +283,9 @@ fn full_tables_allow_existing_lookups_releases_and_continuations() {
             root,
             &mint.handle(BINDING, HandleId(2), 2)
         ),
-        Ok(())
+        Ok(Some(HandleId(2)))
     );
-    assert_eq!(tables.check_open_room(), Ok(()));
+    assert_eq!(tables.check_open_room(), Ok(HandleId(1_025)));
     assert_eq!(
         open(&mut tables, &mint, root, HandleKind::Directory, 1_025).handle(),
         HandleId(1_025)
@@ -333,7 +380,7 @@ fn release_checks_first_and_can_remove_a_finished_open() {
         mint.handle(foreign, cap.handle(), cap.nonce()),
         mint.handle(BINDING, HandleId(80), cap.nonce()),
     ]) {
-        assert_eq!(tables.release(HandleKind::File, node, &wrong), Ok(()));
+        assert_eq!(tables.release(HandleKind::File, node, &wrong), Ok(None));
         assert_eq!(tables.layer_faults(), faults);
         assert_eq!(
             handle(&mut tables, &cap, node)
@@ -344,7 +391,7 @@ fn release_checks_first_and_can_remove_a_finished_open() {
     }
     let record = tables.handles.records.get_mut(&cap.nonce()).unwrap();
     record.authority.binding = foreign;
-    assert_eq!(tables.release(HandleKind::File, node, &cap), Ok(()));
+    assert_eq!(tables.release(HandleKind::File, node, &cap), Ok(None));
     assert_eq!(tables.layer_faults(), 4);
     tables
         .handles
@@ -373,7 +420,10 @@ fn release_checks_first_and_can_remove_a_finished_open() {
         active.check_location(location_changes()[0]),
         Err(VfsError::Stale)
     );
-    assert_eq!(tables.release(HandleKind::File, node, &cap), Ok(()));
+    assert_eq!(
+        tables.release(HandleKind::File, node, &cap),
+        Ok(Some(cap.handle()))
+    );
     assert_eq!(tables.handles.records.len(), 0);
     assert_eq!(tables.layer_faults(), 4);
 }
@@ -707,7 +757,14 @@ fn decoded_page_omits_interleaved_dots_and_record_gaps() {
     let mint = Mint::new();
     let mut tables = attach();
     let cap = open(&mut tables, &mint, NodeId(1), HandleKind::Directory, 1);
-    let built = page(&mut tables, &cap, Cookie::START, 9, &content).unwrap();
+    let observed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let signal = observed.clone();
+    let built = MountTables::during_page_build(
+        move || signal.set(true),
+        || page(&mut tables, &cap, Cookie::START, 9, &content),
+    )
+    .unwrap();
+    assert!(observed.get());
     assert_eq!(
         built
             .entries()
@@ -725,7 +782,10 @@ fn decoded_page_omits_interleaved_dots_and_record_gaps() {
     else {
         panic!("accepted directory page has no snapshot");
     };
-    assert_eq!(snapshot.count, 5);
+    assert!(matches!(
+        snapshot.source,
+        super::listing::Source::Fresh { count: 5, .. }
+    ));
 }
 
 #[test]
@@ -869,4 +929,71 @@ fn identity_and_open_refusals_leave_reservation_counters_intact() {
         Some(VfsError::Busy)
     );
     assert_eq!(handle(&mut tables, &cap, root).unwrap().file(), file(1));
+}
+
+#[test]
+fn pin_reconciliation_ends_every_kept_mark_and_preserves_fresh_marks() {
+    let mint = Mint::new();
+    let mut tables = attach();
+    let root = MountTables::root();
+    let content = directory();
+    let mut caps = Vec::new();
+    let mut cookies = Vec::new();
+    for id in 1..=4 {
+        let cap = open(&mut tables, &mint, root, HandleKind::Directory, id);
+        let built = page(&mut tables, &cap, Cookie::START, 9, &content).unwrap();
+        cookies.push(built.entries()[0].next);
+        let reservation = tables
+            .claim_page(tables.test_reservation(), id != 3)
+            .unwrap();
+        assert!(tables.reservation_matches(reservation));
+        tables.settle(Some(1)).unwrap();
+        let record = tables
+            .handles
+            .records
+            .values()
+            .find(|record| record.id == cap.handle())
+            .unwrap();
+        assert!(
+            matches!(record.state, HandleState::Directory(Some(snapshot)) if (snapshot.source == super::listing::Source::Kept) == (id != 3))
+        );
+        caps.push(cap);
+    }
+    tables.reconcile_pins(|id| id == HandleId(4), None, false);
+    for (cap, cookie) in caps.iter().zip(cookies) {
+        assert_eq!(
+            handle(&mut tables, cap, root).unwrap().check_cookie(cookie),
+            if matches!(cap.handle(), HandleId(3 | 4)) {
+                Ok(())
+            } else {
+                Err(VfsError::Stale)
+            }
+        );
+    }
+}
+
+#[test]
+fn exhausted_marks_preserve_the_accepted_snapshot() {
+    let mint = Mint::new();
+    let mut tables = attach();
+    let cap = open(
+        &mut tables,
+        &mint,
+        MountTables::root(),
+        HandleKind::Directory,
+        1,
+    );
+    let content = directory();
+    let old = start_listing(&mut tables, &cap, &content);
+    tables.test_set_last_mark((1 << 47) - 1);
+    assert_eq!(
+        page(&mut tables, &cap, Cookie::START, 9, &content).unwrap_err(),
+        VfsError::Busy
+    );
+    assert_eq!(
+        handle(&mut tables, &cap, MountTables::root())
+            .unwrap()
+            .check_cookie(old),
+        Ok(())
+    );
 }

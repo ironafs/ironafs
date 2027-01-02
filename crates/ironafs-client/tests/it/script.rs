@@ -37,7 +37,7 @@ pub(crate) const FILE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 17);
 const TEMPLATE: [u8; 440] = [0x17; 440];
 
 /// Fails a send-limited script whose clock should stay before cutoff.
-pub(super) struct UnexpectedCutoff;
+pub(crate) struct UnexpectedCutoff;
 
 impl Cutoff for UnexpectedCutoff {
     fn stop(&self, reason: SendCutoff) -> ! {
@@ -302,6 +302,7 @@ pub(crate) enum Sample {
     Advance(Duration),
     Failed,
     Exact(Stamp),
+    Fire(Duration, Arc<Flag>),
 }
 
 impl Time {
@@ -404,6 +405,11 @@ impl Clock for Time {
                 self.clock.sample()
             }
             Some(Sample::Exact(stamp)) => Ok(stamp),
+            Some(Sample::Fire(duration, flag)) => {
+                self.advance(duration);
+                flag.fire();
+                self.clock.sample()
+            }
             None => self.clock.sample(),
         }
     }

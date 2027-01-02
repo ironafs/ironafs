@@ -22,8 +22,9 @@ state was unverified.
    anonymous reader, one binding and one configured read/write volume.
    Include its ordinary root directory. Use the existing isolated venue,
    synthetic data, fixed peers, cutoff and approval per run. Identify the
-   build before mounting. Revisit if the venue changes or the paired trial
-   saves too few calls.
+   build before mounting. The fixed program is `ironafs-rx-mount-combined`.
+   Its serving promise supplier returns None. Revisit if the venue changes
+   or the paired trial saves too few calls.
 2. **Firm.** A kept route can serve an open, fill, page or LOOKUP. OPENDIR
    still gets its own status. The open and image carry their own proof,
    with any borrowed route identified by exact serial. Every dependency

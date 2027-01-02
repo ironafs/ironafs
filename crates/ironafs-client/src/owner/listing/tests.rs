@@ -18,7 +18,7 @@ use crate::{
     owner::tests::{Site as TestSite, Socket, open},
 };
 
-pub(in crate::owner) mod prepared;
+pub(crate) mod prepared;
 mod routes;
 
 #[test]
@@ -513,4 +513,75 @@ fn a_connection_that_the_machine_ended_is_replaced() {
     assert_ne!(second, first);
     assert!(owner.machine.is_open(second));
     assert!(!owner.links.contains_key(&first));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DirectoryEvent {
+    Decoded,
+    Dropped,
+}
+
+pub(super) struct SelectedDirectory(pub(super) Directory);
+
+impl std::ops::Deref for SelectedDirectory {
+    type Target = Directory;
+
+    fn deref(&self) -> &Directory {
+        &self.0
+    }
+}
+
+impl Drop for SelectedDirectory {
+    fn drop(&mut self) {
+        directory_event(DirectoryEvent::Dropped);
+    }
+}
+
+type DirectoryObserver = Box<dyn FnMut(DirectoryEvent)>;
+
+thread_local! {
+    static DIRECTORY_EVENTS: std::cell::RefCell<Option<DirectoryObserver>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn directory_event(event: DirectoryEvent) {
+    DIRECTORY_EVENTS.with_borrow_mut(|observer| {
+        if let Some(observer) = observer {
+            observer(event);
+        }
+    });
+}
+
+pub(crate) fn during_directory_decodes<T>(
+    observer: impl FnMut(DirectoryEvent) + 'static,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DIRECTORY_EVENTS.with_borrow_mut(|observer| *observer = None);
+        }
+    }
+    DIRECTORY_EVENTS.with_borrow_mut(|current| *current = Some(Box::new(observer)));
+    let _reset = Reset;
+    run()
+}
+
+#[test]
+fn directory_decode_observer_reports_one_attempt() {
+    let count = std::rc::Rc::new(std::cell::Cell::new(0));
+    let observed = count.clone();
+    crate::owner::during_directory_decodes(
+        move |event| {
+            assert_eq!(event, crate::owner::DirectoryEvent::Decoded);
+            observed.set(observed.get() + 1);
+        },
+        || {
+            assert!(
+                super::decode_directory(&[], super::volume_root(ironafs_proto::VolumeId(1)), true)
+                    .is_err()
+            );
+        },
+    );
+    assert_eq!(count.get(), 1);
 }

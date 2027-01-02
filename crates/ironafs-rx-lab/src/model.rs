@@ -661,6 +661,14 @@ impl Models {
         Some(answer)
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_promise_words(mut self, words: [u32; 3]) -> Self {
+        for (offset, word) in [84, 88, 92].into_iter().zip(words) {
+            write_word(&mut self.status, offset, word).unwrap();
+        }
+        self
+    }
+
     fn object_status(&self, object: &Object) -> Option<Vec<u8>> {
         let length = u32::try_from(object.data.len()).ok()?;
         let mut status = self.status.clone();

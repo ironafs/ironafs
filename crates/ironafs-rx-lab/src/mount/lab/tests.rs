@@ -109,3 +109,17 @@ fn both_crossing_names_must_fit_the_mount_grammar_and_differ() {
     assert!(LabMount::parse(&[cell, binding, location, file, "vol.only2"]).is_err());
     assert!(LabMount::parse(&[cell, binding, "vol.only2", location, file, "extra"]).is_err());
 }
+
+#[test]
+fn combined_lab_parser_accepts_only_one_volume() {
+    assert_eq!(
+        LabMount::parse_one(&ARGS).unwrap().volume(),
+        ARGS[1].as_bytes()
+    );
+    let two = [ARGS[0], ARGS[1], "vol.second", ARGS[2], ARGS[3]];
+    assert!(LabMount::parse(&two).is_ok());
+    assert_eq!(
+        LabMount::parse_one(&two).unwrap_err(),
+        BadArgument("CELL VOLUME LOCATION-IP:PORT FILE-IP:PORT"),
+    );
+}

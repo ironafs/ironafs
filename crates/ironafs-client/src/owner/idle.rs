@@ -316,3 +316,14 @@ impl<D: Datagram> Owner<'_, D> {
         }
     }
 }
+
+#[cfg(test)]
+impl<D> Owner<'_, D> {
+    pub(crate) fn test_clear_socket_evidence(&mut self) {
+        self.idle.as_mut().unwrap().empty = None;
+    }
+
+    pub(crate) fn test_count_reference(&mut self, boot: BootInstant) {
+        self.idle.as_mut().unwrap().reference = boot;
+    }
+}

@@ -190,3 +190,29 @@ pub fn field_edges(message: &[u8], width: usize) -> impl Iterator<Item = Vec<u8>
         })
     })
 }
+
+/// Reads a protocol test vector from the workspace fixture tree.
+///
+/// # Panics
+/// Panics if the fixture is absent or malformed.
+#[must_use]
+#[track_caller]
+pub fn proto_fixture(name: &str) -> Vec<u8> {
+    let directory =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-proto/tests/fixtures");
+    read_fixture(&directory, name)
+}
+
+/// Promise-word inputs shared by the driver and combined directory model fixtures.
+pub const DIRECTORY_PROMISE_WORDS: [[u32; 3]; 10] = [
+    [0; 3],
+    [1, 0, 2],
+    [1, u32::MAX, 2],
+    [1, 1_801, 2],
+    [1, 1_802, 2],
+    [1, 14_524, 2],
+    [1, 14_525, 2],
+    [2, 1_802, 2],
+    [1, 1_802, 1],
+    [17, u32::MAX, 30],
+];

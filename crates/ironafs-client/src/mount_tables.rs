@@ -5,13 +5,14 @@
 
 use ironafs_proto::FileId;
 use ironafs_vfs::{
-    Attestation, BindingId, CallerCap, ContextId, CredentialGeneration, HandleCap, Mint, NodeId,
-    VfsError,
+    Attestation, BindingId, CallerCap, ContextId, CredentialGeneration, HandleCap, HandleId, Mint,
+    NodeId, Reply, VfsError,
 };
 
 pub(crate) mod chains;
 pub(crate) mod handles;
 mod listing;
+pub(crate) use listing::Source as PageSource;
 mod nodes;
 
 #[cfg(test)]
@@ -28,6 +29,65 @@ enum ReservedStep {
     Lookup(LookupUpdate, Option<ChainUpdate>),
     Open(HandleUpdate),
     Page { nonce: u128, update: PageUpdate },
+}
+
+/// Identifies the reserved effect from the original answer through settlement.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReplyReservation(ReservationIdentity);
+
+impl ReplyReservation {
+    pub(crate) fn is_page(self) -> bool {
+        matches!(self.0, ReservationIdentity::Page(..))
+    }
+
+    pub(crate) fn directory_open(self) -> Option<HandleId> {
+        match self.0 {
+            ReservationIdentity::Open(_, id, _, HandleKind::Directory, _) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReservationIdentity {
+    Lookup(LookupUpdate, Option<ChainId>),
+    Open(NodeId, HandleId, u128, HandleKind, BindingId),
+    Page(u128, PageUpdate),
+}
+
+impl ReservedStep {
+    fn identity(&self) -> ReplyReservation {
+        let identity = match self {
+            Self::Lookup(update, edge) => {
+                ReservationIdentity::Lookup(*update, edge.as_ref().map(|edge| edge.id))
+            }
+            Self::Open(update) => {
+                let (node, id, nonce, kind, binding) = update.reply_key();
+                ReservationIdentity::Open(node, id, nonce, kind, binding)
+            }
+            Self::Page { nonce, update } => ReservationIdentity::Page(*nonce, *update),
+        };
+        ReplyReservation(identity)
+    }
+
+    fn matches(&self, reply: &Reply) -> bool {
+        match (self, reply) {
+            (Self::Lookup(update, _), Reply::Entry(entry)) => update.node == entry.node,
+            (
+                Self::Open(update),
+                Reply::Opened {
+                    handle,
+                    entry,
+                    created: false,
+                },
+            ) => update.matches_reply(handle, Some(entry.node), HandleKind::File),
+            (Self::Open(update), Reply::DirectoryOpened(handle)) => {
+                update.matches_reply(handle, None, HandleKind::Directory)
+            }
+            (Self::Page { update, .. }, Reply::Listing(listing)) => update.matches(listing),
+            _ => false,
+        }
+    }
 }
 
 fn check_slot(reserved: Option<&ReservedStep>) -> Result<(), VfsError> {
@@ -209,6 +269,18 @@ impl MountTables {
         Ok(())
     }
 
+    pub(crate) fn binding_values(
+        &self,
+        volume: ironafs_proto::VolumeId,
+    ) -> impl Iterator<Item = ironafs_cache::routes::RouteValues> {
+        self.handles.binding_values(volume)
+    }
+
+    pub(crate) fn finish_volume(&mut self, volume: ironafs_proto::VolumeId) {
+        self.reserved = None;
+        self.handles.finish_volume(volume, &mut self.chains);
+    }
+
     pub(crate) fn identity(&self, node: NodeId) -> Result<Identity, VfsError> {
         self.nodes.resolve(node, self.authority)
     }
@@ -254,6 +326,44 @@ impl MountTables {
         Ok(node)
     }
 
+    /// Binds an original reply to the effect it offers to the driver.
+    pub(crate) fn reserve_reply(
+        &self,
+        outcome: &Result<Reply, VfsError>,
+    ) -> Result<Option<ReplyReservation>, VfsError> {
+        match (self.reserved.as_ref(), outcome) {
+            (Some(step), Ok(reply)) if step.matches(reply) => Ok(Some(step.identity())),
+            (
+                None,
+                Ok(
+                    Reply::Entry(_)
+                    | Reply::Opened { .. }
+                    | Reply::DirectoryOpened(_)
+                    | Reply::Listing(_),
+                ),
+            )
+            | (Some(_), _) => Err(VfsError::Protocol),
+            (None, _) => Ok(None),
+        }
+    }
+
+    pub(crate) fn reservation_matches(&self, reply: Option<ReplyReservation>) -> bool {
+        self.reserved.as_ref().map(ReservedStep::identity) == reply
+    }
+
+    /// Settles only the effect of the original answer.
+    pub(crate) fn settle_answer(
+        &mut self,
+        reply: Option<ReplyReservation>,
+        entries: usize,
+    ) -> Result<(), VfsError> {
+        if !self.reservation_matches(reply) {
+            self.reserved = None;
+            return Err(VfsError::Protocol);
+        }
+        self.settle(Some(entries))
+    }
+
     /// Publishes the waiting effect for an accepted reply, or drops it.
     /// `Some(n)` reports the number of entries in an accepted reply.
     /// `None` means the reply was not accepted.
@@ -293,6 +403,38 @@ impl MountTables {
         Ok(())
     }
 
+    pub(crate) fn reconcile_pins(
+        &mut self,
+        has_pin: impl FnMut(HandleId) -> bool,
+        claim: Option<&mut HandleClaim>,
+        continuation_ending: bool,
+    ) {
+        self.handles
+            .reconcile_pins(has_pin, claim, continuation_ending);
+    }
+
+    /// Couples the checked Start reservation to the claimed pin.
+    pub(crate) fn claim_page(
+        &mut self,
+        reservation: Option<ReplyReservation>,
+        kept: bool,
+    ) -> Result<Option<ReplyReservation>, VfsError> {
+        if !self.reservation_matches(reservation) {
+            return Err(VfsError::Stale);
+        }
+        if !kept {
+            return Ok(reservation);
+        }
+        let reserved = self.reserved.as_mut().ok_or(VfsError::Protocol)?;
+        let ReservedStep::Page { update, .. } = reserved else {
+            return Err(VfsError::Protocol);
+        };
+        if !update.keep() {
+            return Err(VfsError::Protocol);
+        }
+        Ok(Some(reserved.identity()))
+    }
+
     /// Drops the pending effect and the supplied references, and counts excess.
     pub(crate) fn forget(&mut self, node: NodeId, count: u64) {
         self.reserved = None;
@@ -308,8 +450,8 @@ impl MountTables {
     /// # Errors
     ///
     /// Returns `Busy` if the table is full or the id counter is exhausted.
-    pub(crate) fn check_open_room(&mut self) -> Result<(), VfsError> {
-        self.handles.check_room().map(|_| ())
+    pub(crate) fn check_open_room(&mut self) -> Result<HandleId, VfsError> {
+        self.handles.check_room()
     }
 
     /// Reserves an open for which the runner obtained the current grant.
@@ -388,17 +530,19 @@ impl MountTables {
         kind: HandleKind,
         node: NodeId,
         cap: &HandleCap,
-    ) -> Result<(), VfsError> {
-        let chain = self.handles.release(
+    ) -> Result<Option<HandleId>, VfsError> {
+        let released = self.handles.release(
             self.authority.binding,
             kind,
             node,
             cap,
             &mut self.layer_faults,
         )?;
-        self.chains.drop_user(chain);
         self.reserved = None;
-        Ok(())
+        Ok(released.map(|(chain, id)| {
+            self.chains.drop_user(chain);
+            id
+        }))
     }
 }
 
