@@ -368,7 +368,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     fn kind_settlement(
         &mut self,
         call: &Active<'_>,
-        outcome: &Outcome,
+        outcome: &Outcome<'_>,
     ) -> Result<(Stamp, bool), NotSentCause> {
         if call.cancel.is_set() {
             return Err(NotSentCause::Cancelled);
@@ -416,7 +416,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub(super) fn kind_transport_failure(
         &self,
         id: CallId,
-        result: &Outcome,
+        result: &Outcome<'_>,
         now: Option<Stamp>,
     ) -> Option<(Connection<'a>, KindFailure)> {
         let call = self.active.as_ref()?;

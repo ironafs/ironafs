@@ -8,8 +8,8 @@ use ironafs_rx::{
     NotSentCause, Peer, ServiceId,
     acceptor::{IdleConnection, IdleConnectionKey, Sponsor, SponsorKey},
     machine::{
-        AckResult, Bracket, CallId, Input, Notice, READ_BATCH, RequestResult, Send, SendKind,
-        SendResult,
+        AckResult, Bracket, CallId, Input, Notice, READ_BATCH, RequestResult, ResendResult, Send,
+        SendKind, SendResult,
     },
     packet::{DropReason, PACKET_MAX, Packet},
 };
@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{CheckedSend, Datagram, Io, Received, SendRefusal, Server};
 
-impl<D: Datagram> Owner<'_, D> {
+impl<'a, D: Datagram> Owner<'a, D> {
     /// Runs due work, sends and a bounded receive turn.
     /// Returns true when idle polling can make progress.
     pub fn turn(&mut self) -> bool {
@@ -189,18 +189,24 @@ impl<D: Datagram> Owner<'_, D> {
             return;
         }
         let id = call.id;
-        if self.route_guard(id, now, Duration::ZERO).is_err() {
+        if self.route_guard(id, now, Duration::ZERO, true).is_err() {
             self.step_machine(Input::Cancel(id), Some(now));
         }
     }
 
-    fn route_guard(&mut self, id: CallId, now: Stamp, margin: Duration) -> Result<(), CallError> {
+    fn route_guard(
+        &mut self,
+        id: CallId,
+        now: Stamp,
+        margin: Duration,
+        record_veto: bool,
+    ) -> Result<(), CallError> {
         if self.guard_routes(now).is_err()
             || self
                 .route_end()
                 .is_some_and(|end| end.remaining(now.boot) < margin)
         {
-            if let Some(trial) = &mut self.trial {
+            if record_veto && let Some(trial) = &mut self.trial {
                 trial.veto = Some(id);
             }
             return Err(CallError::Stale);
@@ -246,12 +252,16 @@ impl<D: Datagram> Owner<'_, D> {
     }
 
     fn send(&mut self, action: Send, bytes: &[u8], earlier: &[Ticket]) {
-        let (fault, refusal);
         let mut pre = None;
+        let guard = self.pre_send(action, &mut pre, earlier);
+        if action.retransmission {
+            self.send_resend(action, bytes, pre, guard.map_err(|(_, fault)| fault));
+            return;
+        }
+        let (fault, refusal);
         let mut post = None;
         let mut ticket = None;
-        let attempted = self
-            .pre_send(action, &mut pre, earlier)
+        let attempted = guard
             .map_err(|(error, missing)| (Some(error), missing))
             .and_then(|()| {
                 if action.kind == SendKind::Ack
@@ -308,7 +318,64 @@ impl<D: Datagram> Owner<'_, D> {
                 }
             }
         };
-        self.resolve_send(action, result, refusal, Bracket { pre, post }, fault);
+        self.resolve_send(action, result, refusal, Bracket { pre, post }, fault, None);
+    }
+
+    fn send_resend(
+        &mut self,
+        action: Send,
+        bytes: &[u8],
+        pre: Option<Stamp>,
+        guard: Result<(), bool>,
+    ) {
+        let mut post = None;
+        let mut cutoff = None;
+        let (result, fault) = match guard {
+            Err(fault) => (ResendResult::Refused, fault),
+            Ok(()) => match self.checked_outgoing(action, bytes) {
+                Some(CheckedSend::Attempted {
+                    result,
+                    cutoff: after,
+                }) => {
+                    cutoff = after;
+                    if let Io::Error(kind) = result {
+                        self.hint(kind);
+                        // The checked socket returns interruption for another guarded
+                        // system call. This still spends one owner attempt.
+                        if kind == std::io::ErrorKind::Interrupted
+                            && self.send_limit.is_some()
+                            && cutoff.is_none()
+                        {
+                            cutoff = match self.checked_outgoing(action, bytes) {
+                                Some(CheckedSend::Attempted { cutoff, .. }) => cutoff,
+                                Some(CheckedSend::Refused(SendRefusal::Cutoff(reason))) => {
+                                    Some(reason)
+                                }
+                                _ => None,
+                            };
+                        }
+                    }
+                    post = self.clock.sample().ok();
+                    (
+                        ResendResult::Attempted(post.map(|stamp| stamp.awake)),
+                        post.is_none(),
+                    )
+                }
+                Some(CheckedSend::Refused(SendRefusal::Cutoff(reason))) => {
+                    cutoff = Some(reason);
+                    (ResendResult::Refused, false)
+                }
+                _ => (ResendResult::Refused, false),
+            },
+        };
+        self.resolve_send(
+            action,
+            SendResult::RequestResend(result),
+            None,
+            Bracket { pre, post },
+            fault,
+            cutoff,
+        );
     }
 
     fn resolve_send(
@@ -318,6 +385,7 @@ impl<D: Datagram> Owner<'_, D> {
         refusal: Option<CallError>,
         Bracket { pre, post }: Bracket,
         fault: bool,
+        cutoff: Option<crate::SendCutoff>,
     ) {
         let mut outcome = None;
         let resolved = self.machine.sent(action.id, result, &mut |notice| {
@@ -327,6 +395,14 @@ impl<D: Datagram> Owner<'_, D> {
                 outcome = Some((id, result));
             }
         });
+        if let Some(reason) = cutoff {
+            self.stop(reason);
+        }
+        if action.retransmission
+            && let Some(now) = post
+        {
+            self.check_clock_sample(Ok(now));
+        }
         let deliver_fault = fault && self.record_clock_fault();
         if resolved {
             if let Some(pre) = pre {
@@ -372,13 +448,20 @@ impl<D: Datagram> Owner<'_, D> {
             && !self.stop_work()
             && let Some(now) = post.or(pre)
         {
-            self.tick(now);
+            if action.retransmission {
+                let _ = self.acceptor.tick_doubt(now);
+            } else {
+                self.tick(now);
+            }
         }
     }
 
     /// Preserves call expiry at the guard without waking a retry dated
     /// by the post sample.
-    fn expire_send_guard(&mut self, now: Stamp) -> Option<(CallId, ironafs_rx::machine::Outcome)> {
+    fn expire_send_guard(
+        &mut self,
+        now: Stamp,
+    ) -> Option<(CallId, ironafs_rx::machine::Outcome<'a>)> {
         let active = self.active.as_ref().map(|call| call.id);
         let mut outcome = None;
         let _ = self.machine.expire_calls(now, &mut |notice| {
@@ -463,6 +546,7 @@ impl<D: Datagram> Owner<'_, D> {
                 call.id == action.call
                     && call.link.wire.handle == action.connection
                     && call.link.wire.peer == action.peer
+                    && (!action.retransmission || call.handed && call.outcome.is_none())
             })
             .ok_or((rpc(NotSentCause::Closed, true), false))?;
         let handed = call.handed || call.retried;
@@ -476,15 +560,14 @@ impl<D: Datagram> Owner<'_, D> {
         if action.completion && self.idle.is_none() {
             return Ok(());
         }
-        if !action.completion {
-            if action.kind == SendKind::Request
-                && let Some(plan) = &call.planning
-            {
-                self.check_ticket_link(plan, false).map_err(error)?;
-            }
-            if call.cancel.is_set() {
-                return Err(error(NotSentCause::Cancelled));
-            }
+        if !action.completion
+            && action.kind == SendKind::Request
+            && let Some(plan) = &call.planning
+        {
+            self.check_ticket_link(plan, false).map_err(error)?;
+        }
+        if !action.completion && call.cancel.is_set() {
+            return Err(error(NotSentCause::Cancelled));
         }
         let now = self
             .sample_clock_for_bracket()
@@ -511,13 +594,16 @@ impl<D: Datagram> Owner<'_, D> {
         };
         let own = (call.deadline, margin);
         check_times(plan.map(Ticket::time).into_iter().chain([own]), now).map_err(error)?;
-        let check_prefix = self.idle.is_some() && !call.handed;
+        if action.retransmission && self.machine.prepared_call_expired(now) {
+            return Err(error(NotSentCause::Deadline));
+        }
+        let check_prefix = self.idle.is_some() && (!call.handed || action.retransmission);
         if action.kind == SendKind::Request && self.has_trial() {
-            self.route_guard(action.call, now, margin)
+            self.route_guard(action.call, now, margin, !action.retransmission)
                 .map_err(|e| (e, false))?;
         }
         if check_prefix && action.kind == SendKind::Request {
-            if !self.ready_at(now) {
+            if !action.retransmission && !self.ready_at(now) {
                 return Err(error(NotSentCause::SocketGap));
             }
             self.check_earlier(earlier, now, handed)
@@ -532,7 +618,7 @@ impl<D: Datagram> Owner<'_, D> {
             .as_ref()
             .filter(|_| action.kind == SendKind::Request);
         if action.kind == SendKind::Request
-            && !call.handed
+            && (!call.handed || action.retransmission)
             && let Some(kind) = call.kind_hand_off
         {
             self.check(call.link.kind, Some(wire), true)
@@ -577,7 +663,7 @@ impl<D: Datagram> Owner<'_, D> {
                     return Ok((result, Some(rpc(NotSentCause::Cancelled, true))));
                 }
                 if let Err(e) = self
-                    .route_guard(action.call, now, self.data_margin())
+                    .route_guard(action.call, now, self.data_margin(), true)
                     .and_then(|()| self.check_earlier(earlier, now, true))
                 {
                     // A crossed prefix also vetoes the repeat after possible hand-off.
@@ -609,11 +695,7 @@ impl<D: Datagram> Owner<'_, D> {
     }
 
     fn outgoing_attempt(&mut self, action: Send, bytes: &[u8]) -> Result<Io<()>, ()> {
-        let kind = self.active.as_ref().ok_or(())?.link.kind;
-        match self
-            .send_once(kind, action.local, action.peer, bytes, None)
-            .ok_or(())?
-        {
+        match self.checked_outgoing(action, bytes).ok_or(())? {
             CheckedSend::Refused(refusal) => {
                 if let SendRefusal::Cutoff(reason) = refusal {
                     self.stop(reason);
@@ -635,6 +717,11 @@ impl<D: Datagram> Owner<'_, D> {
                 Ok(result)
             }
         }
+    }
+
+    fn checked_outgoing(&mut self, action: Send, bytes: &[u8]) -> Option<CheckedSend<Io<()>>> {
+        let kind = self.active.as_ref()?.link.kind;
+        self.send_once(kind, action.local, action.peer, bytes, None)
     }
 
     /// The only attempt path in lab mode, including same-hold repeats.

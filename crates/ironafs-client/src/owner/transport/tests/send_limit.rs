@@ -14,7 +14,7 @@ use ironafs_budget::Account;
 use ironafs_rx::{
     ConnId, NullClass,
     acceptor::{Acceptor, Procedure, Request},
-    machine::Local,
+    machine::{Failure, Local},
     packet::{SendHeader, encode_request},
 };
 
@@ -955,7 +955,7 @@ fn lab_idle_data_cannot_answer_the_next_call_on_either_server() {
         };
         owner.io.input.push_back((read, reply.clone()));
         owner.turn();
-        assert_eq!(owner.take().unwrap().unwrap().reply.bytes, b"read");
+        assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"read");
 
         let header = Header::decode(reply.first_chunk().unwrap()).unwrap();
         let next = header.call + 1;
@@ -978,7 +978,7 @@ fn lab_idle_data_cannot_answer_the_next_call_on_either_server() {
         reply[28..].copy_from_slice(b"good");
         owner.io.input.push_back((read, reply));
         owner.turn();
-        assert_eq!(owner.take().unwrap().unwrap().reply.bytes, b"good");
+        assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"good");
     }
 }
 
@@ -1897,4 +1897,271 @@ fn uncertain_and_accepted_same_hold_repeats_keep_the_original_send_guard() {
         assert_eq!(sent.network, 1);
         assert_eq!(sent.ticket.link.peer, 0x7f00_0001_1b63);
     }
+}
+
+fn begin_eligible(owner: &mut Owner<'_, Script<'_>>) -> ConnId {
+    let conn = begin(owner, Server::File, FILE);
+    crate::owner::tests::select_resend(owner, b"read", Duration::from_secs(10));
+    conn
+}
+
+#[test]
+fn resend_keeps_uncertain_first_send_ineligible_for_callbacks() {
+    let site = Site::new();
+    let mut owner = owner(&site, MARK);
+    let conn = begin_eligible(&mut owner);
+    for _ in 0..2 {
+        owner.io.outcomes.push_back(Attempt {
+            result: Io::Error(ErrorKind::Other),
+            after: Change::None,
+            after_sample: Change::None,
+        });
+    }
+    owner.turn();
+    let ticket = owner.active.as_ref().unwrap().ticket.clone().unwrap();
+    assert!(owner.active.as_ref().unwrap().handed);
+    assert_eq!(owner.sponsor(site.clock.sample().unwrap()), None);
+    site.advance(Duration::from_secs(1));
+    owner.turn();
+    assert_eq!(owner.io.attempted.len(), 3);
+    let copy = owner.io.attempted.last().unwrap().clone();
+    assert_eq!(copy[21], 0x07);
+    assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+    assert_eq!(owner.sponsor(site.clock.sample().unwrap()), None);
+    assert!(
+        owner
+            .active
+            .as_ref()
+            .unwrap()
+            .ticket
+            .as_ref()
+            .unwrap()
+            .same_send(&ticket)
+    );
+    read_reply(&mut owner, conn, &copy, 1, &[4]);
+    assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"r");
+}
+
+#[test]
+fn resend_block_and_error_each_spend_one_attempt_from_post_sample() {
+    for (result, hints) in [(Io::WouldBlock, 0), (Io::Error(ErrorKind::Other), 1)] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        begin_eligible(&mut owner);
+        owner.turn();
+        owner.io.outcomes.push_back(Attempt {
+            result,
+            after: Change::None,
+            after_sample: Change::Advance(250_000_000),
+        });
+        site.advance(Duration::from_secs(1));
+        owner.turn();
+        assert_eq!(owner.io.attempted.len(), 2);
+        assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+        assert_eq!(owner.hints, hints);
+        assert!(owner.active.as_ref().unwrap().outcome.is_none());
+        site.advance(Duration::from_millis(1_999));
+        owner.turn();
+        assert_eq!(owner.io.attempted.len(), 2);
+        site.advance(Duration::from_millis(1));
+        owner.turn();
+        assert_eq!(owner.io.attempted.len(), 3);
+        assert_eq!(owner.outgoing_counts().request_retransmits, 2);
+    }
+}
+
+#[test]
+fn socket_refusal_disarms_but_refused_interrupted_repeat_still_counts() {
+    for interrupted in [false, true] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        let conn = begin_eligible(&mut owner);
+        owner.turn();
+        owner.io.refuse_at = Some(1 + usize::from(interrupted));
+        if interrupted {
+            owner.io.outcomes.push_back(Attempt {
+                result: Io::Error(ErrorKind::Interrupted),
+                after: Change::None,
+                after_sample: Change::Advance(250_000_000),
+            });
+        }
+        site.advance(Duration::from_secs(1));
+        owner.turn();
+        assert_eq!(owner.io.refused, 1);
+        assert_eq!(owner.io.attempted.len(), 1 + usize::from(interrupted));
+        assert_eq!(owner.hints, u64::from(interrupted));
+        assert_eq!(
+            owner.outgoing_counts().request_retransmits,
+            u64::from(interrupted)
+        );
+        assert!(owner.active.as_ref().unwrap().outcome.is_none());
+        assert_eq!(
+            owner.machine.due().1,
+            Some(AwakeInstant::from_nanos(if interrupted {
+                3_250_000_000
+            } else {
+                10_000_000_000
+            })),
+        );
+        owner.io.refuse_at = None;
+        site.advance(Duration::from_secs(2));
+        owner.turn();
+        assert_eq!(owner.io.attempted.len(), 1 + 2 * usize::from(interrupted));
+        let request = owner.io.attempted[0].clone();
+        read_reply(&mut owner, conn, &request, 1, &[4]);
+        assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"r");
+    }
+}
+
+#[test]
+fn resend_keeps_shared_ticket_checks_in_idle_service_without_socket_freshness() {
+    for case in 0..3 {
+        let site = Site::new();
+        let mut owner = checked_owner(&site, true);
+        begin_eligible(&mut owner);
+        owner.turn();
+        let ticket = owner.active.as_ref().unwrap().ticket.clone().unwrap();
+        site.advance(Duration::from_secs(1));
+        assert!(!owner.ready_at(site.clock.sample().unwrap()));
+        if case == 1 {
+            owner.active.as_mut().unwrap().planning = Some(ticket.clone());
+        }
+        if case != 0 {
+            assert!(owner.advance_count());
+        }
+        let earlier = if case == 2 {
+            std::slice::from_ref(&ticket)
+        } else {
+            &[]
+        };
+        owner.call_turn(earlier);
+        assert_eq!(
+            owner.io.attempted.len(),
+            if case == 0 { 2 } else { 1 },
+            "case {case}"
+        );
+        assert_eq!(
+            owner.outgoing_counts().request_retransmits,
+            u64::from(case == 0)
+        );
+        assert!(owner.active.as_ref().unwrap().outcome.is_none());
+    }
+}
+
+#[test]
+fn resend_at_mark_never_calls_socket_but_post_mark_keeps_attempt_count() {
+    for before in [true, false] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        begin_eligible(&mut owner);
+        owner.turn();
+        site.advance(Duration::from_secs(1));
+        if before {
+            owner.io.before_socket = Change::Advance(4_000_000_000);
+        } else {
+            owner.io.outcomes.push_back(Attempt {
+                result: Io::Accepted(()),
+                after: Change::Advance(4_000_000_000),
+                after_sample: Change::None,
+            });
+        }
+        stopped(
+            || {
+                owner.turn();
+            },
+            SendCutoff::Mark,
+        );
+        assert_eq!(owner.io.attempted.len(), if before { 1 } else { 2 });
+        assert_eq!(
+            owner.outgoing_counts().request_retransmits,
+            u64::from(!before)
+        );
+    }
+}
+
+#[test]
+fn prepared_resend_refuses_t_cancel_retirement_and_wrong_destination() {
+    for case in 0..4 {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        owner.send_limit = Some(
+            SendLimit::new(
+                LOCATION,
+                FILE,
+                BootInstant::from_nanos(20_000_000_000),
+                BootInstant::from_nanos(25_000_000_000),
+                site.clock.sample().unwrap(),
+                &Stop,
+            )
+            .unwrap(),
+        );
+        let conn = begin_eligible(&mut owner);
+        owner.turn();
+        site.advance(Duration::from_secs(1));
+        owner.tick(site.clock.sample().unwrap());
+        let mut bytes = [0; PACKET_MAX];
+        let copy = owner
+            .machine
+            .next_send(&mut bytes, &mut |_| panic!("unexpected verdict"))
+            .unwrap();
+        assert!(copy.retransmission);
+        match case {
+            0 => site.advance(Duration::from_secs(9)),
+            1 => {
+                let flag = std::sync::Arc::new(Flag::default());
+                flag.fire();
+                owner.active.as_mut().unwrap().cancel = flag;
+            }
+            2 => owner.deferred_file_retirement = Some(conn),
+            _ => owner.active.as_mut().unwrap().link.kind = Server::Location,
+        }
+        owner.send(copy, &bytes[..copy.len], &[]);
+        assert_eq!(owner.io.attempted.len(), 1, "case {case}");
+        assert_eq!(owner.outgoing_counts().request_retransmits, 0);
+        if case == 0 {
+            assert_eq!(
+                owner.active.as_ref().unwrap().outcome,
+                Some(Outcome::Failed(Failure::Timeout, true))
+            );
+        } else {
+            assert!(owner.active.as_ref().unwrap().outcome.is_none());
+            assert_eq!(
+                owner.machine.due().1,
+                Some(AwakeInstant::from_nanos(10_000_000_000))
+            );
+        }
+    }
+}
+
+#[test]
+fn good_resend_post_sample_leaves_t_for_the_next_turn() {
+    let site = Site::new();
+    let mut owner = owner(&site, MARK);
+    owner.send_limit = Some(
+        SendLimit::new(
+            LOCATION,
+            FILE,
+            BootInstant::from_nanos(20_000_000_000),
+            BootInstant::from_nanos(25_000_000_000),
+            site.clock.sample().unwrap(),
+            &Stop,
+        )
+        .unwrap(),
+    );
+    begin_eligible(&mut owner);
+    owner.turn();
+    owner.io.outcomes.push_back(Attempt {
+        result: Io::Accepted(()),
+        after: Change::None,
+        after_sample: Change::Advance(9_000_000_000),
+    });
+    site.advance(Duration::from_secs(1));
+    owner.turn();
+    assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+    assert!(owner.active.as_ref().unwrap().outcome.is_none());
+    owner.turn();
+    assert_eq!(
+        owner.active.as_ref().unwrap().outcome,
+        Some(Outcome::Failed(Failure::Timeout, true))
+    );
 }

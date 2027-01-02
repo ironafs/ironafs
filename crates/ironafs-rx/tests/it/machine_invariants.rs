@@ -231,8 +231,8 @@ struct Run {
     sites: [Site; 2],
     queued: VecDeque<Datagram>,
     pending: Option<(Datagram, Send)>,
-    notices: Vec<Notice>,
-    observed: Vec<Notice>,
+    notices: Vec<Notice<'static>>,
+    observed: Vec<Notice<'static>>,
     counts: Accounting,
     reads: usize,
 }
@@ -315,7 +315,7 @@ impl Run {
         }
     }
 
-    fn finish(&mut self, index: usize, outcome: Outcome) {
+    fn finish(&mut self, index: usize, outcome: Outcome<'static>) {
         if let Some(site) = self.sites.get_mut(index)
             && let Some(call) = site.call.take()
         {
@@ -529,7 +529,7 @@ impl Run {
                         && let Request::Handed(first_sent) = call.request
                     {
                         verdict = Some(Outcome::Completed(Reply {
-                            bytes,
+                            bytes: bytes.into(),
                             first_sent,
                             via,
                         }));

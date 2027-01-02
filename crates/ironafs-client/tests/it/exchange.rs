@@ -46,7 +46,7 @@ fn crossed_first_contact_retries_once_then_publishes_current_tickets() {
     script.read(reply(2, b"current"));
     owner.turn();
     let result = owner.take().unwrap().unwrap();
-    assert_eq!(result.reply.bytes, b"current");
+    assert_eq!(&*result.reply.bytes, b"current");
     let plan = result.ticket.unwrap();
     assert_eq!(script.writes()[4..], [request(2, 3), completion(2, 4)]);
 
@@ -489,7 +489,7 @@ fn would_block_rechecks_before_redrawing_a_serial() {
             );
             assert_eq!(script.writes(), [request(1, 1)]);
         } else {
-            assert_eq!(owner.take().unwrap().unwrap().reply.bytes, b"done");
+            assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"done");
             assert_eq!(
                 script.writes(),
                 [request(1, 1), request(1, 2), completion(1, 3)]
@@ -804,7 +804,7 @@ fn an_idle_poll_waits_at_most_one_millisecond() {
     let late = script.clone();
     script.during_next_read(move || late.read(reply(1, b"done")));
     assert_eq!(
-        owner
+        &*owner
             .fetch(call(fs, time.deadline(), None))
             .unwrap()
             .reply

@@ -1085,10 +1085,11 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    reply buffers grow `[OWN]`. The draft’s implicit acknowledgement
    remains `[X1 "Packet Types": UNVERIFIED]`.
 4. **Reply.** The machine assembles reply DATA in order under point 8
-   and returns it with `Completed` (point 16, rule 4). At
-   point 8’s reply-phase check, drop `early_reply` if IronAFS’s last
-   request DATA has not had an on-time possible hand-off (5.12,
-   point 4). This limits an early reply to a drop `[OWN]`. The draft
+   and returns it with `Completed` (point 16, rule 4). On a path that
+   can match before the last request DATA has had an on-time possible
+   hand-off (5.12, point 4), point 8’s reply-phase check drops such a
+   reply as `early_reply`. In Q1, a reply before request DATA 1 hand-off
+   is `unmatched` under 5.6, point 7 `[OWN]`. The draft
    says the acceptor waits for a complete request `[X1 "RPC Layer":
    UNVERIFIED]`.
 5. **Completion.** The call completes when every reply packet up to and
@@ -2631,10 +2632,12 @@ Every value read from a packet is untrusted (coding standards rule 2).
     resend attempts = 5,776 octets; ≤ 6 attempts without first-send
     `WouldBlock`, 8,664 octets). Per 60 s silent call: ≤ 9 logical
     sends (8 resend attempts through 55 s = 11,552 octets; 12,996
-    logical; ≤ 10 attempts, 14,440 octets). Per 120 s call with
-    answered PINGs: ≤ 15 logical sends (14 resend attempts through
-    115 s = 20,216 octets; 21,660 logical; ≤ 16 attempts, 23,104
-    octets). Across serial calls sharing 20 s: ≤ 19 resend attempts
+    logical; ≤ 10 attempts without first-send `WouldBlock`, 14,440
+    octets). Per 120 s call with enough accepted hearing to keep T
+    from expiring (such as answered PINGs on a path that sends them):
+    ≤ 15 logical sends (14 resend attempts through 115 s = 20,216
+    octets; 21,660 logical; ≤ 16 attempts without first-send
+    `WouldBlock`, 23,104 octets). Across serial calls sharing 20 s: ≤ 19 resend attempts
     (27,436 octets); across a 90 s lab mark: ≤ 89 (128,516 octets).
     The incoming reply quotas in 5.10, point 11 apply to the separate
     acceptor queue.
@@ -3380,7 +3383,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | Request DATA 1 would block, then succeeds on retry. Separately deliver a cancel or a deadline timer step before retry | `S` stays 1 until acceptance, then 2. The retry has a fresh serial. Cancel gives `Cancelled` and `NotSent(Cancelled)`. Expiry gives `DeadlineExceeded` and `NotSent(Deadline)`. Both leave `sent_any` false, no retry or ABORT. |
   | A first send keeps returning "would block". Report writable after 100 ms, then immediately after each retry. Repeat without writable reports | First retry at 100 ms, then waits of 1, 2, 4, 8 and 10 s, capped at 10 s. In the repeat the first wait is 1 s, then the same backoff. |
   | Request DATA 1 stays blocked. Receive valid DATA, ACK ping (`F = 1, N = 0`, request-ack), ACKALL, BUSY and call ABORT below the rate limit. Run timers through T of waiting, then at deadline before the next retry | Five `unmatched` drops only. No PING, answer or `Timeout`. At deadline `DeadlineExceeded`, `sent_any` false and `NotSent(Deadline)`. |
-  | The send of request DATA 1 returns an error other than "would block". Repeat with a second error, then with "would block" on the second send | Same bytes in both sends, `post` after the second, `S = 2`, `sent_any` true. A valid reply completes the call. Count each error other than "would block" toward the hints. With two failures and silence, the usual retransmission timer runs until `Timeout`. |
+  | The send of request DATA 1 returns an error other than "would block". Repeat with a second error, then with "would block" on the second send | Same bytes in both sends, `post` after the second, `S = 2`, `sent_any` true. A valid reply completes the call. Count each error other than "would block" toward the hints. With two failures and silence, only an eligible request runs its retransmission timer while the call is live. |
   | "Would block" on a retransmission, ACK, PING, BUSY, ABORT or RESPONSE | Nothing stays queued. The retransmission next runs at its timeout, and the next PING comes KT after the dropped one was queued. |
   | An error other than "would block", twice, on a retransmission (other than Q1 request DATA 1), ACK or PING | Two sends of the same bytes and two errors counted as hints. The retransmission or PING next runs on its usual timer. |
   | DATA 1 and 2 of a request are queued, and the send of DATA 1 would block. Repeat with DATA 2 blocked until after the deadline | DATA 2 is not tried before DATA 1 is accepted. In the repeat `DeadlineExceeded`, and DATA 2 is never sent. |

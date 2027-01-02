@@ -914,7 +914,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         connection: ConnId,
         lookup: Lookup<'_>,
         fence: ListingFence<'_>,
-    ) -> Result<ResultReply, ListingError> {
+    ) -> Result<ResultReply<'a>, ListingError> {
         self.listing_call(
             request,
             (connection, Procedure::GetEntryByName),
@@ -1076,7 +1076,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         caps: (usize, usize),
         (planning, fits): (Option<&Ticket>, impl FnMut(&[u8]) -> bool),
         fence: ListingFence<'_>,
-    ) -> Result<(ResultReply, Connection<'a>), ListingError> {
+    ) -> Result<(ResultReply<'a>, Connection<'a>), ListingError> {
         if let ListingFence::Checked(earlier) | ListingFence::RetryChecked(earlier) = fence {
             self.claim_deadline(request.deadline)
                 .map_err(ListingError::Publish)?;
@@ -1533,7 +1533,7 @@ impl VolumeRead<'_> {
         plan: FetchPlan,
         planning: &Ticket,
         fits: impl Fn(fs::FetchReply<'_>) -> bool,
-    ) -> Result<(ResultReply, Connection<'a>), ListingError> {
+    ) -> Result<(ResultReply<'a>, Connection<'a>), ListingError> {
         if let Some(ledger) = &self.crossing
             && owner.has_trial()
         {
@@ -1569,7 +1569,7 @@ impl VolumeRead<'_> {
         owner: &mut Owner<'_, impl Datagram>,
         plan: FetchPlan,
         planning: &Ticket,
-        result: &'a mut ResultReply,
+        result: &'a mut ResultReply<'_>,
     ) -> Result<fs::FetchReply<'a>, ListingError> {
         let bytes = &result.reply.bytes;
         let (contents, record) = owner.checked_reply(
@@ -1620,7 +1620,7 @@ impl VolumeRead<'_> {
         owner: &mut Owner<'_, impl Datagram>,
         plan: FetchPlan,
         planning: &Ticket,
-        result: &'a mut ResultReply,
+        result: &'a mut ResultReply<'_>,
     ) -> Result<fs::FetchReply<'a>, ListingError> {
         let fetched = self.decode_crossing_frame(owner, plan, planning, result)?;
         self.observe_fetch_extent(fetched.status_reply())?;

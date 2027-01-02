@@ -216,7 +216,7 @@ fn foreign_destinations_never_reach_the_transport_for_any_call() {
     let payload = packet([42, 16, 1, 1, 1], 1, 4, 1, b"ok");
     script.read(payload);
     assert_eq!(
-        owner
+        &*owner
             .fetch(call(permitted, time.deadline(), None))
             .unwrap()
             .reply
@@ -705,7 +705,7 @@ fn an_on_time_abort_or_reply_keeps_its_connection_after_a_late_verdict() {
         );
         script.read(reply(2, b"new"));
         assert_eq!(
-            owner
+            &*owner
                 .fetch(call(fs, time.deadline(), None))
                 .unwrap()
                 .reply

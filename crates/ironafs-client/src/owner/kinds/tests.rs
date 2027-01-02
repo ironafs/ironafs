@@ -244,7 +244,9 @@ fn f74_completed_bad_frames_send_ack_before_deferred_retirement() {
             else {
                 panic!("expected staged completion");
             };
-            reply.bytes.push(0);
+            let mut bytes = reply.bytes.to_vec();
+            bytes.push(0);
+            reply.bytes = bytes.into();
         }
         assert!(matches!(take(&mut owner), Batch::Stop), "{fault}");
         assert_eq!(

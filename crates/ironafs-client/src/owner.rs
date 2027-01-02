@@ -847,7 +847,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Records the active call's end, reported by a step at `now`. A refusal
     /// that already covers its connection outranks any other failure, and a
     /// fired cancel outranks the clock, the deadline and silence.
-    fn stage(&mut self, outcome: Option<(CallId, Outcome)>, now: Option<Stamp>) {
+    fn stage(&mut self, outcome: Option<(CallId, Outcome<'a>)>, now: Option<Stamp>) {
         let Some((id, mut result)) = outcome else {
             return;
         };

@@ -9,7 +9,7 @@ use ironafs_proto::VolumeId;
 use ironafs_rx::{
     ConnId, NoReplyCause, NotSentCause, Peer, Reply, RpcError, ServiceId,
     machine::{
-        CallId, Failure, Input, Local, Open, Outcome, READ_BATCH, Start, deadline_failure,
+        CallId, Failure, Input, Local, Open, Outcome, Payload, READ_BATCH, Start, deadline_failure,
         remaining,
     },
     packet::{NUMBER_MAX, PAYLOAD_MAX},
@@ -161,9 +161,9 @@ impl Ticket {
 }
 
 /// A complete reply and its hand-off ticket.
-pub struct ResultReply {
+pub struct ResultReply<'a> {
     /// Complete RPC payload and transport evidence.
-    pub reply: Reply,
+    pub reply: Reply<Payload<'a>>,
     /// Fence under which the result was accepted.
     pub ticket: Option<Ticket>,
 }
@@ -224,14 +224,14 @@ pub(super) struct Active<'a> {
     pub(super) accepted: Option<ironafs_time::AwakeInstant>,
     pub(super) handed: bool,
     pub(super) retried: bool,
-    pub(super) outcome: Option<Outcome>,
+    pub(super) outcome: Option<Outcome<'a>>,
     refusal: Option<CallError>,
     pub(super) kind_hand_off: Option<KindHandOff>,
 }
 
 impl Active<'_> {
     /// Only the outcome of this attempt counts, even after a crossed reply.
-    pub(super) fn must_retire(&self, outcome: &Outcome, bad_reply: bool) -> bool {
+    pub(super) fn must_retire(&self, outcome: &Outcome<'_>, bad_reply: bool) -> bool {
         bad_reply || self.handed && matches!(outcome, Outcome::Failed(..))
     }
 
@@ -392,7 +392,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     /// Finishes a staged verdict or queues the one eligible crossed-read retry.
     #[must_use]
-    pub fn take(&mut self) -> Option<Result<ResultReply, CallError>> {
+    pub fn take(&mut self) -> Option<Result<ResultReply<'a>, CallError>> {
         self.pending_read = None;
         self.take_with(ListingFence::Legacy(&[]), |_| true)
     }
@@ -402,7 +402,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         &mut self,
         fence: ListingFence<'_>,
         fits: impl FnOnce(&[u8]) -> bool,
-    ) -> Option<Result<ResultReply, CallError>> {
+    ) -> Option<Result<ResultReply<'a>, CallError>> {
         self.finish_close();
         self.active.as_ref()?.outcome.as_ref()?;
         self.drain_sends(&[]);
@@ -458,7 +458,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     fn verdict(
         &mut self,
         call: &Active<'_>,
-        outcome: &Outcome,
+        outcome: &Outcome<'_>,
         earlier: &[Ticket],
     ) -> Result<(), CallError> {
         let handed = call.handed || call.retried;
@@ -529,7 +529,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// # Errors
     ///
     /// Returns admission, transport or fileserver fence failures.
-    pub fn fetch(&mut self, call: Call<'_>) -> Result<ResultReply, CallError> {
+    pub fn fetch(&mut self, call: Call<'_>) -> Result<ResultReply<'a>, CallError> {
         if self.send_limit.is_some() {
             self.pending_read = None;
             self.finish_close();
@@ -549,7 +549,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         call: Call<'_>,
         fence: ListingFence<'_>,
         mut fits: impl FnMut(&[u8]) -> bool,
-    ) -> Result<(ResultReply, Connection<'a>), CallError> {
+    ) -> Result<(ResultReply<'a>, Connection<'a>), CallError> {
         let link = self.begin_call(call, None).map_err(CallError::Rpc)?;
         self.drive_call(fence.earlier(), |owner| owner.take_with(fence, &mut fits))
             .map(|reply| (reply, link))
@@ -1148,7 +1148,7 @@ impl fmt::Debug for Ticket {
     }
 }
 
-impl fmt::Debug for ResultReply {
+impl fmt::Debug for ResultReply<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResultReply").finish_non_exhaustive()
     }

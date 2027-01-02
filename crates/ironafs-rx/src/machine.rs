@@ -21,7 +21,7 @@ mod counts;
 mod types;
 
 use call::Call;
-pub use call::{deadline_failure, remaining};
+pub use call::{Payload, deadline_failure, remaining};
 pub use counts::{Counts, SourceCounts};
 pub use types::*;
 
@@ -31,7 +31,7 @@ pub const IDENTITIES: usize = 4096;
 pub const READ_BATCH: usize = 64;
 const PING_INTERVAL: Duration = Duration::from_millis(250);
 
-struct Connection {
+struct Connection<'a> {
     open: Open,
     epoch: u32,
     id: u32,
@@ -39,10 +39,10 @@ struct Connection {
     serial: u32,
     last_ping: Option<AwakeInstant>,
     aborts: u64,
-    call: Option<Call>,
+    call: Option<Call<'a>>,
 }
 
-impl Connection {
+impl<'a> Connection<'a> {
     fn count_abort(aborts: &mut u64) {
         *aborts = aborts.saturating_add(1);
     }
@@ -71,7 +71,12 @@ impl Connection {
         }
     }
 
-    fn finish(&mut self, outcome: Outcome, acks: &mut VecDeque<QueuedAck>, sink: &mut Sink<'_>) {
+    fn finish(
+        &mut self,
+        outcome: Outcome<'a>,
+        acks: &mut VecDeque<QueuedAck>,
+        sink: &mut Sink<'_, 'a>,
+    ) {
         if let Some(call) = self.call.take() {
             if !matches!(outcome, Outcome::Completed(_)) {
                 acks.retain(|ack| ack.call != call.id);
@@ -80,7 +85,7 @@ impl Connection {
         }
     }
 
-    fn fail(&mut self, cause: Failure, acks: &mut VecDeque<QueuedAck>, sink: &mut Sink<'_>) {
+    fn fail(&mut self, cause: Failure, acks: &mut VecDeque<QueuedAck>, sink: &mut Sink<'_, 'a>) {
         if let Some(call) = &self.call {
             self.finish(Outcome::Failed(cause, call.sent_any), acks, sink);
         }
@@ -123,7 +128,7 @@ struct QueuedAck {
 /// Bounded, deterministic state for one owner and one lab run.
 #[derive(Default)]
 pub struct Machine<'a> {
-    live: SortedMap<u32, Connection>,
+    live: SortedMap<u32, Connection<'a>>,
     handles: SortedMap<ConnId, u32>,
     // Includes the live pairs so retirement needs no allocation.
     pairs: SortedMap<(u32, u32), ()>,
@@ -133,6 +138,7 @@ pub struct Machine<'a> {
     reads: usize,
     counts: Counts,
     safety: Option<Allocation<'a>>,
+    account: Option<&'a Account>,
     #[cfg(test)]
     open_limits: Option<[usize; 3]>,
 }
@@ -145,6 +151,7 @@ impl<'a> Machine<'a> {
     }
 
     /// Funds and allocates the ACK queue before the owner starts.
+    /// Eligible calls use the same account for request and reply payload storage.
     /// The machine retains the receipt through teardown.
     ///
     /// # Errors
@@ -164,6 +171,7 @@ impl<'a> Machine<'a> {
         let (queue, charge) = account.fixed_queue(READ_BATCH + IDENTITIES)?;
         machine.acks = queue;
         machine.safety = Some(charge);
+        machine.account = Some(account);
         Ok(machine)
     }
 
@@ -217,7 +225,7 @@ impl<'a> Machine<'a> {
         &mut self,
         stamp: Option<Stamp>,
         input: Input<'_>,
-        sink: &mut Sink<'_>,
+        sink: &mut Sink<'_, 'a>,
     ) -> Result<(), DrainRequired> {
         if self.action.is_some()
             || (matches!(input, Input::Read { .. } | Input::ReadFrame { .. })
@@ -351,7 +359,7 @@ impl<'a> Machine<'a> {
         Err(OpenError::Redraws)
     }
 
-    fn close(&mut self, handle: ConnId, sink: &mut Sink<'_>) {
+    fn close(&mut self, handle: ConnId, sink: &mut Sink<'_, 'a>) {
         if let Some(mut conn) = self
             .handles
             .remove(&handle)
@@ -367,7 +375,7 @@ impl<'a> Machine<'a> {
         stamp: Option<Stamp>,
         start: Start<'_>,
         resend: bool,
-        sink: &mut Sink<'_>,
+        sink: &mut Sink<'_, 'a>,
     ) -> Result<(), Failure> {
         if let Some(failure) = deadline_failure(start.deadline, stamp) {
             return Err(failure);
@@ -406,12 +414,12 @@ impl<'a> Machine<'a> {
             self.close(start.handle, sink);
             return Err(Failure::StartRefused);
         };
-        conn.call = Some(Call::new(start, timeout, resend)?);
+        conn.call = Some(Call::new(start, timeout, resend, self.account)?);
         conn.number = number;
         Ok(())
     }
 
-    fn ready(&mut self, now: AwakeInstant, writable: bool, sink: &mut Sink<'_>) {
+    fn ready(&mut self, now: AwakeInstant, writable: bool, sink: &mut Sink<'_, 'a>) {
         for conn in self.live.values_mut() {
             let Some(call) = &mut conn.call else { continue };
             call.wake_request(now, writable);
@@ -425,10 +433,10 @@ impl<'a> Machine<'a> {
     }
 
     fn lookup<'live>(
-        live: &'live mut SortedMap<u32, Connection>,
+        live: &'live mut SortedMap<u32, Connection<'a>>,
         local: Local,
         frame: Frame<'_>,
-    ) -> Result<&'live mut Connection, DropReason> {
+    ) -> Result<&'live mut Connection<'a>, DropReason> {
         let head = frame.header();
         live.get_mut(&head.connection)
             .filter(|conn| {
@@ -464,7 +472,7 @@ impl<'a> Machine<'a> {
         local: Local,
         frame: Frame<'_>,
         now: Stamp,
-        sink: &mut Sink<'_>,
+        sink: &mut Sink<'_, 'a>,
     ) -> Result<(), DropReason> {
         let head = frame.header();
         let conn = Self::lookup(&mut self.live, local, frame)?;
@@ -532,7 +540,11 @@ impl<'a> Machine<'a> {
 
     /// Prepares one send. Resolve its id with [`Self::sent`] before stepping
     /// or preparing another. Reaching the end of the drain allows more reads.
-    pub fn next_send(&mut self, out: &mut [u8; PACKET_MAX], sink: &mut Sink<'_>) -> Option<Send> {
+    pub fn next_send(
+        &mut self,
+        out: &mut [u8; PACKET_MAX],
+        sink: &mut Sink<'_, 'a>,
+    ) -> Option<Send> {
         if self.action.is_some() {
             return None;
         }
@@ -596,7 +608,7 @@ impl<'a> Machine<'a> {
     /// }
     /// ```
     #[must_use = "a rejected result leaves the prepared send outstanding"]
-    pub fn sent(&mut self, id: SendId, result: SendResult, sink: &mut Sink<'_>) -> bool {
+    pub fn sent(&mut self, id: SendId, result: SendResult, sink: &mut Sink<'_, 'a>) -> bool {
         let Some(action) = self.action.filter(|action| {
             action.id == id
                 && action.kind == result.kind()
@@ -615,7 +627,7 @@ impl<'a> Machine<'a> {
         true
     }
 
-    fn request_sent(&mut self, handle: ConnId, result: RequestResult, sink: &mut Sink<'_>) {
+    fn request_sent(&mut self, handle: ConnId, result: RequestResult, sink: &mut Sink<'_, 'a>) {
         let Some(conn) = self
             .handles
             .get(&handle)
@@ -654,7 +666,7 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn request_resent(&mut self, handle: ConnId, result: ResendResult, sink: &mut Sink<'_>) {
+    fn request_resent(&mut self, handle: ConnId, result: ResendResult, sink: &mut Sink<'_, 'a>) {
         let Some(request) = self
             .handles
             .get(&handle)
@@ -681,7 +693,11 @@ impl<'a> Machine<'a> {
     /// # Errors
     ///
     /// A prepared send must be resolved first.
-    pub fn expire_calls(&mut self, now: Stamp, sink: &mut Sink<'_>) -> Result<(), DrainRequired> {
+    pub fn expire_calls(
+        &mut self,
+        now: Stamp,
+        sink: &mut Sink<'_, 'a>,
+    ) -> Result<(), DrainRequired> {
         if self.action.is_some() {
             return Err(DrainRequired);
         }
@@ -689,7 +705,7 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    fn expire(&mut self, stamp: Option<Stamp>, sink: &mut Sink<'_>) {
+    fn expire(&mut self, stamp: Option<Stamp>, sink: &mut Sink<'_, 'a>) {
         for conn in self.live.values_mut() {
             if let Some(failure) = conn.call.as_ref().and_then(|call| call.expired(stamp)) {
                 conn.fail(failure, &mut self.acks, sink);

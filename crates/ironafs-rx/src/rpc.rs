@@ -124,9 +124,9 @@ pub struct EndpointGeneration(pub u64);
 
 /// A complete reply to a call (5.4, point 1).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reply {
+pub struct Reply<Bytes = Vec<u8>> {
     /// The reply's bytes, at most the call's cap.
-    pub bytes: Vec<u8>,
+    pub bytes: Bytes,
     /// When the request was first handed to the transport (C26, point 2),
     /// the `Clock::sample` taken just before acceptance. `None` if the sample
     /// failed: no lifetime is counted from it (C37, point 5).

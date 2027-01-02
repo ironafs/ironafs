@@ -7,7 +7,7 @@ use core::time::Duration;
 
 use ironafs_time::{AwakeInstant, Deadline, Stamp};
 
-use super::call::deadline_failure;
+use super::call::{Payload, deadline_failure};
 use crate::{
     AddrFamily, ConnId, EndpointGeneration, Peer, Reply, ReplyEvidence, ServiceId, packet::Frame,
 };
@@ -24,7 +24,7 @@ pub struct CallId(pub u64);
 pub struct SendId(pub(super) u64);
 
 /// The owner stages notices without re-entering the machine.
-pub type Sink<'a> = dyn FnMut(Notice) + 'a;
+pub type Sink<'sink, 'account> = dyn FnMut(Notice<'account>) + 'sink;
 
 /// An open request carrying the owner's current permit.
 #[derive(Clone, Copy, Debug)]
@@ -120,19 +120,23 @@ pub enum OpenError {
 }
 
 /// An open result or the terminal outcome of a call.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Notice {
+#[expect(
+    clippy::large_enum_variant,
+    reason = "rule 3: move the completed payload and receipt without allocating a notice"
+)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Notice<'account> {
     /// The open result, identified by its requested handle.
     Opened(ConnId, Result<(), OpenError>),
     /// A call verdict, identified by its requested handle.
-    Call(CallId, Outcome),
+    Call(CallId, Outcome<'account>),
 }
 
 /// A call's single terminal outcome.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Outcome {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome<'account> {
     /// The whole reply and its evidence.
-    Completed(Reply),
+    Completed(Reply<Payload<'account>>),
     /// The signed ABORT code and evidence of its receipt.
     Aborted(i32, ReplyEvidence),
     /// The cause and whether the request might have been sent.

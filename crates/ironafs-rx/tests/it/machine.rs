@@ -16,6 +16,7 @@ use ironafs_time::{Deadline, Stamp};
 use super::decode_invariants::PEER;
 use super::machine_invariants::{draw_pair, stamp};
 
+mod funded;
 mod lifecycle;
 mod receive;
 mod resend;
@@ -59,10 +60,10 @@ fn start(handle: ConnId, call: CallId) -> Start<'static> {
 #[derive(Default)]
 struct Script<'a> {
     machine: Machine<'a>,
-    notices: Vec<Notice>,
+    notices: Vec<Notice<'a>>,
 }
 
-impl Script<'_> {
+impl<'a> Script<'a> {
     #[track_caller]
     fn step(&mut self, time: Option<Stamp>, input: Input<'_>) {
         assert_eq!(
@@ -127,14 +128,22 @@ impl Script<'_> {
 
     #[track_caller]
     fn opened() -> Self {
-        let mut script = Self::default();
+        Self::open_on(Machine::new())
+    }
+
+    #[track_caller]
+    fn open_on(machine: Machine<'a>) -> Self {
+        let mut script = Self {
+            machine,
+            notices: Vec::new(),
+        };
         script.at(0, Input::Open(open(HANDLE), &mut draw_pair(1, 1)));
         assert_eq!(script.notices.pop(), Some(Notice::Opened(HANDLE, Ok(()))));
         script
     }
 
     #[track_caller]
-    fn outcome(&mut self, id: CallId, expected: Outcome) {
+    fn outcome(&mut self, id: CallId, expected: Outcome<'a>) {
         assert_eq!(
             core::mem::take(&mut self.notices),
             [Notice::Call(id, expected)]

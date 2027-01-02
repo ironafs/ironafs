@@ -1576,3 +1576,31 @@ fn kind_veto(cause: &str) {
         assert!(!mount.end());
     });
 }
+
+#[test]
+fn resend_obeys_borrowed_route_margin_without_vetoing_the_reply() {
+    for remaining in [49, 0] {
+        service(|owner, time, frames, _, _| {
+            borrowed_call(owner, time, frames);
+            crate::owner::tests::select_resend(owner, b"read", Duration::from_secs(60));
+            owner.turn();
+            let writes = owner.io.writes();
+            assert!(owner.active.as_ref().unwrap().handed);
+            time.advance(Duration::from_secs(1));
+            owner.step(
+                ironafs_rx::machine::Input::Tick,
+                Some(time.sample().unwrap()),
+            );
+            time.advance(Duration::from_millis(2_000 - remaining));
+            owner.drain_sends(&[]);
+            assert_eq!(owner.io.writes(), writes);
+            assert_eq!(owner.outgoing_counts().request_retransmits, 0);
+            let active = owner.active.as_ref().unwrap();
+            assert!(active.outcome.is_none());
+            assert!(!owner.route_vetoed(active.id));
+            time.advance(Duration::from_millis(remaining));
+            owner.turn();
+            assert_eq!(owner.take().unwrap().unwrap_err(), crate::CallError::Stale);
+        });
+    }
+}

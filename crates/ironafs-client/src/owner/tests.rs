@@ -1018,3 +1018,34 @@ fn network_overflow_preserves_stop_rank_and_counts_once() {
         }
     }
 }
+
+/// Replaces the queued machine start while retaining the real owner admission.
+pub(super) fn select_resend(
+    owner: &mut Owner<'_, impl Datagram>,
+    request: &[u8],
+    timeout: std::time::Duration,
+) {
+    use ironafs_rx::machine::Start;
+    let active = owner.active.as_ref().unwrap();
+    let start = Start {
+        handle: active.link.wire.handle,
+        call: active.id,
+        request,
+        request_cap: request.len(),
+        reply_cap: 1_024,
+        deadline: active.deadline,
+        timeout: Some(timeout),
+        keepalive: false,
+    };
+    let now = Some(owner.clock.sample().unwrap());
+    owner
+        .machine
+        .step(now, Input::Cancel(start.call), &mut |_| {})
+        .unwrap();
+    owner
+        .machine
+        .step(now, Input::StartWithRequestResend(start), &mut |_| {
+            panic!("eligible start refused")
+        })
+        .unwrap();
+}
