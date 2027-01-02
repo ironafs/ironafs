@@ -6,8 +6,8 @@
 use core::time::Duration;
 
 use ironafs_rx::machine::{
-    AckResult, Bracket, CallId, Input, Local, Machine, Notice, Open, Outcome, RequestResult, Send,
-    SendKind, SendResult, Start,
+    AckResult, Bracket, CallId, Input, Local, Machine, Notice, Open, Outcome, RequestResult,
+    ResendResult, Send, SendKind, SendResult, Start,
 };
 use ironafs_rx::packet::PACKET_MAX;
 use ironafs_rx::{AddrFamily, ConnId, EndpointGeneration, Peer, ServiceId};
@@ -16,8 +16,10 @@ use ironafs_time::{Deadline, Stamp};
 use super::decode_invariants::PEER;
 use super::machine_invariants::{draw_pair, stamp};
 
+mod funded;
 mod lifecycle;
 mod receive;
+mod resend;
 
 const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(1));
 const HANDLE: ConnId = ConnId(1);
@@ -61,7 +63,7 @@ struct Script<'a> {
     notices: Vec<Notice>,
 }
 
-impl Script<'_> {
+impl<'a> Script<'a> {
     #[track_caller]
     fn step(&mut self, time: Option<Stamp>, input: Input<'_>) {
         assert_eq!(
@@ -97,6 +99,10 @@ impl Script<'_> {
     fn send_as(&mut self, kind: SendKind, result: SendResult) -> Vec<u8> {
         let (action, bytes) = self.send().unwrap();
         assert_eq!(action.kind, kind);
+        assert_eq!(
+            action.retransmission,
+            matches!(result, SendResult::RequestResend(_))
+        );
         self.sent(action, result);
         bytes
     }
@@ -104,6 +110,11 @@ impl Script<'_> {
     #[track_caller]
     fn request(&mut self, result: RequestResult) -> Vec<u8> {
         self.send_as(SendKind::Request, SendResult::Request(result))
+    }
+
+    #[track_caller]
+    fn resend(&mut self, result: ResendResult) -> Vec<u8> {
+        self.send_as(SendKind::Request, SendResult::RequestResend(result))
     }
 
     #[track_caller]
@@ -126,7 +137,15 @@ impl Script<'_> {
 
     #[track_caller]
     fn opened() -> Self {
-        let mut script = Self::default();
+        Self::open_on(Machine::new())
+    }
+
+    #[track_caller]
+    fn open_on(machine: Machine<'a>) -> Self {
+        let mut script = Self {
+            machine,
+            notices: Vec::new(),
+        };
         script.at(0, Input::Open(open(HANDLE), &mut draw_pair(1, 1)));
         assert_eq!(script.notices.pop(), Some(Notice::Opened(HANDLE, Ok(()))));
         script

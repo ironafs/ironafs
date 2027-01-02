@@ -20,6 +20,10 @@ use ironafs_time::{AwakeInstant, Deadline, Stamp};
 
 pub(super) use super::support::stamp;
 
+#[path = "../../src/machine/tests/draw.rs"]
+mod draw;
+pub(super) use draw::draw_pair;
+
 #[path = "machine_invariants/call.rs"]
 mod call;
 #[path = "machine_invariants/script.rs"]
@@ -50,15 +54,6 @@ const DROP_REASONS: [DropReason; 17] = [
     DropReason::AckBackwards,
     DropReason::AfterLast,
 ];
-
-pub(super) fn draw_pair(epoch: u32, id: u32) -> impl FnMut(&mut [u8; 8]) -> bool {
-    move |bytes| {
-        let (first, second) = bytes.split_at_mut(4);
-        first.copy_from_slice(&epoch.to_be_bytes());
-        second.copy_from_slice(&id.to_be_bytes());
-        true
-    }
-}
 
 #[expect(
     clippy::disallowed_methods,

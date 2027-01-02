@@ -2641,15 +2641,15 @@ test: mount::crossings::routes::expiry_on_handoff_or_wait_cancels_and_retires
 
 guard: cancel without erasing a real hand-off
 file: crates/ironafs-client/src/owner/transport.rs
-anchor: if self.route_guard(id, now, Duration::ZERO).is_err() {
-change: if self.route_guard(id, now, Duration::ZERO).is_err() {if let Some(call)=self.active.as_mut(){call.handed=false;}
+anchor: if self.route_guard(id, now, Duration::ZERO, true).is_err() {
+change: if self.route_guard(id, now, Duration::ZERO, true).is_err() {if let Some(call)=self.active.as_mut(){call.handed=false;}
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::post_and_wait_cancel_before_the_next_turn
 
 guard: guard the first attempt against the route margin
 file: crates/ironafs-client/src/owner/transport.rs
-anchor: self.route_guard(action.call, now, margin)
-change: self.route_guard(action.call, now, Duration::ZERO)
+anchor: .route_guard(action.call, now, margin, !action.retransmission)
+change: .route_guard(action.call, now, Duration::ZERO, !action.retransmission)
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::first_attempt_has_the_same_margin_without_retiring_unsent_work
 
@@ -2746,8 +2746,8 @@ test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
 
 guard: a second name location call also sees a veto
 file: crates/ironafs-client/src/owner/transport.rs
-anchor: if let Some(trial) = &mut self.trial {
-change: if let Some(trial) = &mut self.trial && self.active.as_ref().is_some_and(|c| c.link.kind == Server::File) {
+anchor: if record_veto
+change: if record_veto && self.active.as_ref().is_some_and(|c| c.link.kind == Server::File)
 package: ironafs-client
 test: mount::crossings::routes::every_later_chunk_and_target_location_call_observes_the_end
 
@@ -3997,6 +3997,602 @@ change: ["clippy", "missed_default"] => out.push(Lift::Group {
 package: xtask
 test: seams::clock::tests::clock_self_test_rule_c_catches_every_planted_case
 
+# Opt-in request DATA 1 retransmission, including the machine side of the
+# ready/send boundary (rx.md 5.7.11, 5.12.4, A34).
+
+guard: ordinary starts are ineligible for request resend
+file: crates/ironafs-rx/src/machine.rs
+anchor: let resend = matches!(input, Input::StartWithRequestResend(_));
+change: let resend = matches!(input, Input::Start(_) | Input::StartWithRequestResend(_));
+package: ironafs-rx
+test: machine::resend::default_call_has_no_resend_and_keeps_its_deadline
+
+guard: request resend uses the request-ack flag on the same payload
+file: crates/ironafs-rx/src/packet.rs
+anchor: let flags = INITIATOR | LAST | if retransmission { REQUEST_ACK } else { 0 };
+change: let flags = INITIATOR | LAST | u8::from(retransmission) & REQUEST_ACK;
+package: ironafs-rx
+test: machine::resend::first_copy_lost_resend_uses_same_call_and_payload_with_fresh_serial
+
+guard: request resend allocates a fresh serial
+file: crates/ironafs-rx/src/machine.rs
+anchor: let retransmission = call.first_sent.is_some();
+change: let retransmission = call.first_sent.is_some(); let head = if retransmission { SendHeader { serial: head.serial.saturating_sub(1), ..head } } else { head };
+package: ironafs-rx
+test: machine::resend::first_copy_lost_resend_uses_same_call_and_payload_with_fresh_serial
+
+guard: a request resend doubles its interval between attempts
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: self.seconds = self.seconds.saturating_mul(2).clamp(RTO_INITIAL, RTO_MAX);
+change: self.seconds = self.seconds.clamp(RTO_INITIAL, RTO_MAX);
+package: ironafs-rx
+test: machine::resend::resend_doubles_to_cap_without_extending_silence_or_deadline
+
+guard: a request resend caps its interval
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: self.seconds = self.seconds.saturating_mul(2).clamp(RTO_INITIAL, RTO_MAX);
+change: self.seconds = if self.seconds < RTO_MAX { self.seconds.saturating_mul(2) } else { self.seconds };
+package: ironafs-rx
+test: machine::resend::resend_doubles_to_cap_without_extending_silence_or_deadline
+
+guard: waking a request resend does not restart idle timeout
+file: crates/ironafs-rx/src/machine.rs
+anchor: call.wake_request(now, writable);
+change: call.wake_request(now, writable); if call.first_sent.is_some() && call.request.as_ref().is_some_and(|request| request.ready) { call.hear(now); }
+package: ironafs-rx
+test: machine::resend::resend_doubles_to_cap_without_extending_silence_or_deadline
+
+guard: retained request bytes do not disqualify a reply to an uncertain first hand-off
+file: crates/ironafs-rx/src/machine.rs
+anchor: .is_some_and(|call| call.first_sent.is_some())
+change: .is_some_and(|call| call.first_sent.is_some() && call.request.is_none())
+package: ironafs-rx
+test: machine::resend::only_on_time_possible_first_handoff_arms_resend
+
+guard: first on-time hand-off starts a fresh resend interval after first-send retries
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: request.seconds = RTO_INITIAL;
+change: request.seconds = RTO_INITIAL.saturating_add(request.seconds);
+package: ironafs-rx
+test: machine::resend::only_on_time_possible_first_handoff_arms_resend
+
+guard: an uncertain or late possible hand-off counts as sent
+file: crates/ironafs-rx/src/machine.rs
+anchor: call.sent_any = true;
+change: call.sent_any = matches!(result, RequestResult::Accepted(_));
+package: ironafs-rx
+test: machine::resend::only_on_time_possible_first_handoff_arms_resend
+
+guard: cumulative receipt clears pending and ready request resends
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: if first == 2 || ack.reports().next() == Some(true) {
+change: if ack.reports().next() == Some(true) {
+package: ironafs-rx
+test: machine::resend::receipt_stops_pending_and_ready_resends
+
+guard: a positive entry for DATA 1 clears pending and ready request resends
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: if first == 2 || ack.reports().next() == Some(true) {
+change: if first == 2 {
+package: ironafs-rx
+test: machine::resend::receipt_stops_pending_and_ready_resends
+
+guard: kept DATA clears request resend even beyond a gap
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: *request = None;
+change: if head.sequence == self.first { *request = None; }
+package: ironafs-rx
+test: machine::resend::receipt_stops_pending_and_ready_resends
+
+guard: end purges a ready request resend before returning the verdict
+file: crates/ironafs-rx/src/machine.rs
+anchor: if let Some(call) = self.call.take() {
+change: if let Some(call) = self.call.as_ref() {
+package: ironafs-rx
+test: machine::resend::receipt_stops_pending_and_ready_resends
+
+guard: an accepted empty or negative ACK is hearing without ending resends
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: if first == 2 || ack.reports().next() == Some(true) {
+change: if first == 2 || first == 1 {
+package: ironafs-rx
+test: machine::resend::only_accepted_reports_refresh_t_and_negative_reports_keep_resending
+
+guard: a refused ACK is not hearing
+file: crates/ironafs-rx/src/machine.rs
+anchor: call.accept_ack(ack)?;
+change: call.hear(now.awake); call.accept_ack(ack)?;
+package: ironafs-rx
+test: machine::resend::only_accepted_reports_refresh_t_and_negative_reports_keep_resending
+
+guard: selective receipt does not move the cumulative ACK cursor
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: self.first_unacked = first;
+change: self.first_unacked = if ack.reports().next() == Some(true) { 2 } else { first };
+package: ironafs-rx
+test: machine::resend::positive_report_for_original_copy_then_negative_keeps_timer_off
+
+guard: resend due time uses awake time after suspend
+file: crates/ironafs-rx/src/machine.rs
+anchor: self.ready(now.awake, matches!(input, Input::Writable), sink);
+change: self.ready(AwakeInstant::from_nanos(now.boot.as_nanos()), matches!(input, Input::Writable), sink);
+package: ironafs-rx
+test: machine::resend::suspend_changes_boot_expiry_but_not_the_resend_clock
+
+guard: a ready request resend has no pending timer
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: self.retry = None;
+change: self.retry = self.retry.take().filter(|_| self.resend);
+package: ironafs-rx
+test: machine::resend::late_tick_clears_due_and_next_timer_uses_the_post_sample
+
+guard: rearming a request resend preserves the whole post sample
+file: crates/ironafs-rx/src/machine.rs
+anchor: if let Some(now) = post {
+change: if let Some(now) = post.map(|now| AwakeInstant::from_nanos(now.as_nanos() / 1_000_000_000 * 1_000_000_000)) {
+package: ironafs-rx
+test: machine::resend::late_tick_clears_due_and_next_timer_uses_the_post_sample
+
+guard: due time overflow disables request resend
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: self.retry = now.checked_add(Duration::from_secs(self.seconds.max(RTO_INITIAL)));
+change: self.retry = Some(now.checked_add(Duration::from_secs(self.seconds.max(RTO_INITIAL))).unwrap_or(now));
+package: ironafs-rx
+test: machine::resend::due_overflow_disarms_without_ending_call
+
+guard: Writable cannot wake a request resend
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: && (!self.sent_any || !writable)
+change: && (!self.sent_any || writable)
+package: ironafs-rx
+test: machine::resend::refusal_disarms_without_settling_and_attempts_wait_for_tick
+
+guard: refusing a ready resend clears it without counting an attempt
+file: crates/ironafs-rx/src/machine.rs
+anchor: request.ready = false;
+change: request.ready = matches!(result, ResendResult::Refused);
+package: ironafs-rx
+test: machine::resend::refusal_disarms_without_settling_and_attempts_wait_for_tick
+
+guard: only a request resend attempt increments the counter
+file: crates/ironafs-rx/src/machine.rs
+anchor: if !matches!(result, ResendResult::Refused) {
+change: if !matches!(result, ResendResult::Refused) || matches!(result, ResendResult::Refused) {
+package: ironafs-rx
+test: machine::resend::refusal_disarms_without_settling_and_attempts_wait_for_tick
+
+guard: a failed resend post sample faults every live call
+file: crates/ironafs-rx/src/machine.rs
+anchor: if let Some(now) = post {
+change: if let Some(now) = post.or(Some(AwakeInstant::from_nanos(0))) {
+package: ironafs-rx
+test: machine::resend::failed_resend_sample_counts_attempt_then_ends_live_calls
+
+guard: a first-send resolution cannot resolve a retransmission
+file: crates/ironafs-rx/src/machine.rs
+anchor: && action.retransmission == matches!(result, SendResult::RequestResend(_))
+change: && (action.retransmission || !matches!(result, SendResult::RequestResend(_)))
+package: ironafs-rx
+test: machine::resend::wrong_send_resolution_leaves_prepared_resend_outstanding
+
+guard: handing off an eligible request retains its original allocation
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: request.back_off(post);
+change: request.back_off(post); self.request = None;
+package: ironafs-rx
+test: machine::tests::accepted_reply_releases_retained_request_for_prefix_or_gap
+
+guard: prepared resend expiry includes idle timeout
+file: crates/ironafs-rx/src/machine.rs
+anchor: call.id == action.call && call.expired(Some(now)).is_some()
+change: call.id == action.call && deadline_failure(call.deadline, Some(now)).is_some()
+package: ironafs-rx
+test: machine::resend::idle_timeout_overtakes_prepared_resend_without_spending_an_attempt
+
+guard: request retransmit attempt count saturates
+file: crates/ironafs-rx/src/machine.rs
+anchor: self.counts.request_retransmits.saturating_add(1)
+change: self.counts.request_retransmits.wrapping_add(1)
+package: ironafs-rx
+test: machine::tests::resend_attempt_counter_saturates
+
+guard: unkept DATA does not release a request or stop its resends
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: if sequence < self.first
+change: *request = None; if sequence < self.first
+package: ironafs-rx
+test: machine::resend::out_of_window_data_and_unused_types_leave_resend_pending
+
+guard: a pending RTO contributes its awake due time
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: self.request.as_ref().and_then(|request| request.retry),
+change: self.request.as_ref().filter(|_| !self.sent_any).and_then(|request| request.retry),
+package: ironafs-rx
+test: machine::resend::late_tick_clears_due_and_next_timer_uses_the_post_sample
+
+# Accounted payloads for eligible request resends (Rx A34.15).
+
+guard: an eligible request is funded at its actual capacity
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: account.reserve(bytes.capacity()).ok()
+change: account.reserve(bytes.capacity() - 1).ok()
+package: ironafs-rx
+test: machine::funded::retained_request_is_funded_until_the_first_kept_reply_fragment
+
+guard: the ordinary call keeps its existing uncharged payload path
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: let (resend, charge) = match account.filter(|_| resend) {
+change: let (resend, charge) = match account {
+package: ironafs-client
+test: owner::calls::tests::wait_read::typed_call_keeps_only_its_request_until_the_first_reply
+
+guard: release request storage and its receipt before reply prefix or gap growth
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: *request = None;
+change: struct ReleaseAfterStore<'a, 'b>(&'a mut Option<Request<'b>>); impl Drop for ReleaseAfterStore<'_, '_> { fn drop(&mut self) { *self.0 = None; } } let _held_request = ReleaseAfterStore(request);
+package: ironafs-rx
+test: machine::tests::accepted_reply_releases_retained_request_for_prefix_or_gap
+
+guard: accepted ACK returns the retained request receipt
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: if first == 2 || ack.reports().next() == Some(true) {
+change: if first == 2 && ack.reports().next() == Some(true) {
+package: ironafs-rx
+test: machine::funded::ack_returns_retained_charge_without_ending_call
+
+# Owner arbitration of a ready request resend (Rx A34 and mount F57).
+
+guard: an attempted resend rearms from its post sample
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let sample = self.clock.sample();
+change: let sample = pre.ok_or_else(|| ironafs_time::ClockError::new(ironafs_time::ClockKind::Boot));
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_block_and_error_each_spend_one_attempt_from_post_sample
+
+guard: a socket refusal before any system call does not count or rearm
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: _ => (ResendResult::Refused, false),
+change: _ => (ResendResult::Attempted(pre.map(|stamp| stamp.awake)), false),
+package: ironafs-client
+test: owner::transport::tests::send_limit::socket_refusal_before_any_attempt_disarms_the_resend
+
+guard: an accepted copy cannot confer first-send callback eligibility
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: post = sample.ok();
+change: post = sample.ok(); if result == Io::Accepted(()) { let _ = self.handed(action, None, Bracket { pre, post }, result); }
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_keeps_uncertain_first_send_ineligible_for_callbacks
+
+guard: a ready resend still checks the original planning ticket
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if let Some(plan) = plan {
+change: if let Some(plan) = plan && !action.retransmission {
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_keeps_shared_ticket_checks_in_idle_service_without_socket_freshness
+
+guard: a ready resend still checks earlier tickets
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let check_prefix = action.retransmission || self.idle.is_some() && !call.handed;
+change: let check_prefix = self.idle.is_some() && !call.handed;
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_keeps_shared_ticket_checks_in_idle_service_without_socket_freshness
+
+guard: a ready resend does not depend on socket-gap freshness
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if !action.retransmission && !self.ready_at(now) {
+change: if !self.ready_at(now) {
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_keeps_shared_ticket_checks_in_idle_service_without_socket_freshness
+
+guard: a ready resend respects the borrowed route margin
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if action.kind == SendKind::Request && self.has_trial() {
+change: if action.kind == SendKind::Request && self.has_trial() && !action.retransmission {
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::resend_obeys_borrowed_route_margin_without_vetoing_the_reply
+
+guard: refusing a resend for insufficient route margin does not veto the call result
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: .route_guard(action.call, now, margin, !action.retransmission)
+change: .route_guard(action.call, now, margin, true)
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::resend_obeys_borrowed_route_margin_without_vetoing_the_reply
+
+guard: check the idle timeout again after the resend is prepared
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if action.retransmission && self.machine.prepared_call_expired(now) {
+change: if !action.retransmission && self.machine.prepared_call_expired(now) {
+package: ironafs-client
+test: owner::transport::tests::send_limit::prepared_resend_refuses_t_cancel_retirement_and_wrong_destination
+
+guard: cancellation after readiness still refuses the resend
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: return Err(error(NotSentCause::Cancelled));
+change: if !action.retransmission { return Err(error(NotSentCause::Cancelled)); }
+package: ironafs-client
+test: owner::transport::tests::send_limit::prepared_resend_refuses_t_cancel_retirement_and_wrong_destination
+
+guard: deferred retirement suppresses resends
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let guard = self.pre_send(action, &mut pre, earlier);
+change: if action.retransmission { self.deferred_file_retirement = None; } let guard = self.pre_send(action, &mut pre, earlier);
+package: ironafs-client
+test: owner::transport::tests::send_limit::prepared_resend_refuses_t_cancel_retirement_and_wrong_destination
+
+guard: the owner still checks the socket destination's server kind on a resend
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if idle_reply_due.is_none()
+change: if idle_reply_due.is_some()
+package: ironafs-client
+test: owner::transport::tests::send_limit::prepared_resend_refuses_t_cancel_retirement_and_wrong_destination
+
+guard: the socket checks the mark before attempting a resend
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: limit.check_time(now)?;
+change: let _ = limit.check_time(now);
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
+
+guard: an attempted resend is counted before post-send cutoff
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let resolved = self.machine.sent(action.id, result, &mut |notice| {
+change: if let Some(reason) = cutoff { self.stop(reason); } let resolved = self.machine.sent(action.id, result, &mut |notice| {
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
+
+guard: a good resend post sample leaves time expiry to the next turn
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: && let Some(now) = post.or(pre)
+change: && let Some(now) = post.or(pre).inspect(|now| { if action.retransmission { self.tick(*now); } })
+package: ironafs-client
+test: owner::transport::tests::send_limit::good_resend_post_sample_leaves_t_for_the_next_turn
+
+# Direct owner's receive and wait boundaries for request resend.
+
+guard: an armed resend gates the sponsored batch before another receive
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let received = if self.resend_state().is_some() {
+change: let received = if self.resend_state() == Some(ResendState::Ready) {
+package: ironafs-client
+test: owner::calls::tests::wait_read::scheduled_resend_stops_sponsored_receive_before_a_queued_reply
+
+guard: default sponsored calls keep their receive sample sequence
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let received = if self.resend_state().is_some() {
+change: let received = if self.resend_state().is_some() || self.active.is_some() {
+package: ironafs-client
+test: owner::calls::tests::wait_read::sponsored_default_receive_keeps_its_sample_sequence
+
+guard: a batch ends if a resend comes due during the socket call
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let due = drained.is_none() && post.is_some_and(|now| self.timer_due(now));
+change: let due = drained.is_none() && pre.is_some_and(|now| self.timer_due(now));
+package: ironafs-client
+test: owner::calls::tests::wait_read::sponsored_receive_yields_when_rto_elapses_during_the_socket_call
+
+guard: the idle receive boundary sees a ready resend after its timer clears
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: self.resend_state() == Some(ResendState::Ready)
+change: self.resend_state() == Some(ResendState::Pending)
+package: ironafs-client
+test: owner::transport::tests::send_limit::idle_receive_boundary_stops_before_consuming_a_ready_resends_reply
+
+guard: saved and current awake dues include the request resend
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: self.request.as_ref().and_then(|request| request.retry),
+change: self.request.as_ref().filter(|request| !request.resend).and_then(|request| request.retry),
+package: ironafs-client
+test: owner::calls::tests::wait_read::resend_due_uses_both_socket_wait_samples_and_ready_work_never_waits
+
+guard: a ready resend returns from poll without waiting
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: || self.resend_state() == Some(ResendState::Ready)
+change: || self.resend_state() == Some(ResendState::Ready) && !self.is_live_handed_call()
+package: ironafs-client
+test: owner::calls::tests::wait_read::resend_due_uses_both_socket_wait_samples_and_ready_work_never_waits
+
+guard: the owner runs request retry timers on awake time across suspend
+file: crates/ironafs-rx/src/machine.rs
+anchor: self.ready(now.awake, matches!(input, Input::Writable), sink);
+change: self.ready(AwakeInstant::from_nanos(now.boot.as_nanos()), matches!(input, Input::Writable), sink);
+package: ironafs-client
+test: owner::calls::tests::wait_read::owner_resend_cadence_survives_suspend_but_boot_deadline_wins
+
+guard: the late resend's next due comes from its post sample
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let sample = self.clock.sample();
+change: let sample = pre.ok_or_else(|| ironafs_time::ClockError::new(ironafs_time::ClockKind::Boot));
+package: ironafs-client
+test: owner::transport::tests::send_limit::late_resend_turn_emits_one_copy_and_sets_next_due_from_post
+
+guard: each serial call has at least one awake second before its first copy
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: const RTO_INITIAL: u64 = 1;
+change: const RTO_INITIAL: u64 = 0;
+package: ironafs-client
+test: owner::transport::tests::send_limit::serial_resends_fit_the_shared_request_and_lab_mark_bounds
+
+guard: receipt before the RTO avoids a copy without waiting for reply completion
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: *request = None;
+change: if head.is_last() { *request = None; }
+package: ironafs-client
+test: owner::calls::tests::wait_read::bc8_seeded_receipt_before_rto_avoids_resends
+
+# Model replay, listing diagnostic, and the checked socket for request copies.
+
+guard: a model resend replays kept datagrams instead of dispatching again
+file: crates/ironafs-rx-lab/src/model.rs
+anchor: latest.as_ref().filter(|call| call.key == key)
+change: latest.as_ref().filter(|call| call.key == key && !head.requests_ack())
+package: ironafs-rx-lab
+test: model::tests::seeded_model_recovers_request_or_reply_loss_and_passes_bc8
+
+guard: the model replay key includes the connection
+file: crates/ironafs-rx-lab/src/model.rs
+anchor: latest.as_ref().filter(|call| call.key == key)
+change: latest.as_ref().filter(|call| call.key.epoch == key.epoch && call.key.call == key.call && call.key.endpoint == key.endpoint && call.key.service == key.service)
+package: ironafs-rx-lab
+test: model::tests::only_the_latest_model_call_replays_without_dispatch
+
+guard: the model replay key includes the epoch
+file: crates/ironafs-rx-lab/src/model.rs
+anchor: latest.as_ref().filter(|call| call.key == key)
+change: latest.as_ref().filter(|call| call.key.connection == key.connection && call.key.call == key.call && call.key.endpoint == key.endpoint && call.key.service == key.service)
+package: ironafs-rx-lab
+test: model::tests::only_the_latest_model_call_replays_without_dispatch
+
+guard: a different call on the same model connection dispatches afresh
+file: crates/ironafs-rx-lab/src/model.rs
+anchor: latest.as_ref().filter(|call| call.key == key)
+change: latest.as_ref().filter(|call| call.key.connection == key.connection && call.key.epoch == key.epoch && call.key.endpoint == key.endpoint && call.key.service == key.service)
+package: ironafs-rx-lab
+test: model::tests::only_the_latest_model_call_replays_without_dispatch
+
+guard: the listing copies the machine resend total
+file: crates/ironafs-rx-lab/src/listing.rs
+anchor: request_retransmits: outgoing.request_retransmits,
+change: request_retransmits: outgoing.request_retransmits.saturating_sub(outgoing.request_retransmits),
+package: ironafs-rx-lab
+test: listing::tests::end_counts_use_the_outgoing_machines_resend_total
+
+guard: the checked link passes the fixed socket destinations for a request copy
+file: crates/ironafs-rx-lab/src/link.rs
+anchor: match socket.send_checked(peer, bytes, endpoints, time) {
+change: match socket.send_checked(peer, bytes, [peer, peer], time) {
+package: ironafs-rx-lab
+test: link::tests::checked_link_guards_a_request_copy_before_and_after_the_socket
+
+guard: the fresh socket mark check still applies after an interruption
+file: crates/ironafs-net/src/udp4.rs
+anchor: if let Err(reason) = time() {
+change: if let Err(SendCutoff::End) = time() { let reason = SendCutoff::End;
+package: ironafs-net
+test: udp4::tests::checked_repeat_after_interruption_still_refuses_at_mark
+
+guard: the checked socket samples after the request copy system call
+file: crates/ironafs-net/src/udp4.rs
+anchor: let cutoff = time().err();
+change: let cutoff = None;
+package: ironafs-rx-lab
+test: link::tests::checked_link_guards_a_request_copy_before_and_after_the_socket
+
+# Typed direct-owner request resends.
+
+guard: the listing can resend a lost typed GetEntryByName
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: Procedure::GetEntryByName
+change: Procedure::GetAddrs
+package: ironafs-rx-lab
+test: listing::tests::listing_recovers_a_lost_location_request_and_seeded_no_loss_makes_no_copy
+
+guard: the listing can resend a lost typed GetAddrs
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: | Procedure::GetAddrs
+change: /* disabled */
+package: ironafs-rx-lab
+test: listing::tests::listing_recovers_a_lost_location_request_and_seeded_no_loss_makes_no_copy
+
+guard: mount lookup and stat can resend a lost typed FetchStatus
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: | Procedure::FetchStatus
+change: /* disabled */
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::mount_recovers_a_lost_lookup_request
+
+guard: mount read and page can resend a lost typed FetchData64
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: | Procedure::FetchData64
+change: /* disabled */
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::mount_recovers_a_lost_read_request
+
+guard: typed InlineBulkStatus funds its request even though the kind deadline precludes a copy
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: | Procedure::InlineBulkStatus
+change: /* disabled */
+package: ironafs-rx-lab
+test: mount::adapter::tests::f76_f80_f87_nested_model_pages_measure_calls_and_recover_after_one_silence
+
+guard: the kind deadline precludes a request copy even when the request was lost
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: let own_end = now.boot.checked_add(SECOND)?;
+change: let own_end = now.boot.checked_add(SECOND.saturating_mul(2))?;
+package: ironafs-rx-lab
+test: mount::adapter::tests::f76_f80_f87_nested_model_pages_measure_calls_and_recover_after_one_silence
+
+guard: raw begin does not make any opcode eligible
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.begin_call(call, None, None).map(|_| ())
+change: self.begin_call(call, Some(Procedure::FetchStatus), None).map(|_| ())
+package: ironafs-client
+test: owner::calls::tests::wait_read::raw_begin_and_fetch_cannot_select_resends_by_opcode
+
+guard: raw fetch does not make any opcode eligible
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.fetch_with_link(call, None, ListingFence::Legacy(&[]), |_| true)
+change: self.fetch_with_link(call, Some(Procedure::FetchStatus), ListingFence::Legacy(&[]), |_| true)
+package: ironafs-client
+test: owner::calls::tests::wait_read::raw_begin_and_fetch_cannot_select_resends_by_opcode
+
+guard: a lost reply in the listing can recover before peer expiry
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: request.seconds = RTO_INITIAL;
+change: request.seconds = RTO_MAX.saturating_mul(8);
+package: ironafs-rx-lab
+test: listing::troubles::a_second_file_piece_can_arrive_twice_late_or_never
+
+# Request resend whole-change corrections.
+
+guard: a known cutoff stops a resend without another clock sample
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if cutoff.is_none() {
+change: if cutoff.is_none() || cutoff.is_some() {
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
+
+guard: a sponsored second-volume copy rechecks the earlier tickets
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let check_prefix = action.retransmission || self.idle.is_some() && !call.handed;
+change: let check_prefix = self.idle.is_some() && (!call.handed || action.retransmission);
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::sponsored_two_volume_resend_checks_the_earlier_ticket
+
+guard: failed sponsored reply stamps pass through before-drop accounting
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: && (self.idle.is_some() || !matches!(received, Io::Accepted(_)))
+change: && (self.idle.is_some() || self.resend_state().is_some() || !matches!(received, Io::Accepted(_)))
+package: ironafs-client
+test: owner::calls::tests::wait_read::sponsored_failed_reply_stamp_counts_once_and_can_exhaust_the_fence
+
+guard: both live table capacities stay funded during replacement
+file: crates/ironafs-budget/src/sorted_map.rs
+anchor: let (mut replacement, receipt) = Self::fixed(account, target)?;
+change: *charge = None; let (mut replacement, receipt) = Self::fixed(account, target)?;
+package: ironafs-rx
+test: machine::tests::live_table_funds_old_and_replacement_capacity_before_opening
+
+guard: attaching safety accounting refuses an allocated live table
+file: crates/ironafs-rx/src/machine.rs
+anchor: || machine.live.capacity() != 0
+change: || machine.live.capacity() == usize::MAX
+package: ironafs-rx
+test: machine::tests::used_machine_refuses_account_attachment
+
+guard: terminal silence never starts a second logical call
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: let bad_discard = verdict.is_err()
+change: if matches!(outcome, Outcome::Failed(Failure::Timeout, _)) && !call.retried && let Ok(id) = self.next_id() { call.id = CallId(id); call.retried = true; call.handed = false; self.start(call); return None; } let bad_discard = verdict.is_err()
+package: ironafs-client
+test: owner::calls::tests::wait_read::lost_replies_and_receipt_then_silence_end_without_a_replacement_call
+
+guard: ceiling safety observes the previous settlement before the next operation
+file: crates/ironafs-rx-lab/src/mount/adapter.rs
+anchor: observe(Submission::Settled(reply));
+change: let _ = observe;
+package: ironafs-rx-lab
+test: mount::adapter::tests::safety::forget_at_ceiling
+
 # Combined directory slot selection.
 
 guard: combined slot identity includes the key context
@@ -5087,3 +5683,143 @@ anchor: fill.comparison_lost |= image.status.comparable(fill.plan);
 change: fill.comparison_lost |= image.status.comparable(fill.plan) && core::hint::black_box(false);
 package: ironafs-cache
 test: directory::tests::combined::a_lower_status_removes_the_comparison_for_an_in_flight_fill
+
+guard: a terminal resend disposition leaves live calls and queued ACKs to cutoff
+file: crates/ironafs-rx/src/machine.rs
+anchor: if matches!(result, ResendResult::Cutoff) {
+change: if matches!(result, ResendResult::Cutoff) { self.expire(None, sink);
+package: ironafs-rx
+test: machine::tests::terminal_resend_cutoff_preserves_call_and_queued_ack
+
+guard: a known cutoff after a socket attempt is passed to Rx without expiry
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: (ResendResult::Cutoff, false)
+change: (ResendResult::Attempted(None), false)
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
+
+guard: the stamp on accepted data preserves a due resend boundary through routing
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: pre.is_some() && sampled.is_ok_and(|now| self.timer_due(now))
+change: post.is_some_and(|now| self.timer_due(now))
+package: ironafs-client
+test: owner::calls::tests::wait_read::sponsored_data_crossing_rto_drains_its_ack_before_the_abort
+
+guard: an identity-table refusal cannot drop the retained live-table receipt
+file: crates/ironafs-rx/src/machine.rs
+anchor: if live_room.is_err()
+change: if self.pairs.len() == pairs_limit { self.live_charge = None; } if live_room.is_err()
+package: ironafs-rx
+test: machine::tests::live_table_funds_old_and_replacement_capacity_before_opening
+
+guard: blocked first sends spend the waits used in the total attempt bound
+file: crates/ironafs-rx/src/machine.rs
+anchor: RequestResult::Blocked(Some(now)) => {
+change: RequestResult::Blocked(Some(now)) => { let now = AwakeInstant::from_nanos(now.as_nanos().saturating_sub(1_000_000_000));
+package: ironafs-client
+test: owner::transport::tests::send_limit::blocked_first_sends_and_resends_share_the_request_attempt_bound
+
+guard: a refused retention charge selects the ordinary call without a resend timer
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: (charge.is_some(), charge)
+change: (true, charge)
+package: ironafs-rx
+test: machine::funded::refused_request_charge_preserves_the_default_call
+
+guard: the existing envelope covers reply storage through completion
+file: crates/ironafs-rx/src/machine.rs
+anchor: Body::Data(bytes) => {
+change: Body::Data(bytes) => { if self.account.is_some_and(|account| account.reserve(bytes.len()).is_err()) { conn.fail(Failure::ReplyTooLarge, &mut self.acks, sink); return Ok(()); }
+package: ironafs-rx
+test: machine::funded::retained_request_is_funded_until_the_first_kept_reply_fragment
+
+guard: a full range read holds the whole fresh allowance before sending and through settlement
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: a.reserve(FRESH).ok()
+change: a.reserve(FRESH - 1).ok()
+package: ironafs-client
+test: mount::crossings::routes::full_range_at_fresh_pressure_keeps_room_through_settlement
+
+guard: the checked owner post stamp passes the complete cutoff check before resolving
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: cutoff = limit.check_time(sample).err();
+change: cutoff = limit.check_time(sample).err().filter(|_| sample.is_err());
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
+
+guard: a failed owner post stamp with no send limit still runs expiry
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: post = sample.ok();
+change: post = sample.ok(); if post.is_none() { cutoff = Some(crate::SendCutoff::Clock); }
+package: ironafs-client
+test: owner::transport::tests::unbounded_resend_resolves_clock_failure_or_accounts_for_post_sample
+
+guard: an interrupted resend waits for the next backoff slot
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: cutoff = after;
+change: cutoff = after; if result == Io::Error(std::io::ErrorKind::Interrupted) && self.send_limit.is_some() && cutoff.is_none() { let _ = self.checked_outgoing(action, bytes); }
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_block_and_error_each_spend_one_attempt_from_post_sample
+
+guard: an interrupted resend cannot repeat after cancellation or idle timeout
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: cutoff = after;
+change: cutoff = after; if result == Io::Error(std::io::ErrorKind::Interrupted) && self.send_limit.is_some() && cutoff.is_none() { let _ = self.checked_outgoing(action, bytes); }
+package: ironafs-client
+test: owner::transport::tests::send_limit::interrupted_resend_does_not_repeat_after_cancel_or_peer_timeout
+
+guard: an interrupted resend cannot repeat past a borrowed route end
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: cutoff = after;
+change: cutoff = after; if result == Io::Error(std::io::ErrorKind::Interrupted) && self.send_limit.is_some() && cutoff.is_none() { let _ = self.checked_outgoing(action, bytes); }
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::trial::interrupted_resend_does_not_repeat_after_the_borrow_ends
+
+guard: an accepted owner post stamp advances the cutoff history
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: cutoff = limit.check_time(sample).err();
+change: cutoff = limit.check_boot_at(sample.ok().map(|now| (now.boot, now.doubt.boot))).err();
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_block_and_error_each_spend_one_attempt_from_post_sample
+
+guard: an observed idle stop at the socket remains a local stop
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if let Some(cause) = stop {
+change: if let Some(cause) = stop { self.stop(crate::SendCutoff::Clock);
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
+
+guard: a downgraded hand-off discards the request allocation
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: if let Some(request) = self.request.as_mut().filter(|request| request.resend) {
+change: if let Some(request) = self.request.as_mut().filter(|request| !request.resend) { request.ready = false; request.retry = None; return; } if let Some(request) = self.request.as_mut().filter(|request| request.resend) {
+package: ironafs-rx
+test: machine::tests::downgraded_request_drops_its_vector_at_first_hand_off
+
+guard: a crossed typed replacement can become eligible with new funding
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: let input = if active.resend {
+change: let input = if active.resend && !active.retried {
+package: ironafs-client
+test: owner::calls::tests::wait_read::crossed_typed_replacement_decides_retention_with_its_own_room
+
+guard: a latched idle stop cannot bypass the checked owner post stamp
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if let Some(limit) = &mut self.send_limit {
+change: if self.stopped().is_none() && let Some(limit) = &mut self.send_limit {
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
+
+guard: an unlimited resend post stamp passes doubt to the acceptor
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: && let Some(now) = post.or(pre)
+change: && let Some(now) = post.or(pre).filter(|_| !action.retransmission)
+package: ironafs-client
+test: owner::transport::tests::unbounded_resend_resolves_clock_failure_or_accounts_for_post_sample
+
+guard: an unlimited idle owner accounts the resend post stamp
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: self.account_time(now.boot, now.doubt, now.episodes);
+change: if self.send_limit.is_some() { self.account_time(now.boot, now.doubt, now.episodes); }
+package: ironafs-client
+test: owner::transport::tests::unbounded_resend_resolves_clock_failure_or_accounts_for_post_sample

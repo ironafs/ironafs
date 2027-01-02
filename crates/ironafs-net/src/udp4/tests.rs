@@ -180,3 +180,40 @@ fn wait_mount_forwards_three_roles_in_order_without_network_change() {
         ));
     }
 }
+
+#[test]
+fn checked_repeat_after_interruption_still_refuses_at_mark() {
+    let peer = Peer((Ipv4Addr::LOCALHOST, 7000).into());
+    let endpoints = [peer, Peer((Ipv4Addr::LOCALHOST, 7001).into())];
+    let attempts = Cell::new(0);
+    let first = checked_send(
+        peer,
+        1,
+        endpoints,
+        || Ok(()),
+        |_| {
+            attempts.set(attempts.get() + 1);
+            Err(ErrorKind::Interrupted.into())
+        },
+    );
+    assert!(matches!(
+        first,
+        CheckedSend::Attempted { result: Err(error), cutoff: None }
+            if error.kind() == ErrorKind::Interrupted
+    ));
+    let repeated = checked_send(
+        peer,
+        1,
+        endpoints,
+        || Err(SendCutoff::Mark),
+        |_| {
+            attempts.set(attempts.get() + 1);
+            Ok(1)
+        },
+    );
+    assert!(matches!(
+        repeated,
+        CheckedSend::Refused(SendRefusal::Cutoff(SendCutoff::Mark))
+    ));
+    assert_eq!(attempts.get(), 1);
+}

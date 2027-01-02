@@ -71,14 +71,25 @@ pub(super) fn with_trial_model<T>(
     observe: Option<&dyn Fn(Submission)>,
     run: impl FnOnce(Runner<'_, '_, IdleLink<'_>>, DirectStorage<'_>) -> T,
 ) -> T {
+    let clock = link.clock;
+    link.models = Some(ModelLink::new(trial.models(FILE)));
+    with_trial_link(trial, link, clock, stop, observe, run).0
+}
+
+fn with_trial_link<D: Datagram, T>(
+    trial: Trial,
+    link: D,
+    clock: &dyn Clock,
+    stop: Arc<Flag>,
+    observe: Option<&dyn Fn(Submission)>,
+    run: impl FnOnce(Runner<'_, '_, D>, DirectStorage<'_>) -> T,
+) -> (T, u64) {
     let [Peer(SocketAddr::V4(location)), Peer(SocketAddr::V4(file))] = ENDPOINTS else {
         panic!("the scripted peers require IPv4");
     };
     let account = Account::new(PROCESS_BYTES);
-    let clock = link.clock;
     let random = SeededRng::new(9);
     let cell = CellName::new(b"model.invalid").unwrap();
-    link.models = Some(ModelLink::new(trial.models(FILE)));
     let result = with_owner(link, &cell, clock, &random, |owner| {
         let owner = owner
             .with_allowed_endpoints(&ENDPOINTS)
@@ -91,10 +102,11 @@ pub(super) fn with_trial_model<T>(
         runner.observe.0 = observe;
         assert_eq!(
             account.reserved(),
-            fixed,
-            "{trial:?} startup keeps zero pairs"
+            fixed + 2 * RX_LIVE_SLOT,
+            "{trial:?} startup funds two slots and keeps zero pairs"
         );
-        Ok(run(runner, storage))
+        let result = run(runner, storage);
+        Ok((result, owner.outgoing_counts().request_retransmits))
     })
     .unwrap();
     assert_eq!(account.reserved(), 0);
@@ -556,5 +568,99 @@ fn borrowed_identity_refusal_reaches_the_device_even_on_a_short_write() {
             assert_eq!(&writes.last().unwrap()[4..8], &[0; 4], "sibling cookie");
         }
         assert_eq!(*lock(&calls), [527, 533, 527, 533, 527, 533]);
+    }
+}
+
+#[test]
+fn mount_recovers_a_lost_lookup_request() {
+    recover_mount_request(2, FETCH_STATUS);
+}
+
+#[test]
+fn mount_recovers_a_lost_stat_request() {
+    recover_mount_request(3, FETCH_STATUS);
+}
+
+#[test]
+fn mount_recovers_a_lost_read_request() {
+    recover_mount_request(5, FETCH_DATA);
+}
+
+#[test]
+fn mount_recovers_a_lost_page_request() {
+    recover_mount_request(7, FETCH_DATA);
+}
+
+fn recover_mount_request(id: u64, opcode: u32) {
+    use crate::model::trace::{Loss, TraceLink, assert_copy, checksum};
+    use std::cell::RefCell;
+
+    for trial in TRIALS {
+        let mut ordinary = Vec::new();
+        for lose in [false, true] {
+            let clock = SeededClock::from_seed(4);
+            let sent = RefCell::new(Vec::new());
+            let mut link = TraceLink::new(trial.models(FILE), &clock, &sent);
+            let frames = [
+                frame(1, 2, 1, b"one\0"),
+                frame(3, 3, 2, &[0; 16]),
+                frame(14, 4, 2, &[0; 8]),
+                frame(15, 5, 2, &read_body(1, 0, 1)),
+                frame(27, 6, 1, &[0; 8]),
+                frame(28, 7, 1, &read_body(2, 0, 280)),
+            ];
+            let mut script = Script::new(frames);
+            if lose {
+                let armed = Arc::new(AtomicBool::new(false));
+                link.loss = Some(Loss {
+                    armed: armed.clone(),
+                    opcode,
+                });
+                script.on_receive =
+                    Some((id, Box::new(move || armed.store(true, Ordering::Relaxed))));
+            }
+            let stop = Arc::new(Flag::default());
+            let (ended, retransmits) =
+                with_trial_link(trial, link, &clock, stop, None, |runner, storage| {
+                    run_idle_prepared(&script, runner, |_| {}, storage).unwrap()
+                });
+            assert_eq!(ended.stopped.cause, StopCause::DeviceEnd);
+            assert_eq!(retransmits, u64::from(lose));
+            assert_copy(&sent.borrow(), opcode, usize::from(lose));
+            let writes = lock(&script.writes);
+            let answer = writes.iter().find(|bytes| word64(bytes, 8) == id).unwrap();
+            assert_eq!(
+                i32::from_le_bytes(answer[4..8].try_into().unwrap()),
+                0,
+                "{trial:?} request {id}, drop={lose}"
+            );
+            assert_attrs(&writes, 2, true, 2, 1, 0o100_644);
+            assert_attrs(&writes, 3, false, 2, 1, 0o100_644);
+            assert_reply(&writes, 5, 0, &[1]);
+            assert!(
+                writes.iter().any(|bytes| word64(bytes, 8) == 7
+                    && bytes[4..8] == [0; 4]
+                    && bytes.len() > 16)
+            );
+            if lose {
+                assert_eq!(*writes, ordinary);
+            } else {
+                let packets = sent.borrow();
+                let expected = match trial {
+                    Trial::Fresh => (54, 390_139_410_662_030_866, 13_007_057_747_372_881_805),
+                    Trial::One => (34, 1_891_635_703_242_324_492, 13_007_057_747_372_881_805),
+                    Trial::Two => (40, 1_763_867_394_074_188_429, 3_123_981_403_326_321_057),
+                };
+                assert_eq!(
+                    (
+                        packets.len(),
+                        checksum(packets.iter().flat_map(|(_, bytes)| bytes)),
+                        checksum(writes.iter().flatten())
+                    ),
+                    expected
+                );
+                ordinary.clone_from(&writes);
+            }
+        }
     }
 }

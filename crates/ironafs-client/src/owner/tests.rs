@@ -9,9 +9,10 @@ use std::{
 };
 
 use ironafs_config::{CellName, Protocol};
+use ironafs_proto::{FileId, Uniquifier, Vnode, VolumeId};
 use ironafs_rx::{
     EndpointGeneration, NullClass,
-    packet::{HEADER_SIZE, Header, PACKET_MAX, SendHeader, encode_reply},
+    packet::{HEADER_SIZE, Header, OutgoingAck, PACKET_MAX, SendHeader, encode_ack, encode_reply},
 };
 use ironafs_test_support::{Flag, SeededClock, SeededRng};
 use ironafs_time::{AwakeInstant, BootInstant, ClockKind, WallTime};
@@ -20,6 +21,12 @@ use super::{listing::prepared::script, *};
 use crate::{Call, CallError, Io, Received, time::deadline_after};
 
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
+
+pub(super) const FID: FileId = FileId {
+    volume: VolumeId(19),
+    vnode: Vnode(4),
+    uniquifier: Uniquifier(12),
+};
 
 pub(super) struct Stop;
 
@@ -52,21 +59,34 @@ impl Datagram for Socket {
 }
 
 #[track_caller]
-pub(super) fn reply_to(request: &[u8], body: &[u8]) -> Vec<u8> {
+fn response_header(request: &[u8], serial: u32) -> SendHeader {
     let header = Header::decode(request.first_chunk::<HEADER_SIZE>().unwrap()).unwrap();
+    SendHeader {
+        epoch: header.epoch,
+        connection: header.connection,
+        call: header.call,
+        serial,
+        service: header.service,
+    }
+}
+
+#[track_caller]
+pub(super) fn reply_to(request: &[u8], body: &[u8]) -> Vec<u8> {
     let mut packet = [0; PACKET_MAX];
-    let len = encode_reply(
-        SendHeader {
-            epoch: header.epoch,
-            connection: header.connection,
-            call: header.call,
-            serial: 9,
-            service: header.service,
-        },
-        body,
+    let len = encode_reply(response_header(request, 9), body, &mut packet).unwrap();
+    packet[..len].to_vec()
+}
+
+#[track_caller]
+pub(super) fn delay_ack_to(request: &[u8], first_packet: u32) -> Vec<u8> {
+    let mut packet = [0; PACKET_MAX];
+    let len = encode_ack(
+        response_header(request, 1),
+        OutgoingAck::Delay { first_packet },
         &mut packet,
     )
     .unwrap();
+    packet[21] &= !1;
     packet[..len].to_vec()
 }
 
@@ -1017,4 +1037,35 @@ fn network_overflow_preserves_stop_rank_and_counts_once() {
             assert_eq!(owner.count, 1);
         }
     }
+}
+
+/// Replaces the queued machine start while retaining the real owner admission.
+pub(super) fn select_resend(
+    owner: &mut Owner<'_, impl Datagram>,
+    request: &[u8],
+    timeout: std::time::Duration,
+) {
+    use ironafs_rx::machine::Start;
+    let active = owner.active.as_ref().unwrap();
+    let start = Start {
+        handle: active.link.wire.handle,
+        call: active.id,
+        request,
+        request_cap: request.len(),
+        reply_cap: 1_024,
+        deadline: active.deadline,
+        timeout: Some(timeout),
+        keepalive: false,
+    };
+    let now = Some(owner.clock.sample().unwrap());
+    owner
+        .machine
+        .step(now, Input::Cancel(start.call), &mut |_| {})
+        .unwrap();
+    owner
+        .machine
+        .step(now, Input::StartWithRequestResend(start), &mut |_| {
+            panic!("eligible start refused")
+        })
+        .unwrap();
 }

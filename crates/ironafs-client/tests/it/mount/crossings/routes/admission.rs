@@ -40,8 +40,8 @@ fn ended_storage_funds_the_fresh_receipt_even_when_the_new_entry_aborts() {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut service = owner(&rig, &account);
-        let base = account.reserved();
         let mut mount = trial_for(&rig, &mut service, single);
+        let base = account.reserved();
         fill(&rig, &mut mount);
         assert_eq!(account.reserved(), base + 240);
         let pressure = account.reserve(ROOM - base - FRESH).unwrap();

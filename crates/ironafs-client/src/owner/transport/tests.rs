@@ -18,11 +18,121 @@ use crate::{
     Close, Server,
     owner::{
         listing::prepared::script,
-        tests::{Site, Socket, StopOnRepeat, open},
+        tests::{Site, Socket, StopOnRepeat, open, select_resend},
     },
 };
 
 pub(in crate::owner) mod send_limit;
+
+fn begin_eligible(
+    owner: &mut Owner<'_, impl Datagram>,
+    site: &Site,
+    connection: ConnId,
+    duration_secs: u64,
+    timeout_secs: u64,
+) {
+    owner
+        .begin(site.read(connection, Server::File, Duration::from_secs(duration_secs)))
+        .unwrap();
+    select_resend(owner, b"read", Duration::from_secs(timeout_secs));
+}
+
+fn prepare_resend<'a, D: Datagram>(
+    owner: &mut Owner<'a, D>,
+    site: &Site,
+    bytes: &mut [u8; PACKET_MAX],
+    tick: impl FnOnce(&mut Owner<'a, D>, Stamp),
+) -> (Send, Stamp) {
+    site.advance(Duration::from_secs(1));
+    let now = site.clock.sample().unwrap();
+    tick(owner, now);
+    let send = owner
+        .machine
+        .next_send(bytes, &mut |_| panic!("unexpected call end"))
+        .unwrap();
+    assert!(send.retransmission);
+    (send, now)
+}
+
+#[test]
+fn unbounded_resend_resolves_clock_failure_or_accounts_for_post_sample() {
+    use crate::owner::calls::tests::wait_read::{SampleStep, ScriptClock};
+
+    enum Sample {
+        MissingPre,
+        MissingPost,
+        DoubtAndEpisodes,
+    }
+
+    for (idle, sample) in [
+        (false, Sample::MissingPre),
+        (false, Sample::MissingPost),
+        (false, Sample::DoubtAndEpisodes),
+        (true, Sample::DoubtAndEpisodes),
+    ] {
+        let site = Site::new();
+        let clock = ScriptClock::new(&site.clock);
+        let mut owner = site.owner();
+        if idle {
+            owner = owner
+                .with_idle_service(std::sync::Arc::new(Flag::default()))
+                .unwrap();
+        }
+        owner.clock = &clock;
+        let connection = open(&mut owner, Server::File);
+        begin_eligible(&mut owner, &site, connection, 20, 10);
+        owner.turn();
+        let mut bytes = [0; PACKET_MAX];
+        let (action, now) = prepare_resend(&mut owner, &site, &mut bytes, |owner, now| {
+            owner.check_clock_sample(Ok(now));
+            owner.step(Input::Tick, Some(now));
+        });
+        let count = owner.count;
+        let payload = &bytes[..action.len];
+        let post = match sample {
+            Sample::MissingPre | Sample::MissingPost => Err(ClockError::new(ClockKind::Boot)),
+            Sample::DoubtAndEpisodes => Ok(Stamp {
+                doubt: ironafs_time::Doubt {
+                    boot: now.doubt.boot + 1,
+                    ..now.doubt
+                },
+                episodes: now.episodes + 1,
+                ..now
+            }),
+        };
+        clock.push_sample(SampleStep::Override(post));
+        let after = !matches!(sample, Sample::MissingPre);
+        if after {
+            owner.send_resend(action, payload, Some(now), Ok(()));
+        } else {
+            owner.send(action, payload, &[]);
+        }
+        assert_eq!(
+            owner.outgoing_counts().request_retransmits,
+            u64::from(after)
+        );
+        if post.is_ok() {
+            assert_eq!(
+                owner.acceptor.due().0,
+                now.boot.checked_add(Duration::from_secs(1))
+            );
+            assert_eq!(owner.count, count + u64::from(idle));
+            assert_eq!(
+                owner.machine.resend_state(connection),
+                Some(ResendState::Pending)
+            );
+        } else {
+            assert_eq!(owner.machine.resend_state(connection), None);
+            assert!(matches!(
+                owner.active.as_ref().unwrap().outcome,
+                Some(Outcome::Failed(
+                    ironafs_rx::machine::Failure::DeadlineExceeded { clock_failed: true },
+                    true
+                ))
+            ));
+        }
+    }
+}
 
 /// The machine releases DATA on acceptance. Present the same request to the
 /// owner again, then deliver the refusal through the live call's cancellation.
@@ -61,6 +171,7 @@ fn f74_refused_callback_answer_defers_a_handed_kind_protocol_failure() {
     owner
         .begin_call(
             site.read(connection, Server::File, Duration::from_secs(1)),
+            None,
             Some(crate::owner::kinds::KindHandOff {
                 half: Duration::from_millis(500),
                 fence: (owner.count, owner.period),
@@ -1803,6 +1914,7 @@ fn ack_guard_expiry_settles_before_cancellation_in_the_post_send_tick() {
         None,
         Bracket { pre, post: None },
         false,
+        None,
     );
 
     assert_eq!(

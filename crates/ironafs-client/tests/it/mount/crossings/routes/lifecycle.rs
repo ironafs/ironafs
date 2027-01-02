@@ -24,7 +24,7 @@ fn an_owed_reply_uses_the_stop_cause_and_claimed_replies_can_settle() {
             let rig = Rig::new();
             let account = Account::new(ROOM);
             let mut service = owner(&rig, &account);
-            let base = account.reserved();
+            let base = account.reserved() + 2 * RX_LIVE_SLOT;
             let mut mount = trial_for(&rig, &mut service, single);
             let handle = rig.open_directory(&mut mount);
             let before = rig.calls().len();

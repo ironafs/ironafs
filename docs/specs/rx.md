@@ -1085,10 +1085,11 @@ Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
    reply buffers grow `[OWN]`. The draft’s implicit acknowledgement
    remains `[X1 "Packet Types": UNVERIFIED]`.
 4. **Reply.** The machine assembles reply DATA in order under point 8
-   and returns it with `Completed` (point 16, rule 4). At
-   point 8’s reply-phase check, drop `early_reply` if IronAFS’s last
-   request DATA has not had an on-time possible hand-off (5.12,
-   point 4). This limits an early reply to a drop `[OWN]`. The draft
+   and returns it with `Completed` (point 16, rule 4). On a path that
+   can match before the last request DATA has had an on-time possible
+   hand-off (5.12, point 4), point 8’s reply-phase check drops such a
+   reply as `early_reply`. In Q1, a reply before request DATA 1 hand-off
+   is `unmatched` under 5.6, point 7 `[OWN]`. The draft
    says the acceptor waits for a complete request `[X1 "RPC Layer":
    UNVERIFIED]`.
 5. **Completion.** The call completes when every reply packet up to and
@@ -1309,14 +1310,20 @@ wire fact, since it governs only what IronAFS sends.
       retransmission remains open (Q26).
 
     **Single-packet read request DATA 1 retransmission** `[OWN]`.
-    Opt-in at call start (default ineligible) on the direct owner of
-    the two first-read builds only, exclusively for VL 527 and 533 and
-    file service 132, 65536 and 65537. A server that lost call state
-    could run a call twice, so state-changing calls need their own
-    decision. The wider RPC owner
+    The direct owner in the lab listing and both mount programs opts
+    in at call start exclusively for VL 527 and 533 and file service
+    132, 65536 and 65537. The raw starts default to ineligible. A server
+    that lost call state could run a call twice, so state-changing
+    calls need their own decision. The wider RPC owner
     ([seams 5.4](seams-and-scheduling.md#54-the-rpc-interface)) does
     not retransmit until its own rule is written.
 
+    - **Request storage.** On an accounted machine, eligibility
+      requires charging the ordinary request allocation's real
+      capacity at call start. If the charge is refused, start the
+      ordinary call with retransmission disabled for its lifetime.
+      The existing read and listing envelopes already cover reply storage
+      ([byte account §5](process-byte-account.md#5-sizing-and-proof)).
     - **Form.** Same epoch, connection id, channel, call number,
       sequence 1 and payload; fresh serial (5.6, point 4), flags `0x07`
       (SC17, SC18; initial stays `0x05`, SR2), sealed again (5.8,
@@ -2406,9 +2413,9 @@ call, so an event the queue does not hold never loses an outcome.
    the awake clock or on the call's deadline clock is a clock failure. A
    resend that returns `WouldBlock` or an OS error is lost
    (non-`WouldBlock` error counts one hint), its post sample follows
-   seams 5.4, point 4, and interruption keeps the socket layer's
-   existing repeat rule. A failed bracket, resend or blocked-send sample
-   is a clock fault for all live calls. The owner uses Cancel to end a
+   seams 5.4, point 4. On the checked path an interrupted resend counts
+   as the attempt and is lost. A failed bracket, resend or blocked-send
+   sample is a clock fault for all live calls. The owner uses Cancel to end a
    call it has already settled. Before returning a handed failure
    covered by Q1, row 2, the owner closes the connection (with first
    mount 5.10, point 2's deferred retirement for optional kind calls).
@@ -2622,20 +2629,34 @@ Every value read from a packet is untrusted (coding standards rule 2).
     Apply 5.12, point 4 to each send attempt. With one
     permitted repeat per ACK after an OS send error, the direct owner's
     drain makes at most 130 ACK attempts, or 8,450 octets attempted.
-    Bounds below count owner attempts (interruption repeats stay under
-    the socket layer's existing rule). For eligible request DATA 1
-    retransmissions (5.7, point 11), each resend is one owner attempt
-    with no same-hold repeat: at most 1 per direct-owner drain (1,444
-    octets). Per 20 s call: at most 5 logical sends = 1 first send + 4
+    Bounds below count owner attempts. Interruption handling for other
+    sends stays under the socket layer's existing rule. For eligible
+    request DATA 1 retransmissions (5.7, point 11), each resend is one
+    owner attempt with no same-hold repeat: at most 1 per direct-owner
+    drain (1,444 octets). Per 20 s call: at most 5 logical sends = 1 first send + 4
     resend attempts at 1, 3, 7 and 15 s (7,220 logical octets; 4
     resend attempts = 5,776 octets; ≤ 6 attempts without first-send
-    `WouldBlock`, 8,664 octets). Per 60 s silent call: ≤ 9 logical
+    `WouldBlock`, 8,664 octets; ≤ 9 including such retries, 12,996
+    octets). Per 60 s silent call: ≤ 9 logical
     sends (8 resend attempts through 55 s = 11,552 octets; 12,996
-    logical; ≤ 10 attempts, 14,440 octets). Per 120 s call with
-    answered PINGs: ≤ 15 logical sends (14 resend attempts through
-    115 s = 20,216 octets; 21,660 logical; ≤ 16 attempts, 23,104
-    octets). Across serial calls sharing 20 s: ≤ 19 resend attempts
-    (27,436 octets); across a 90 s lab mark: ≤ 89 (128,516 octets).
+    logical; ≤ 10 attempts without first-send `WouldBlock`, 14,440
+    octets; ≤ 13 including those retries, 18,772 octets). Per 120 s
+    call with enough accepted hearing to keep T
+    from expiring (such as answered PINGs on a path that sends them):
+    ≤ 15 logical sends (14 resend attempts through 115 s = 20,216
+    octets; 21,660 logical; ≤ 16 attempts without first-send
+    `WouldBlock`, 23,104 octets; ≤ 19 including such retries, 27,436
+    octets). For the total, each blocked first send is one attempt.
+    The direct owner uses timer steps, with delays of 1, 1, 2, 4, 8,
+    then 10 s after successive blocks. Resends after possible hand-off
+    wait 1, 2, 4, 8, then 10 s. Both stages share the original deadline.
+    Taking the smallest successive waits across both schedules gives
+    the lower bound 1, 1, 1, 2, 2, 4, 4, 8, 8, then 10 s per further
+    attempt. At most 7, 11 and 17 of these waits fit strictly before
+    20, 60 and 120 s. Add the first hand-off attempt and its one possible
+    same-hold error repeat. Across serial calls sharing 20 s:
+    ≤ 19 resend attempts (27,436 octets); across a 90 s lab mark:
+    ≤ 89 (128,516 octets).
     The incoming reply quotas in 5.10, point 11 apply to the separate
     acceptor queue.
 
@@ -3380,7 +3401,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | Request DATA 1 would block, then succeeds on retry. Separately deliver a cancel or a deadline timer step before retry | `S` stays 1 until acceptance, then 2. The retry has a fresh serial. Cancel gives `Cancelled` and `NotSent(Cancelled)`. Expiry gives `DeadlineExceeded` and `NotSent(Deadline)`. Both leave `sent_any` false, no retry or ABORT. |
   | A first send keeps returning "would block". Report writable after 100 ms, then immediately after each retry. Repeat without writable reports | First retry at 100 ms, then waits of 1, 2, 4, 8 and 10 s, capped at 10 s. In the repeat the first wait is 1 s, then the same backoff. |
   | Request DATA 1 stays blocked. Receive valid DATA, ACK ping (`F = 1, N = 0`, request-ack), ACKALL, BUSY and call ABORT below the rate limit. Run timers through T of waiting, then at deadline before the next retry | Five `unmatched` drops only. No PING, answer or `Timeout`. At deadline `DeadlineExceeded`, `sent_any` false and `NotSent(Deadline)`. |
-  | The send of request DATA 1 returns an error other than "would block". Repeat with a second error, then with "would block" on the second send | Same bytes in both sends, `post` after the second, `S = 2`, `sent_any` true. A valid reply completes the call. Count each error other than "would block" toward the hints. With two failures and silence, the usual retransmission timer runs until `Timeout`. |
+  | The send of request DATA 1 returns an error other than "would block". Repeat with a second error, then with "would block" on the second send | Same bytes in both sends, `post` after the second, `S = 2`, `sent_any` true. A valid reply completes the call. Count each error other than "would block" toward the hints. With two failures and silence, the call ends with `Timeout` at T. Only an eligible request runs its retransmission timer while the call is live. |
   | "Would block" on a retransmission, ACK, PING, BUSY, ABORT or RESPONSE | Nothing stays queued. The retransmission next runs at its timeout, and the next PING comes KT after the dropped one was queued. |
   | An error other than "would block", twice, on a retransmission (other than Q1 request DATA 1), ACK or PING | Two sends of the same bytes and two errors counted as hints. The retransmission or PING next runs on its usual timer. |
   | DATA 1 and 2 of a request are queued, and the send of DATA 1 would block. Repeat with DATA 2 blocked until after the deadline | DATA 2 is not tried before DATA 1 is accepted. In the repeat `DeadlineExceeded`, and DATA 2 is never sent. |
@@ -3476,7 +3497,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | Late tick sends one | Advance awake clock 0→10 s with post sample later than pre sample. Sends one copy; next RTO anchors at post sample. | Emit catch-up resends or anchor at pre sample. |
   | Timer cannot be armed | Overflow the due time. No resend follows; the reply still completes the call, or its deadline ends it. | End the call, or arm a wrapped due time. |
   | Due time in wait and receive guard | Pending RTO in `Machine::due()` governs `poll()` 10 ms margin and `receive_after` exit; cleared on readiness. | Omit RTO from `Machine::due()` or leave it set when ready. |
-  | Bytes freed before growth | Cap account so 1,416 B request plus reply gap or prefix growth fits only if freed first; deliver DATA 1 and DATA 2. Frees after validation before growth; reuses 1,444 B workspace. | Grow reply gap or prefix buffer before freeing request bytes. |
+  | Bytes freed before growth | Fund a retained request. In separate runs, keep DATA 1 or DATA 2 as the first reply. At entry to prefix or gap storage, observe that the request charge has already been released. The existing envelope covers reply storage. | Keep the request through the first reply write, then release it before returning from the step. |
   | Counter | `request_retransmits` counts 1 per owner resend attempt regardless of result and 0 for cleared, purged or refused resends. | Count refused/cleared resends or double-count attempts. |
   | Lab mark | Cross the mark after readiness and before the pre sample: nothing is sent and the cutoff runs; ≤ 19 resends per 20 s request and ≤ 89 per 90 s mark. | Omit lab mark check on a resend. |
 

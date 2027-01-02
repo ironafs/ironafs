@@ -152,9 +152,9 @@ fn run_process(
 #[test]
 #[ignore = "requires an isolated Linux network namespace with loopback up and UDP ports 7000, 7001 and 7003 available"]
 fn process_reads_on_one_socket_and_reports_success_failures_and_closed_stdout() {
-    let reported = b"suspect=1 hints=0 refused=0\n".as_slice();
+    let reported = b"suspect=1 hints=0 refused=0 request_retransmits=0\n".as_slice();
     let listing_pipe =
-        b"failed: writing the listing failed: Broken pipe (os error 32)\nsuspect=1 hints=0 refused=0\n"
+        b"failed: writing the listing failed: Broken pipe (os error 32)\nsuspect=1 hints=0 refused=0 request_retransmits=0\n"
             .as_slice();
     for (prefix, outcome, closed, calls, stderr, status) in [
         (&[][..], Reply::FirstContact, false, 5, reported, 0),
@@ -164,7 +164,7 @@ fn process_reads_on_one_socket_and_reports_success_failures_and_closed_stdout() 
             Reply::Missing,
             false,
             1,
-            b"failed: call aborted (vl.get_entry_by_name, outcome)\nsuspect=0 hints=0 refused=0\n"
+            b"failed: call aborted (vl.get_entry_by_name, outcome)\nsuspect=0 hints=0 refused=0 request_retransmits=0\n"
                 .as_slice(),
             1,
         ),
@@ -190,7 +190,7 @@ fn process_reads_on_one_socket_and_reports_success_failures_and_closed_stdout() 
             Reply::Directory,
             false,
             5,
-            b"failed: name absent\nsuspect=1 hints=0 refused=0\n",
+            b"failed: name absent\nsuspect=1 hints=0 refused=0 request_retransmits=0\n",
             1,
         ),
         (&["--file", FILE], Reply::Directory, false, 9, reported, 0),
@@ -199,7 +199,7 @@ fn process_reads_on_one_socket_and_reports_success_failures_and_closed_stdout() 
             Reply::Directory,
             true,
             9,
-            b"failed: writing the file failed: Broken pipe (os error 32)\nsuspect=1 hints=0 refused=0\n",
+            b"failed: writing the file failed: Broken pipe (os error 32)\nsuspect=1 hints=0 refused=0 request_retransmits=0\n",
             1,
         ),
         (
@@ -207,7 +207,7 @@ fn process_reads_on_one_socket_and_reports_success_failures_and_closed_stdout() 
             Reply::Directory,
             false,
             9,
-            b"failed: call aborted (fs.fetch_data64, outcome)\nsuspect=1 hints=0 refused=0\n",
+            b"failed: call aborted (fs.fetch_data64, outcome)\nsuspect=1 hints=0 refused=0 request_retransmits=0\n",
             1,
         ),
     ] {
@@ -238,7 +238,7 @@ fn process_reads_on_one_socket_and_reports_success_failures_and_closed_stdout() 
     assert_eq!(invalid.stdout, b"");
     assert_eq!(
         invalid.stderr,
-        b"failed: missing or bad argument: PATH\nsuspect=0 hints=0 refused=0\n"
+        b"failed: missing or bad argument: PATH\nsuspect=0 hints=0 refused=0 request_retransmits=0\n"
     );
     assert_raw_file_after_first_contact(reported);
 }

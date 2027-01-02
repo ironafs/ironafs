@@ -265,7 +265,8 @@ fn run_lists_names_in_order_and_draws_a_new_identity_each_time() {
             Counts {
                 suspect: 1,
                 hints: 0,
-                refused: 0
+                refused: 0,
+                request_retransmits: 0
             }
         );
         assert_eq!((model.calls, model.answers), (5, 2));
@@ -398,7 +399,7 @@ fn run_ends_silence_at_the_single_boot_deadline() {
         pause: Duration::from_secs(110),
     };
     let mut out = Vec::new();
-    let (_, result) = attempt(&plan, &mut model, &clock, &random, &mut out, None);
+    let (counts, result) = attempt(&plan, &mut model, &clock, &random, &mut out, None);
     assert!(
         matches!(
             result,
@@ -414,6 +415,7 @@ fn run_ends_silence_at_the_single_boot_deadline() {
         Some(Duration::from_secs(120))
     );
     assert_eq!(model.calls, 1);
+    assert_eq!(counts.request_retransmits, 3);
     assert_eq!(out, b"");
 }
 
@@ -822,6 +824,10 @@ fn run_refuses_a_file_when_the_second_fetch_is_interrupted() {
         assert_eq!(
             (model.calls, model.answers, counts.suspect),
             (10, 2, suspect)
+        );
+        assert_eq!(
+            counts.request_retransmits,
+            if outcome == Reply::Silent { 8 } else { 0 }
         );
         assert_eq!(out, b"");
     }

@@ -5,7 +5,7 @@ use super::*;
 use ironafs_budget::Account;
 
 use super::super::idle::root_attributes as attributes;
-use crossing::{FRESH, NAMES, ROOM};
+use crossing::{FRESH, NAMES, ROOM, RX_LIVE_SLOT};
 
 mod admission;
 mod fences;
@@ -89,8 +89,9 @@ fn cold_then_borrow_then_drop_before_end() {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut owner = owner(&rig, &account);
-        let before = account.reserved();
+        let fixed = account.reserved();
         let mut mount = trial_for(&rig, &mut owner, single);
+        let before = fixed + 2 * RX_LIVE_SLOT;
         assert_eq!(account.reserved(), before);
         rig.queue(&[&rig.frames.replies[2]]);
         attributes(&rig, &mut mount).outcome.unwrap();
@@ -193,7 +194,7 @@ fn binding_hit_second_miss_then_two_hits_and_replay() {
     let rig = Rig::new();
     let account = Account::new(ROOM);
     let mut owner = owner(&rig, &account);
-    let base = account.reserved();
+    let base = account.reserved() + 2 * RX_LIVE_SLOT;
     let mut mount = trial(&rig, &mut owner);
     fill(&rig, &mut mount);
     edge(&rig, true);
@@ -237,7 +238,7 @@ fn expiry_on_handoff_or_wait_cancels_and_retires() {
             let rig = Rig::new();
             let account = Account::new(ROOM);
             let mut owner = owner(&rig, &account);
-            let base = account.reserved();
+            let base = account.reserved() + 2 * RX_LIVE_SLOT;
             let mut mount = trial_for(&rig, &mut owner, single);
             fill(&rig, &mut mount);
             let before = rig.calls().len();
@@ -344,10 +345,10 @@ fn repeat_rechecks_route_margin() {
 fn old_starts_keep_their_traces() {
     use ironafs_time::ClockKind::{Awake, Boot};
     for (two, mode, samples, room, clock) in [
-        (false, "plain", 92, 0, Awake),
-        (true, "plain", 125, 0, Awake),
-        (false, "silent", 147, 1_719_296, Boot),
-        (true, "silent", 198, 1_719_296, Boot),
+        (false, "plain", 103, 0, Awake),
+        (true, "plain", 139, 0, Awake),
+        (false, "silent", 158, 1_719_296, Boot),
+        (true, "silent", 212, 1_719_296, Boot),
         (false, "idle", 189, 1_620_992, Boot),
         (true, "idle", 249, 1_620_992, Boot),
     ] {
@@ -374,7 +375,10 @@ fn old_starts_keep_their_traces() {
         rig.script.would_block();
         rig.queue(&[&rig.directory(21).0]);
         rig.information(&mut mount, &handle, ROOT).outcome.unwrap();
-        assert_eq!(account.reserved(), base);
+        assert_eq!(
+            account.reserved(),
+            base + if mode == "plain" { 0 } else { 2 * RX_LIVE_SLOT }
+        );
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         assert_eq!(mount.release(HandleKind::Directory, ROOT, &handle), Ok(()));
         refused(rig.information(&mut mount, &handle, ROOT), VfsError::Stale);
@@ -409,7 +413,10 @@ fn old_starts_keep_their_traces() {
         );
         assert_eq!(rig.time.last_wait_kind(), Some(clock));
         assert_eq!(base, room);
-        assert_eq!(account.reserved(), base);
+        assert_eq!(
+            account.reserved(),
+            base + if mode == "plain" { 0 } else { 2 * RX_LIVE_SLOT }
+        );
     }
 }
 
@@ -496,7 +503,7 @@ fn no_room_held_on_local_refusal_failed_start_or_stopped_drop() {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut service = owner(&rig, &account);
-        let base = account.reserved();
+        let base = account.reserved() + 2 * RX_LIVE_SLOT;
         let mut mount = trial_for(&rig, &mut service, single);
         let (env, caller) = rig.caller(&mut mount);
         refused(
@@ -524,7 +531,7 @@ fn no_room_held_on_local_refusal_failed_start_or_stopped_drop() {
 
         let other = Rig::new();
         let mut service = owner(&other, &account);
-        let base = account.reserved();
+        let base = account.reserved() + 2 * RX_LIVE_SLOT;
         if single {
             other.queue(&[&other.file_status(4)]);
         } else {
@@ -549,7 +556,7 @@ fn deferred_kind_loss_survives_until_replacement_write() {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut owner = owner(&rig, &account);
-        let base = account.reserved();
+        let base = account.reserved() + 2 * RX_LIVE_SLOT;
         let mut mount = trial_for(&rig, &mut owner, single);
         let handle = rig.open_directory(&mut mount);
         page_at(&rig, &mut mount, &handle, 1100);
@@ -766,7 +773,7 @@ fn every_later_chunk_and_target_location_call_observes_the_end() {
             rig.script.would_block();
             rig.fs(&status);
             for _ in 1..chunk {
-                rig.fs(&data_body(&vec![0; 262_144], &status));
+                rig.fs(&data_body(&vec![0; BLOCK], &status));
             }
             expire_on(&rig, 65_537, chunk);
             refused(
@@ -964,7 +971,7 @@ fn aborted_entry_releases_candidate_before_error_write() {
             let rig = Rig::new();
             let account = Account::new(ROOM);
             let mut owner = owner(&rig, &account);
-            let base = account.reserved();
+            let base = account.reserved() + 2 * RX_LIVE_SLOT;
             let mut mount = trial_for(&rig, &mut owner, single);
             rig.script.would_block();
             if at_address {
@@ -988,7 +995,7 @@ fn failed_write_after_a_successful_claim_discards_the_request() {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut owner = owner(&rig, &account);
-        let base = account.reserved();
+        let base = account.reserved() + 2 * RX_LIVE_SLOT;
         let mut mount = trial_for(&rig, &mut owner, single);
         rig.queue(&[&rig.frames.replies[2]]);
         attributes(&rig, &mut mount).outcome.unwrap();
@@ -999,4 +1006,55 @@ fn failed_write_after_a_successful_claim_discards_the_request() {
         drop(mount);
         assert_eq!(account.reserved(), base);
     }
+}
+
+#[test]
+fn full_range_at_fresh_pressure_keeps_room_through_settlement() {
+    const LENGTH: usize = 4 * BLOCK;
+
+    let rig = Rig::new();
+    let account = std::rc::Rc::new(Account::new(ROOM));
+    let mut owner = owner(&rig, &account);
+    let mut mount = trial(&rig, &mut owner);
+    let status = rig.file_status(u32::try_from(LENGTH + 17).unwrap());
+    let node = entry(rig.lookup_with_status(&mut mount, b"small.txt", 21, &status));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    rig.script.would_block();
+    rig.fs(&status);
+    rig.fs(&data_body(b"x", &status));
+    let handle = rig.open_prepared_file(&mut mount, node);
+    let pressure = account.reserve(ROOM - account.reserved() - FRESH).unwrap();
+    let base = account.reserved();
+    let before = rig.calls().len();
+    let observed = account.clone();
+    rig.script
+        .during_next_send(move || assert_eq!(observed.reserved(), ROOM));
+    rig.script.would_block();
+    rig.fs(&status);
+    let piece = vec![b'x'; BLOCK];
+    for _ in 0..4 {
+        rig.fs(&data_body(&piece, &status));
+    }
+    let Reply::Data(data) = rig
+        .read(&mut mount, &handle, node, 17, LENGTH.try_into().unwrap())
+        .outcome
+        .unwrap()
+    else {
+        panic!("expected a full range");
+    };
+    assert_eq!(&rig.calls()[before..], [132, 65537, 65537, 65537, 65537]);
+    assert_eq!(data.as_bytes().len(), LENGTH);
+    assert!(data.as_bytes().iter().all(|&byte| byte == b'x'));
+    assert_eq!(account.reserved(), ROOM);
+    assert_eq!(mount.check(HeldReply::Answer), Ok(()));
+    assert_eq!(account.reserved(), ROOM);
+    drop(data);
+    mount.settle(ACCEPTED);
+    assert_eq!(account.reserved(), ROOM);
+    assert!(!mount.end());
+    assert_eq!(account.reserved(), base);
+    drop(pressure);
+    drop(mount);
+    drop(owner);
+    assert_eq!(account.reserved(), 0);
 }

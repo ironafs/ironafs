@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{OwnerStop, Policy};
-use fixture::crossing::{FRESH, NAMES, ROOM};
+use fixture::crossing::{FRESH, NAMES, ROOM, RX_LIVE_SLOT};
 use ironafs_budget::Account;
 use ironafs_time::{BootInstant, Clock};
 use std::time::Duration;
@@ -142,7 +142,7 @@ fn status(
         );
     }
     let outcome = prepare_status(owner, time, frames, VOLUME);
-    assert_eq!(outcome.answer.is_err(), foreign);
+    assert_eq!(outcome.answer.is_err(), foreign, "{:?}", outcome.answer);
     (outcome.check.unwrap(), outcome.answer)
 }
 
@@ -923,7 +923,7 @@ fn check_binding(names: &'static [&'static str], stop: bool) {
         )
         .unwrap_err();
         assert_eq!(error, VfsError::TimedOut);
-        assert_eq!(fixture.account.reserved(), base);
+        assert_eq!(fixture.account.reserved(), base + RX_LIVE_SLOT);
     }
     assert!(owner.route_identity.is_none() && owner.trial.is_none());
 }
@@ -1259,6 +1259,7 @@ fn single_checks_parent_before_spending_another_call_id() {
         queue_body(&owner.io, 3, endpoint(2), b"done");
         let result = owner.fetch_with_link(
             script::call(file, check.deadline, None),
+            None,
             crate::owner::calls::ListingFence::RetryChecked(&check.tickets),
             |_| true,
         );
@@ -1574,5 +1575,57 @@ fn kind_veto(cause: &str) {
         assert_eq!(mount.check_idle(HeldReply::Answer), Ok(None));
         mount.settle(accepted);
         assert!(!mount.end());
+    });
+}
+
+#[test]
+fn resend_obeys_borrowed_route_margin_without_vetoing_the_reply() {
+    for remaining in [49, 0] {
+        service(|owner, time, frames, _, _| {
+            borrowed_call(owner, time, frames);
+            crate::owner::tests::select_resend(owner, b"read", Duration::from_secs(60));
+            owner.turn();
+            let writes = owner.io.writes();
+            assert!(owner.active.as_ref().unwrap().handed);
+            time.advance(Duration::from_secs(1));
+            owner.step(
+                ironafs_rx::machine::Input::Tick,
+                Some(time.sample().unwrap()),
+            );
+            time.advance(Duration::from_millis(2_000 - remaining));
+            owner.drain_sends(&[]);
+            assert_eq!(owner.io.writes(), writes);
+            assert_eq!(owner.outgoing_counts().request_retransmits, 0);
+            let active = owner.active.as_ref().unwrap();
+            assert!(active.outcome.is_none());
+            assert!(!owner.route_vetoed(active.id));
+            time.advance(Duration::from_millis(remaining));
+            owner.turn();
+            assert_eq!(owner.take().unwrap().unwrap_err(), crate::CallError::Stale);
+        });
+    }
+}
+
+#[test]
+fn interrupted_resend_does_not_repeat_after_the_borrow_ends() {
+    both_counts(|owner, time, frames, _, _| {
+        borrowed_call(owner, time, frames);
+        crate::owner::tests::select_resend(owner, b"read", Duration::from_secs(60));
+        owner.turn();
+        let before = owner.io.writes().len();
+        time.advance(Duration::from_secs(1));
+        owner
+            .io
+            .send_result(crate::Io::Error(std::io::ErrorKind::Interrupted));
+        let elapsed = time.clone();
+        owner
+            .io
+            .after_next_send(move || elapsed.advance(Duration::from_secs(2)));
+        owner.turn();
+        assert_eq!(owner.io.writes().len(), before + 1);
+        assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+        owner.turn();
+        assert_eq!(owner.take().unwrap().unwrap_err(), crate::CallError::Stale);
+        assert_eq!(owner.io.writes().len(), before + 1);
     });
 }

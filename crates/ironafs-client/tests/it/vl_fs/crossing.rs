@@ -13,6 +13,7 @@ pub(crate) const NAMES: &[&str] = &["vol.only1", "vol.only2"];
 pub(crate) const ROOM: usize = 96 << 20;
 // Independent expectation from the listing workspace in the byte account.
 pub(crate) const FRESH: usize = 2_440_344;
+pub(crate) const RX_LIVE_SLOT: usize = 1_392;
 
 pub(crate) fn trial_config(volume: &[u8], binding: BindingId) -> MountConfig<'_> {
     MountConfig {

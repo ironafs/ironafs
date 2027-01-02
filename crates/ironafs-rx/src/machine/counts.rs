@@ -36,6 +36,8 @@ pub struct Counts {
     pub bound: u64,
     /// Handed requests whose bracket missed the deadline or failed.
     pub late: u64,
+    /// Request DATA 1 retransmission attempts made by the owner.
+    pub request_retransmits: u64,
     /// Accepted packets with a different service identifier.
     pub service_mismatch: u64,
     /// Accepted packets with a different security class index.
@@ -50,6 +52,7 @@ impl Default for Counts {
             redraws: 0,
             bound: 0,
             late: 0,
+            request_retransmits: 0,
             service_mismatch: 0,
             security_index_mismatch: 0,
         }

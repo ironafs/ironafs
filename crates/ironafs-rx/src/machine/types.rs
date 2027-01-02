@@ -66,8 +66,10 @@ pub struct Start<'a> {
 pub enum Input<'a> {
     /// Open and draw identity candidates as needed.
     Open(Open, &'a mut dyn FnMut(&mut [u8; 8]) -> bool),
-    /// Start a call.
+    /// Start a call without request retransmission.
     Start(Start<'a>),
+    /// Start an eligible single-packet read on a direct owner.
+    StartWithRequestResend(Start<'a>),
     /// Retire the connection and end its call.
     Close(ConnId),
     /// End a call.
@@ -92,8 +94,17 @@ pub enum Input<'a> {
     ClockFault,
     /// Run due timers.
     Tick,
-    /// Wake a first retry early and make any elapsed retry ready.
+    /// Wake a first send's retry. A retransmission waits for a timer step.
     Writable,
+}
+
+/// Request retransmission work for a handed call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResendState {
+    /// The awake due time participates in [`super::Machine::due`].
+    Pending,
+    /// The timer fired and the copy is waiting for the send drain.
+    Ready,
 }
 
 /// The input remains with the owner until a send is resolved or a drain ends.
@@ -182,6 +193,8 @@ pub struct Send {
     pub len: usize,
     /// Whether this is reason 8 reporting completion.
     pub completion: bool,
+    /// Whether this request DATA 1 is a retransmission.
+    pub retransmission: bool,
 }
 
 impl Send {
@@ -196,6 +209,7 @@ impl Send {
             kind,
             len,
             completion: false,
+            retransmission: false,
         }
     }
 
@@ -279,11 +293,24 @@ pub enum AckResult {
     Lost,
 }
 
+/// The disposition of a single request retransmission.
+#[derive(Clone, Copy, Debug)]
+pub enum ResendResult {
+    /// The owner refused the action without a socket attempt.
+    Refused,
+    /// One socket attempt, regardless of result. A missing sample is a clock fault.
+    Attempted(Option<AwakeInstant>),
+    /// The socket was asked and the owner will now invoke a known cutoff.
+    Cutoff,
+}
+
 /// The result of a prepared action.
 #[derive(Clone, Copy, Debug)]
 pub enum SendResult {
     /// Request result with hand-off evidence where applicable.
     Request(RequestResult),
+    /// Retransmission result without first-hand-off evidence.
+    RequestResend(ResendResult),
     /// ACK result without a first-send bracket.
     Ack(AckResult),
 }
@@ -291,7 +318,7 @@ pub enum SendResult {
 impl SendResult {
     pub(super) const fn kind(self) -> SendKind {
         match self {
-            Self::Request(_) => SendKind::Request,
+            Self::Request(_) | Self::RequestResend(_) => SendKind::Request,
             Self::Ack(_) => SendKind::Ack,
         }
     }

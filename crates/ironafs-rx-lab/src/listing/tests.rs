@@ -3,7 +3,7 @@
 
 //! Listing limits and name rendering.
 
-use super::{BUDGET, escape};
+use super::{BUDGET, Counts, escape};
 
 #[test]
 fn budget_is_the_largest_single_call_charge() {
@@ -40,5 +40,74 @@ fn every_name_octet_uses_the_specified_escape() {
         let mut actual = String::new();
         escape(octets, &mut actual);
         assert_eq!(actual, expected[row], "first octet {:02x}", octets[0]);
+    }
+}
+
+#[test]
+fn end_counts_use_the_outgoing_machines_resend_total() {
+    let mut outgoing = ironafs_rx::machine::Counts::default();
+    outgoing.request_retransmits += 37;
+    let counts = Counts::from_owner(1, 2, 3, &outgoing);
+    assert_eq!(
+        counts.to_string(),
+        "suspect=1 hints=2 refused=3 request_retransmits=37"
+    );
+}
+
+#[test]
+fn listing_recovers_a_lost_location_request_and_seeded_no_loss_makes_no_copy() {
+    use std::{
+        cell::RefCell,
+        sync::{Arc, atomic::AtomicBool},
+    };
+
+    use ironafs_test_support::{SeededClock, SeededRng};
+
+    use super::{Plan, run};
+    use crate::model::{
+        FILE, LOCATION, Models, VOLUME,
+        trace::{Loss, TraceLink, assert_copy, checksum},
+    };
+
+    let plan = Plan::parse([
+        "127.0.0.1",
+        "model.invalid",
+        VOLUME,
+        &LOCATION.to_string(),
+        &FILE.to_string(),
+    ])
+    .unwrap();
+    for seed in 1..=3 {
+        let mut expected = Vec::new();
+        for missing in [None, Some(527), Some(533)] {
+            let clock = SeededClock::from_seed(seed);
+            let sent = RefCell::new(Vec::new());
+            let mut link = TraceLink::new(Models::new().unwrap(), &clock, &sent);
+            link.loss = missing.map(|opcode| Loss {
+                armed: Arc::new(AtomicBool::new(true)),
+                opcode,
+            });
+            let mut output = Vec::new();
+            let (counts, verdict) = run(&plan, link, &clock, &SeededRng::new(9), &mut output);
+            assert!(verdict.is_ok(), "{missing:?}: {verdict:?}");
+            assert_eq!(counts.request_retransmits, u64::from(missing.is_some()));
+            assert_copy(
+                &sent.borrow(),
+                missing.unwrap_or(0),
+                usize::from(missing.is_some()),
+            );
+            if missing.is_some() {
+                assert_eq!(output, expected);
+            } else {
+                assert!(output.windows(4).any(|part| part == b"one\n"));
+                let packets = sent.borrow();
+                assert_eq!(packets.len(), 8);
+                assert_eq!(
+                    checksum(packets.iter().flat_map(|(_, bytes)| bytes)),
+                    7_692_348_482_077_654_461
+                );
+                expected = output;
+            }
+        }
     }
 }

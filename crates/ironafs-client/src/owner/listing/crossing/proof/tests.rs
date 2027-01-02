@@ -1826,3 +1826,53 @@ fn idle_crossing_check_and_claim_reject_stale_empty_or_receive_loss() {
 }
 
 mod trial;
+
+#[test]
+fn sponsored_two_volume_resend_checks_the_earlier_ticket() {
+    let frames = Frames::new(0);
+    let time = Arc::new(Time::new());
+    let (random, cell_name, io) = (Draw::new(), cell(), fixture::driver());
+    let mut owner = owner_with_budget(&time, &random, &cell_name, io.clone(), 65_536);
+    let (_, holder) = fixture::crossing::full_holder(&frames);
+    let random_caps = SeededRng::new(42);
+    let mut mount = start_mount(
+        &mut owner,
+        &frames,
+        &holder,
+        &random_caps,
+        Arc::new(Flag::default()),
+    );
+    let owner = mount.test_owner();
+    let file = owner.file_connection.unwrap().0;
+    let request = inputs(&time, &frames, Arc::new(Flag::default()));
+    queue_body(&io, 3, endpoint(2), b"ok");
+    let earlier = owner
+        .fetch(script::call(file, request.deadline, None))
+        .unwrap()
+        .ticket
+        .unwrap();
+    let next = io.clone();
+    let clock = time.clone();
+    let reply = holder.clone();
+    io.after_next_send(move || {
+        next.read(fixture::suspect());
+        next.would_block();
+        let clock = clock.clone();
+        next.after_queued_reads(move || clock.advance(std::time::Duration::from_secs(1)));
+        next.would_block();
+        queue_body(&next, 4, endpoint(2), &reply);
+    });
+    let result = owner.listing_call(
+        &request,
+        (file, Procedure::FetchStatus),
+        &[0; 16],
+        (16, holder.len()),
+        (None, |_| true),
+        super::super::super::ListingFence::Checked(&[earlier]),
+    );
+    assert_eq!(
+        result.err(),
+        Some(ListingError::Stale(Procedure::FetchStatus))
+    );
+    assert_eq!(owner.outgoing_counts().request_retransmits, 0);
+}

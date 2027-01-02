@@ -881,6 +881,7 @@ impl ClaimInput {
     }
 }
 
+const RX_LIVE_SLOT: usize = 1_392;
 const FETCH_STATUS: u32 = 132;
 const FETCH_DATA: u32 = 65_537;
 
@@ -1011,7 +1012,11 @@ impl Datagram for IdleLink<'_> {
                 self.clock.advance(Duration::from_millis(100)).unwrap();
                 return Io::WouldBlock;
             }
-            assert_eq!(attempt, 1);
+            if attempt > 1 {
+                let head = Header::decode(bytes.first_chunk().unwrap()).unwrap();
+                assert_eq!(head.flags, 0x07);
+                return Io::Accepted(());
+            }
             read.delay_reply = true;
         }
         if let Some(input) = &mut self.claim_input
@@ -1034,17 +1039,15 @@ impl Datagram for IdleLink<'_> {
         endpoints: [Peer; 2],
         time: &mut dyn FnMut() -> Result<(), ironafs_client::SendCutoff>,
     ) -> ironafs_client::CheckedSend<Io<()>> {
+        use crate::model::trace::checked_send;
         use ironafs_client::{CheckedSend, SendRefusal};
-        assert_eq!(endpoints, ENDPOINTS);
-        assert!(endpoints.contains(&peer));
-        if let Err(reason) = time() {
-            return CheckedSend::Refused(SendRefusal::Cutoff(reason));
-        }
-        let result = self.send(local, peer, bytes);
-        let cutoff = time().err();
-        if let Some(read) = &self.late_read
+        let sent = checked_send(peer, endpoints, time, || self.send(local, peer, bytes));
+        assert_ne!(sent, CheckedSend::Refused(SendRefusal::Destination));
+        if let CheckedSend::Attempted { result, cutoff } = sent
+            && let Some(read) = &self.late_read
             && read.delay_reply
             && is_dependent_read(bytes)
+            && bytes.get(21) == Some(&0x05)
         {
             assert_eq!(result, Io::Accepted(()), "the retry was handed off");
             assert_eq!(cutoff, None, "the retry post sample was on time");
@@ -1058,7 +1061,7 @@ impl Datagram for IdleLink<'_> {
                 "the retry post sample preceded the original deadline"
             );
         }
-        CheckedSend::Attempted { result, cutoff }
+        sent
     }
 
     fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, io::ErrorKind> {
@@ -1566,7 +1569,8 @@ fn delayed_read(trial: trial::Trial) {
         |runner, storage| {
             let end = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
             assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
-            assert_eq!(attempts.load(Ordering::Relaxed), 2);
+            // Blocked first send, successful first hand-off, then four copies.
+            assert_eq!(attempts.load(Ordering::Relaxed), 6);
             assert_borrowed_read(trial, &calls);
             let writes = lock(&device.writes);
             assert_reply(&writes, 4, -110, &[]);
@@ -2040,6 +2044,7 @@ struct KindTraceLink<'a> {
     receive_delay: Option<Duration>,
     doubtful_reply: bool,
     distinct_ids: bool,
+    funding: Option<(&'a Account, &'a std::cell::RefCell<Vec<usize>>)>,
 }
 
 impl Datagram for KindTraceLink<'_> {
@@ -2110,6 +2115,9 @@ impl Datagram for KindTraceLink<'_> {
             });
             if kinds {
                 self.kind_calls += 1;
+                if let Some((account, charges)) = self.funding {
+                    charges.borrow_mut().push(account.reserved());
+                }
                 if self.silence.contains(&self.kind_calls) {
                     self.receive_delay = Some(Duration::from_secs(1));
                     return Io::Accepted(());
@@ -2144,6 +2152,8 @@ fn f76_f80_f87_nested_model_pages_measure_calls_and_recover_after_one_silence() 
         let clock = SeededClock::from_seed(4);
         let random = SeededRng::new(21);
         let calls = Mutex::new(Vec::new());
+        let account = Account::new(ironafs_budget::PROCESS_BYTES);
+        let charges = std::cell::RefCell::new(Vec::new());
         let link = KindTraceLink {
             link: ModelLink::new(models),
             clock: &clock,
@@ -2155,6 +2165,7 @@ fn f76_f80_f87_nested_model_pages_measure_calls_and_recover_after_one_silence() 
             receive_delay: None,
             doubtful_reply: false,
             distinct_ids: false,
+            funding: Some((&account, &charges)),
         };
         let cell = CellName::new(b"model.invalid").unwrap();
         let script = Script::new([
@@ -2166,7 +2177,11 @@ fn f76_f80_f87_nested_model_pages_measure_calls_and_recover_after_one_silence() 
             frame(3, 7, 2, &[0; 16]),
         ]);
         with_owner(link, &cell, &clock, &random, |owner| {
-            let mut owner = owner.with_allowed_endpoints(&ENDPOINTS);
+            let mut owner = owner
+                .with_allowed_endpoints(&ENDPOINTS)
+                .with_safety(&account)
+                .unwrap();
+            let fixed = account.reserved();
             assert_eq!(
                 run(
                     &script,
@@ -2177,6 +2192,15 @@ fn f76_f80_f87_nested_model_pages_measure_calls_and_recover_after_one_silence() 
                 .cause,
                 StopCause::DeviceEnd,
             );
+            // The request consists of an opcode, a count and 32 three-word fids.
+            let request_bytes = (2 + 32 * 3) * size_of::<u32>();
+            assert!(
+                charges
+                    .borrow()
+                    .iter()
+                    .all(|&charge| charge - fixed == 2 * RX_LIVE_SLOT + request_bytes)
+            );
+            assert_eq!(owner.outgoing_counts().request_retransmits, 0);
             Ok(())
         })
         .unwrap();
@@ -2282,6 +2306,7 @@ fn repeated_kind_pages(
         receive_delay: None,
         doubtful_reply: false,
         distinct_ids: false,
+        funding: None,
     };
     let cell = CellName::new(b"model.invalid").unwrap();
     let pages = (4..).zip(expected_kinds);
@@ -2343,6 +2368,7 @@ fn f73_f75_f81_crossed_model_page_uses_target_objects_without_crossing_names() {
             receive_delay: None,
             doubtful_reply: false,
             distinct_ids,
+            funding: None,
         };
         let cell = CellName::new(b"model.invalid").unwrap();
         let script = Script::new([
@@ -2436,8 +2462,8 @@ fn funded_idle_loop_replies_and_closes_at_the_account_ceiling() {
             .with_idle_service(Arc::new(Flag::default()))
             .unwrap();
         let (mut owner, storage) = prepare(owner, &account).unwrap();
-        let reserved = account.reserved();
         let runner = start(&mut owner, model_config(UID), None, &random).unwrap();
+        let reserved = account.reserved();
         let device = Script::new([
             frame(18, 8, 1, &release_body(19)),
             frame(29, 9, 1, &release_body(20)),

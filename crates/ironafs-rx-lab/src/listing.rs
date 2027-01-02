@@ -182,14 +182,32 @@ pub struct Counts {
     pub hints: u64,
     /// Ready answers that were not sent.
     pub refused: u64,
+    /// Request DATA 1 retransmission attempts.
+    pub request_retransmits: u64,
+}
+
+impl Counts {
+    fn from_owner(
+        suspect: u64,
+        hints: u64,
+        refused: u64,
+        outgoing: &ironafs_rx::machine::Counts,
+    ) -> Self {
+        Self {
+            suspect,
+            hints,
+            refused,
+            request_retransmits: outgoing.request_retransmits,
+        }
+    }
 }
 
 impl fmt::Display for Counts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "suspect={} hints={} refused={}",
-            self.suspect, self.hints, self.refused
+            "suspect={} hints={} refused={} request_retransmits={}",
+            self.suspect, self.hints, self.refused, self.request_retransmits
         )
     }
 }
@@ -290,11 +308,12 @@ fn list(
         }
     };
     crate::mount::close_owner(&mut owner);
-    *counts = Counts {
-        suspect: owner.suspect_count(),
-        hints: owner.socket_hints(),
-        refused: owner.acceptor_reply_refused(),
-    };
+    *counts = Counts::from_owner(
+        owner.suspect_count(),
+        owner.socket_hints(),
+        owner.acceptor_reply_refused(),
+        owner.outgoing_counts(),
+    );
     drop(owner);
     let contents = read?;
     let closed = clock.sample().map_err(|_| RunError::Clock)?;

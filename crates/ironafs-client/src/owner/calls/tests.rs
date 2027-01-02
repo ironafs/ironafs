@@ -22,7 +22,7 @@ use crate::{
     },
 };
 
-mod wait_read;
+pub(in crate::owner) mod wait_read;
 
 impl Ticket {
     pub(crate) fn test_previous_period(&mut self) {
@@ -398,6 +398,7 @@ fn in_flight_every_earlier_ticket_checked_at_draw_and_return() {
         socket.read(script::reply(2, b"done"));
         let result = owner.fetch_with_link(
             script::call(fs, deadline, None),
+            None,
             super::ListingFence::Checked(&prior),
             |_| true,
         );

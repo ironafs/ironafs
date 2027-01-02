@@ -1093,6 +1093,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 cancel: request.cancel.clone(),
                 planning,
             },
+            Some(procedure),
             fence,
             fits,
         )

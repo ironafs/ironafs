@@ -53,7 +53,7 @@ fn ack_fields(bytes: &[u8], reason: u8, first: u32, previous: u32, echo: u32) {
 }
 
 #[track_caller]
-fn completed(script: &mut Script<'_>, expected: &[u8], ms: u64) {
+pub(super) fn completed(script: &mut Script<'_>, expected: &[u8], ms: u64) {
     let [Notice::Call(CALL, Outcome::Completed(reply))] = script.notices.as_slice() else {
         panic!("expected one completion, got {:?}", script.notices);
     };
@@ -72,7 +72,7 @@ fn completed(script: &mut Script<'_>, expected: &[u8], ms: u64) {
     script.notices.clear();
 }
 
-fn peer_ack(req: &[u8], first: u32, reason: u8, entries: &[u8]) -> Vec<u8> {
+pub(super) fn peer_ack(req: &[u8], first: u32, reason: u8, entries: &[u8]) -> Vec<u8> {
     let mut ack = packet(req, 2, 2, 0, 73, &[0; 18]);
     ack[32..36].copy_from_slice(&first.to_be_bytes());
     ack[44] = reason;

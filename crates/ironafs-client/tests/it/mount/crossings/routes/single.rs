@@ -21,14 +21,14 @@ fn configured_name_keeps_spaces_and_colons() {
     let base = account.reserved();
     rig.queue(&[&rig.frames.replies[2]]);
     let mut mount = configured(&rig, &mut service, &[NAME]).unwrap();
-    assert_eq!(account.reserved(), base);
+    assert_eq!(account.reserved(), base + 2 * RX_LIVE_SLOT);
     fill(&rig, &mut mount);
-    assert_eq!(account.reserved(), base + 240);
+    assert_eq!(account.reserved(), base + 2 * RX_LIVE_SLOT + 240);
     warm(&rig);
     attributes(&rig, &mut mount).outcome.unwrap();
     assert_eq!(rig.calls(), [527, 533, 132, 527, 533, 132, 132]);
     drop(mount);
-    assert_eq!(account.reserved(), base);
+    assert_eq!(account.reserved(), base + 2 * RX_LIVE_SLOT);
 }
 
 #[test]
@@ -52,7 +52,7 @@ fn startup_claim_precedes_kind() {
             }
         );
         assert_eq!(rig.calls(), [527, 533, 132]);
-        assert_eq!(account.reserved(), base);
+        assert_eq!(account.reserved(), base + 2 * RX_LIVE_SLOT);
     }
 }
 
@@ -78,7 +78,8 @@ fn open(rig: &Rig, mount: &mut Runner<'_, '_>, node: NodeId, directory: bool) ->
 
 #[test]
 fn opening_needs_lookup_and_complete_values_even_on_bypass() {
-    for room in [ROOM, 1_620_992] {
+    // The first two live links grow the table from one slot to two.
+    for room in [ROOM, 1_620_992 + 3 * RX_LIVE_SLOT] {
         let rig = Rig::new();
         let account = Account::new(room);
         let mut service = owner(&rig, &account);

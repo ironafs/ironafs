@@ -3,13 +3,16 @@
 
 //! Transmit cursor boundaries that would take billions of public steps.
 
-use alloc::vec::Vec;
+use alloc::{rc::Rc, vec::Vec};
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use ironafs_time::{Deadline, Doubt, WallTime};
 
 use super::*;
 use crate::{EndpointGeneration, Peer, ServiceId};
+
+mod draw;
+use draw::draw_pair;
 
 const HANDLE: ConnId = ConnId(1);
 const CALL: CallId = CallId(1);
@@ -21,6 +24,14 @@ const NOW: Stamp = Stamp {
     episodes: 0,
 };
 
+fn stamp_at(nanos: u64) -> Stamp {
+    Stamp {
+        boot: BootInstant::from_nanos(nanos),
+        awake: AwakeInstant::from_nanos(nanos),
+        ..NOW
+    }
+}
+
 #[test]
 fn each_open_reservation_can_fail_without_spending_an_identity() {
     let (opened, _) = open_and_args();
@@ -30,10 +41,7 @@ fn each_open_reservation_can_fail_without_spending_an_identity() {
         let mut limits = [IDENTITIES; 3];
         limits[refused] = 0;
         machine.open_limits = Some(limits);
-        let mut draw = |out: &mut [u8; 8]| {
-            *out = [0, 0, 0, 1, 0, 0, 0, 1];
-            true
-        };
+        let mut draw = draw_pair(1, 1);
         assert_eq!(machine.open(open, &mut draw), Err(OpenError::Allocation));
         assert_eq!(machine.counts().bound, 0, "reservation {refused}");
         assert!(machine.pairs.is_empty());
@@ -44,12 +52,16 @@ fn each_open_reservation_can_fail_without_spending_an_identity() {
     }
 }
 
+fn open_and_args() -> (Machine<'static>, Start<'static>) {
+    open_for_args(Machine::new())
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "rule 7: the test supplies its clock"
 )]
-fn open_and_args() -> (Machine<'static>, Start<'static>) {
-    let mut machine = Machine::new();
+fn open_for_args(machine: Machine<'_>) -> (Machine<'_>, Start<'static>) {
+    let mut machine = machine;
     let open = Open {
         handle: HANDLE,
         local: (AddrFamily::V4, EndpointGeneration(1)),
@@ -57,11 +69,7 @@ fn open_and_args() -> (Machine<'static>, Start<'static>) {
         service: ServiceId(1),
         permit: 1,
     };
-    let draw = &mut |out: &mut [u8; 8]| {
-        *out = [0, 0, 0, 1, 0, 0, 0, 1];
-        true
-    };
-    assert_eq!(machine.open(open, draw), Ok(()));
+    assert_eq!(machine.open(open, &mut draw_pair(1, 1)), Ok(()));
     let deadline = Deadline::boot_after(&NOW, &NOW, Duration::from_secs(10)).unwrap();
     (
         machine,
@@ -104,7 +112,7 @@ fn call_number_stops_at_signed_limit_and_serial_wraps_to_one() {
     conn.number = NUMBER_MAX - 1;
     conn.serial = u32::MAX;
     assert_eq!(
-        machine.start(Some(NOW), args, &mut |_| panic!("unexpected notice")),
+        machine.start(Some(NOW), args, false, &mut |_| panic!("unexpected notice")),
         Ok(())
     );
     let mut bytes = [0; PACKET_MAX];
@@ -124,7 +132,7 @@ fn call_number_stops_at_signed_limit_and_serial_wraps_to_one() {
         ..args
     };
     assert_eq!(
-        machine.start(Some(NOW), next, &mut |_| panic!("unexpected notice")),
+        machine.start(Some(NOW), next, false, &mut |_| panic!("unexpected notice")),
         Err(Failure::StartRefused)
     );
     assert!(machine.live.is_empty());
@@ -136,7 +144,7 @@ fn call_number_stops_at_signed_limit_and_serial_wraps_to_one() {
 fn encoder_refusal_ends_queued_call_without_a_send() {
     let (mut machine, args) = open_and_args();
     assert_eq!(
-        machine.start(Some(NOW), args, &mut |_| panic!("unexpected notice")),
+        machine.start(Some(NOW), args, false, &mut |_| panic!("unexpected notice")),
         Ok(())
     );
     machine.live.get_mut(&4).unwrap().epoch = 0x8000_0000;
@@ -171,6 +179,7 @@ fn one_octet_data_grows_reply_geometrically_up_to_cap() {
                 reply_cap: cap,
                 ..args
             },
+            false,
             &mut |_| panic!("unexpected notice"),
         )
         .unwrap();
@@ -214,8 +223,7 @@ fn one_octet_data_grows_reply_geometrically_up_to_cap() {
 #[test]
 fn full_ack_queue_ends_the_call_instead_of_growing() {
     let account = Account::new(ironafs_budget::PROCESS_BYTES);
-    let (machine, args) = open_and_args();
-    let mut machine = machine.with_safety(&account).unwrap();
+    let (mut machine, args) = open_for_args(Machine::new().with_safety(&account).unwrap());
     assert_eq!(
         machine.start(
             Some(NOW),
@@ -223,6 +231,7 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
                 reply_cap: 2,
                 ..args
             },
+            false,
             &mut |_| panic!("unexpected notice")
         ),
         Ok(())
@@ -250,11 +259,7 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
         let nanos = u64::from(sequence - 1) * 1_000_000;
         machine
             .step(
-                Some(Stamp {
-                    awake: AwakeInstant::from_nanos(nanos),
-                    boot: BootInstant::from_nanos(nanos),
-                    ..NOW
-                }),
+                Some(stamp_at(nanos)),
                 Input::Read {
                     local: open.local,
                     peer: open.peer,
@@ -323,13 +328,7 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
         handle: ConnId(2),
         ..machine.live.get(&4).unwrap().open
     };
-    assert_eq!(
-        machine.open(other, &mut |out| {
-            *out = [0, 0, 0, 2, 0, 0, 0, 2];
-            true
-        }),
-        Ok(())
-    );
+    assert_eq!(machine.open(other, &mut draw_pair(2, 2)), Ok(()));
     let later = Deadline::boot_after(&NOW, &NOW, Duration::from_secs(20)).unwrap();
     let blocked = Start {
         handle: other.handle,
@@ -338,7 +337,9 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
         ..args
     };
     machine
-        .start(Some(NOW), blocked, &mut |_| panic!("unexpected notice"))
+        .start(Some(NOW), blocked, false, &mut |_| {
+            panic!("unexpected notice")
+        })
         .unwrap();
     let action = machine
         .next_send(&mut [0; PACKET_MAX], &mut |_| panic!("unexpected notice"))
@@ -351,14 +352,10 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
         &mut |_| panic!("unexpected notice"),
     ));
     machine
-        .start(Some(NOW), args, &mut |_| panic!("unexpected notice"))
+        .start(Some(NOW), args, false, &mut |_| panic!("unexpected notice"))
         .unwrap();
 
-    let pre = Stamp {
-        boot: BootInstant::from_nanos(10_000_000_000),
-        awake: AwakeInstant::from_nanos(10_000_000_000),
-        ..NOW
-    };
+    let pre = stamp_at(10_000_000_000);
     let mut notices = Vec::new();
     machine
         .expire_calls(pre, &mut |notice| notices.push(notice))
@@ -408,4 +405,195 @@ fn machine_refuses_second_safety_installation() {
         ReserveError::Busy
     );
     assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn downgraded_request_drops_its_vector_at_first_hand_off() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let (mut machine, args) = open_for_args(Machine::new().with_safety(&account).unwrap());
+    let _occupied = account
+        .reserve(account.ceiling() - account.reserved())
+        .unwrap();
+    machine
+        .start(Some(NOW), args, true, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    let _ = hand_off(&mut machine);
+    let call = machine.live.get(&4).unwrap().call.as_ref().unwrap();
+    assert_eq!(call.first_sent, Some(NOW));
+    assert!(call.request.is_none());
+}
+
+#[test]
+fn accepted_reply_releases_retained_request_for_prefix_or_gap() {
+    let charges = [1_u32, 2].map(|sequence| {
+        let account = Rc::new(Account::new(ironafs_budget::PROCESS_BYTES));
+        let (mut machine, args) = open_for_args(Machine::new().with_safety(&account).unwrap());
+        let base = account.reserved();
+        machine
+            .start(Some(NOW), args, true, &mut |_| panic!("unexpected notice"))
+            .unwrap();
+        let mut packet = hand_off(&mut machine);
+        let conn = machine.live.get_mut(&4).unwrap();
+        let call = conn.call.as_mut().unwrap();
+        let real_capacity = call.request.as_ref().unwrap().bytes.capacity();
+        assert!(real_capacity >= args.request.len());
+        assert_eq!(account.reserved(), base + real_capacity);
+        packet[12..16].copy_from_slice(&sequence.to_be_bytes());
+        let (local, peer) = (conn.open.local, conn.open.peer);
+        call.reply.storage_probe = Some((account.clone(), None));
+        machine
+            .step(
+                Some(NOW),
+                Input::Read {
+                    local,
+                    peer,
+                    bytes: &packet,
+                },
+                &mut |_| panic!("unexpected notice"),
+            )
+            .unwrap();
+        let call = machine.live.get_mut(&4).unwrap().call.as_mut().unwrap();
+        let (_, observed) = call.reply.storage_probe.take().unwrap();
+        assert!(call.request.is_none());
+        observed.and_then(|charge| charge.checked_sub(base))
+    });
+    assert_eq!(
+        charges,
+        [Some(0), Some(0)],
+        "request charge at prefix and gap storage"
+    );
+}
+
+fn prepare_resend(machine: &mut Machine<'_>, args: Start<'_>) -> (Send, Stamp) {
+    machine
+        .start(Some(NOW), args, true, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    let _ = hand_off(machine);
+    let now = stamp_at(1_000_000_000);
+    machine
+        .step(Some(now), Input::Tick, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    let send = machine
+        .next_send(&mut [0; PACKET_MAX], &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    assert!(send.retransmission);
+    (send, now)
+}
+
+#[test]
+fn resend_attempt_counter_saturates() {
+    let (mut machine, args) = open_and_args();
+    machine.counts.request_retransmits = u64::MAX;
+    let (send, now) = prepare_resend(&mut machine, args);
+    assert!(machine.sent(
+        send.id,
+        SendResult::RequestResend(ResendResult::Attempted(Some(now.awake))),
+        &mut |_| panic!("unexpected notice")
+    ));
+    assert_eq!(machine.counts.request_retransmits, u64::MAX);
+}
+
+#[test]
+fn used_machine_refuses_account_attachment() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let (mut machine, start) = open_and_args();
+    machine
+        .start(Some(NOW), start, true, &mut |_| panic!("start refused"))
+        .unwrap();
+    assert!(matches!(
+        machine.with_safety(&account),
+        Err(ReserveError::Busy)
+    ));
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn live_table_funds_old_and_replacement_capacity_before_opening() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let (opened, _) = open_and_args();
+    let open = opened.live.get(&4).unwrap().open;
+    let mut machine = Machine::new().with_safety(&account).unwrap();
+    let safety = account.reserved();
+    let slot = size_of::<(u32, Connection<'_>)>();
+    assert_eq!(machine.live.capacity(), 0);
+    machine.open(open, &mut draw_pair(1, 1)).unwrap();
+    assert_eq!(account.reserved(), safety + slot);
+    let second = Open {
+        handle: ConnId(2),
+        ..open
+    };
+    let mut draw_second = draw_pair(1, 2);
+    let pressure = account
+        .reserve(account.ceiling() - account.reserved() - (2 * slot - 1))
+        .unwrap();
+    assert_eq!(
+        machine.open(second, &mut draw_second),
+        Err(OpenError::Allocation)
+    );
+    assert_eq!(machine.live.capacity(), 1);
+    assert_eq!(machine.pairs.len(), 1);
+    drop(pressure);
+
+    // Live capacity grows before the last identity table can refuse.
+    machine.open_limits = Some([IDENTITIES, IDENTITIES, 1]);
+    assert_eq!(
+        machine.open(second, &mut draw_second),
+        Err(OpenError::Allocation)
+    );
+    assert_eq!(machine.live.capacity(), 2);
+    assert_eq!(machine.live.len(), 1);
+    assert_eq!(machine.handles.len(), 1);
+    assert_eq!(machine.pairs.len(), 1);
+    assert_eq!(account.reserved(), safety + 2 * slot);
+    machine.open_limits = None;
+    machine.open(second, &mut draw_second).unwrap();
+    assert_eq!(account.reserved(), safety + 2 * slot);
+    machine.close(HANDLE, &mut |_| {});
+    assert_eq!(account.reserved(), safety + 2 * slot);
+    drop(machine);
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn terminal_resend_cutoff_preserves_call_and_queued_ack() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let (mut machine, args) = open_for_args(Machine::new().with_safety(&account).unwrap());
+    let (resend, _) = prepare_resend(&mut machine, args);
+    let conn = machine.live.get_mut(&4).unwrap();
+    conn.queue_ack(
+        OutgoingAck::PingResponse { serial: 2 },
+        false,
+        &mut machine.acks,
+    )
+    .unwrap();
+    let queued_ack = machine.acks.front().unwrap().bytes;
+    let held = account.reserved();
+
+    let mut notices = Vec::new();
+    assert!(machine.sent(
+        resend.id,
+        SendResult::RequestResend(ResendResult::Cutoff),
+        &mut |notice| notices.push(notice)
+    ));
+    assert_eq!(notices, []);
+    assert!(machine.action.is_none());
+    assert_eq!(machine.counts.request_retransmits, 1);
+    assert_eq!(machine.resend_state(HANDLE), Some(ResendState::Ready));
+    assert_eq!(
+        &*machine
+            .live
+            .get(&4)
+            .unwrap()
+            .call
+            .as_ref()
+            .unwrap()
+            .request
+            .as_ref()
+            .unwrap()
+            .bytes,
+        b"x"
+    );
+    assert_eq!(machine.acks.len(), 1);
+    assert_eq!(machine.acks.front().unwrap().bytes, queued_ack);
+    assert_eq!(account.reserved(), held);
 }

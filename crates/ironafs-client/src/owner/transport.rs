@@ -8,8 +8,8 @@ use ironafs_rx::{
     NotSentCause, Peer, ServiceId,
     acceptor::{IdleConnection, IdleConnectionKey, Sponsor, SponsorKey},
     machine::{
-        AckResult, Bracket, CallId, Input, Notice, READ_BATCH, RequestResult, Send, SendKind,
-        SendResult,
+        AckResult, Bracket, CallId, Input, Notice, READ_BATCH, RequestResult, ResendResult,
+        ResendState, Send, SendKind, SendResult,
     },
     packet::{DropReason, PACKET_MAX, Packet},
 };
@@ -36,9 +36,9 @@ impl<D: Datagram> Owner<'_, D> {
             let poll = self.mount_turn(earlier);
             return !self.stop_work() && poll;
         }
-        if self.start_batch(earlier).is_none() {
+        let Some((batch, _)) = self.start_batch(earlier) else {
             return false;
-        }
+        };
         if self
             .active
             .as_ref()
@@ -55,13 +55,18 @@ impl<D: Datagram> Owner<'_, D> {
         }
         let mut read = false;
         for _ in 0..READ_BATCH {
-            match self.receive(None) {
-                Ok(Io::WouldBlock) => break,
+            let received = if self.resend_state().is_some() {
+                self.receive_after(batch)
+            } else {
+                self.receive(None).map(Some)
+            };
+            match received {
+                Ok(Some(Io::WouldBlock)) => break,
                 // Without a sample here, the next turn applies the cancel.
-                Ok(Io::Error(_)) if self.cancelled().is_some() => return false,
-                Ok(Io::Error(_)) => continue,
-                Err(_) => return false,
-                Ok(Io::Accepted(())) => read = true,
+                Ok(Some(Io::Error(_))) if self.cancelled().is_some() => return false,
+                Ok(Some(Io::Error(_))) => continue,
+                Ok(None) | Err(_) => return false,
+                Ok(Some(Io::Accepted(()))) => read = true,
             }
             if self.acceptor.ready().is_some()
                 || self
@@ -189,18 +194,24 @@ impl<D: Datagram> Owner<'_, D> {
             return;
         }
         let id = call.id;
-        if self.route_guard(id, now, Duration::ZERO).is_err() {
+        if self.route_guard(id, now, Duration::ZERO, true).is_err() {
             self.step_machine(Input::Cancel(id), Some(now));
         }
     }
 
-    fn route_guard(&mut self, id: CallId, now: Stamp, margin: Duration) -> Result<(), CallError> {
+    fn route_guard(
+        &mut self,
+        id: CallId,
+        now: Stamp,
+        margin: Duration,
+        record_veto: bool,
+    ) -> Result<(), CallError> {
         if self.guard_routes(now).is_err()
             || self
                 .route_end()
                 .is_some_and(|end| end.remaining(now.boot) < margin)
         {
-            if let Some(trial) = &mut self.trial {
+            if record_veto && let Some(trial) = &mut self.trial {
                 trial.veto = Some(id);
             }
             return Err(CallError::Stale);
@@ -211,6 +222,11 @@ impl<D: Datagram> Owner<'_, D> {
     fn cancelled(&self) -> Option<CallId> {
         let call = self.active.as_ref().filter(|call| call.cancel.is_set());
         call.map(|call| call.id)
+    }
+
+    pub(super) fn resend_state(&self) -> Option<ResendState> {
+        let call = self.active.as_ref()?;
+        self.machine.resend_state(call.link.wire.handle)
     }
 
     pub(super) fn due(&self) -> (Option<BootInstant>, Option<AwakeInstant>) {
@@ -246,12 +262,16 @@ impl<D: Datagram> Owner<'_, D> {
     }
 
     fn send(&mut self, action: Send, bytes: &[u8], earlier: &[Ticket]) {
-        let (fault, refusal);
         let mut pre = None;
+        let guard = self.pre_send(action, &mut pre, earlier);
+        if action.retransmission {
+            self.send_resend(action, bytes, pre, guard.map_err(|(_, fault)| fault));
+            return;
+        }
+        let (fault, refusal);
         let mut post = None;
         let mut ticket = None;
-        let attempted = self
-            .pre_send(action, &mut pre, earlier)
+        let attempted = guard
             .map_err(|(error, missing)| (Some(error), missing))
             .and_then(|()| {
                 if action.kind == SendKind::Ack
@@ -308,7 +328,60 @@ impl<D: Datagram> Owner<'_, D> {
                 }
             }
         };
-        self.resolve_send(action, result, refusal, Bracket { pre, post }, fault);
+        self.resolve_send(action, result, refusal, Bracket { pre, post }, fault, None);
+    }
+
+    fn send_resend(
+        &mut self,
+        action: Send,
+        bytes: &[u8],
+        pre: Option<Stamp>,
+        guard: Result<(), bool>,
+    ) {
+        let mut post = None;
+        let mut cutoff = None;
+        let (result, fault) = match guard {
+            Err(fault) => (ResendResult::Refused, fault),
+            Ok(()) => match self.checked_outgoing(action, bytes) {
+                Some(CheckedSend::Attempted {
+                    result,
+                    cutoff: after,
+                }) => {
+                    cutoff = after;
+                    if let Io::Error(kind) = result {
+                        self.hint(kind);
+                    }
+                    if cutoff.is_none() {
+                        let sample = self.clock.sample();
+                        if let Some(limit) = &mut self.send_limit {
+                            cutoff = limit.check_time(sample).err();
+                        }
+                        post = sample.ok();
+                    }
+                    if cutoff.is_some() {
+                        (ResendResult::Cutoff, false)
+                    } else {
+                        (
+                            ResendResult::Attempted(post.map(|stamp| stamp.awake)),
+                            post.is_none(),
+                        )
+                    }
+                }
+                Some(CheckedSend::Refused(SendRefusal::Cutoff(reason))) => {
+                    cutoff = Some(reason);
+                    (ResendResult::Refused, false)
+                }
+                _ => (ResendResult::Refused, false),
+            },
+        };
+        self.resolve_send(
+            action,
+            SendResult::RequestResend(result),
+            None,
+            Bracket { pre, post },
+            fault,
+            cutoff,
+        );
     }
 
     fn resolve_send(
@@ -318,6 +391,7 @@ impl<D: Datagram> Owner<'_, D> {
         refusal: Option<CallError>,
         Bracket { pre, post }: Bracket,
         fault: bool,
+        cutoff: Option<crate::SendCutoff>,
     ) {
         let mut outcome = None;
         let resolved = self.machine.sent(action.id, result, &mut |notice| {
@@ -327,6 +401,14 @@ impl<D: Datagram> Owner<'_, D> {
                 outcome = Some((id, result));
             }
         });
+        if let Some(reason) = cutoff {
+            self.stop(reason);
+        }
+        if action.retransmission
+            && let Some(now) = post
+        {
+            self.account_time(now.boot, now.doubt, now.episodes);
+        }
         let deliver_fault = fault && self.record_clock_fault();
         if resolved {
             if let Some(pre) = pre {
@@ -372,7 +454,11 @@ impl<D: Datagram> Owner<'_, D> {
             && !self.stop_work()
             && let Some(now) = post.or(pre)
         {
-            self.tick(now);
+            if action.retransmission {
+                let _ = self.acceptor.tick_doubt(now);
+            } else {
+                self.tick(now);
+            }
         }
     }
 
@@ -463,6 +549,7 @@ impl<D: Datagram> Owner<'_, D> {
                 call.id == action.call
                     && call.link.wire.handle == action.connection
                     && call.link.wire.peer == action.peer
+                    && (!action.retransmission || call.handed && call.outcome.is_none())
             })
             .ok_or((rpc(NotSentCause::Closed, true), false))?;
         let handed = call.handed || call.retried;
@@ -476,15 +563,14 @@ impl<D: Datagram> Owner<'_, D> {
         if action.completion && self.idle.is_none() {
             return Ok(());
         }
-        if !action.completion {
-            if action.kind == SendKind::Request
-                && let Some(plan) = &call.planning
-            {
-                self.check_ticket_link(plan, false).map_err(error)?;
-            }
-            if call.cancel.is_set() {
-                return Err(error(NotSentCause::Cancelled));
-            }
+        if !action.completion
+            && action.kind == SendKind::Request
+            && let Some(plan) = &call.planning
+        {
+            self.check_ticket_link(plan, false).map_err(error)?;
+        }
+        if !action.completion && call.cancel.is_set() {
+            return Err(error(NotSentCause::Cancelled));
         }
         let now = self
             .sample_clock_for_bracket()
@@ -511,13 +597,16 @@ impl<D: Datagram> Owner<'_, D> {
         };
         let own = (call.deadline, margin);
         check_times(plan.map(Ticket::time).into_iter().chain([own]), now).map_err(error)?;
-        let check_prefix = self.idle.is_some() && !call.handed;
+        if action.retransmission && self.machine.prepared_call_expired(now) {
+            return Err(error(NotSentCause::Deadline));
+        }
+        let check_prefix = action.retransmission || self.idle.is_some() && !call.handed;
         if action.kind == SendKind::Request && self.has_trial() {
-            self.route_guard(action.call, now, margin)
+            self.route_guard(action.call, now, margin, !action.retransmission)
                 .map_err(|e| (e, false))?;
         }
         if check_prefix && action.kind == SendKind::Request {
-            if !self.ready_at(now) {
+            if !action.retransmission && !self.ready_at(now) {
                 return Err(error(NotSentCause::SocketGap));
             }
             self.check_earlier(earlier, now, handed)
@@ -532,7 +621,7 @@ impl<D: Datagram> Owner<'_, D> {
             .as_ref()
             .filter(|_| action.kind == SendKind::Request);
         if action.kind == SendKind::Request
-            && !call.handed
+            && (!call.handed || action.retransmission)
             && let Some(kind) = call.kind_hand_off
         {
             self.check(call.link.kind, Some(wire), true)
@@ -577,7 +666,7 @@ impl<D: Datagram> Owner<'_, D> {
                     return Ok((result, Some(rpc(NotSentCause::Cancelled, true))));
                 }
                 if let Err(e) = self
-                    .route_guard(action.call, now, self.data_margin())
+                    .route_guard(action.call, now, self.data_margin(), true)
                     .and_then(|()| self.check_earlier(earlier, now, true))
                 {
                     // A crossed prefix also vetoes the repeat after possible hand-off.
@@ -609,11 +698,7 @@ impl<D: Datagram> Owner<'_, D> {
     }
 
     fn outgoing_attempt(&mut self, action: Send, bytes: &[u8]) -> Result<Io<()>, ()> {
-        let kind = self.active.as_ref().ok_or(())?.link.kind;
-        match self
-            .send_once(kind, action.local, action.peer, bytes, None)
-            .ok_or(())?
-        {
+        match self.checked_outgoing(action, bytes).ok_or(())? {
             CheckedSend::Refused(refusal) => {
                 if let SendRefusal::Cutoff(reason) = refusal {
                     self.stop(reason);
@@ -635,6 +720,11 @@ impl<D: Datagram> Owner<'_, D> {
                 Ok(result)
             }
         }
+    }
+
+    fn checked_outgoing(&mut self, action: Send, bytes: &[u8]) -> Option<CheckedSend<Io<()>>> {
+        let kind = self.active.as_ref()?.link.kind;
+        self.send_once(kind, action.local, action.peer, bytes, None)
     }
 
     /// The only attempt path in lab mode, including same-hold repeats.
@@ -897,7 +987,9 @@ impl<D: Datagram> Owner<'_, D> {
 
     pub(super) fn timer_due(&self, now: Stamp) -> bool {
         let (boot, awake) = self.due();
-        boot.is_some_and(|at| at <= now.boot) || awake.is_some_and(|at| at <= now.awake)
+        self.resend_state() == Some(ResendState::Ready)
+            || boot.is_some_and(|at| at <= now.boot)
+            || awake.is_some_and(|at| at <= now.awake)
     }
 
     /// Checks the receive boundary against the batch that just ran due work.
@@ -936,7 +1028,9 @@ impl<D: Datagram> Owner<'_, D> {
         {
             **count += 1;
         }
-        let post = if let Some(pre) = pre {
+        let post = if let Some(pre) = pre
+            && (self.idle.is_some() || !matches!(received, Io::Accepted(_)))
+        {
             let sampled = self.sample_clock_for_bracket();
             // The transport has already reported this loss, even if the
             // return stamp fails and no packet can be classified.
@@ -970,13 +1064,11 @@ impl<D: Datagram> Owner<'_, D> {
         } else {
             None
         };
-        // A read can itself tick away a due timer. Preserve that boundary
-        // so its ACK or retry runs before another receive.
-        let due = drained.is_none() && post.is_some_and(|now| self.timer_due(now));
         let read = match received {
             Io::WouldBlock => return Ok(Io::WouldBlock),
             Io::Error(kind) => {
                 self.hint(kind);
+                let due = drained.is_none() && post.is_some_and(|now| self.timer_due(now));
                 return if due {
                     Err(NotSentCause::Deadline)
                 } else {
@@ -987,6 +1079,9 @@ impl<D: Datagram> Owner<'_, D> {
         };
         let bytes = bytes.get(..read.len).unwrap_or(&bytes);
         let sampled = post.map_or_else(|| self.clock.sample(), Ok);
+        // Routing can clear a due resend when it keeps reply data.
+        let due =
+            drained.is_none() && pre.is_some() && sampled.is_ok_and(|now| self.timer_due(now));
         let packet = sampled.ok().map(|now| (now, Packet::new(bytes, read.cut)));
         let exhausted = self.before_drop(packet.as_ref().map(|(_, packet)| packet));
         if post.is_none() {

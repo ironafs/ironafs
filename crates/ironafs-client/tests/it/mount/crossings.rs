@@ -12,6 +12,8 @@ mod depth;
 mod matrix;
 mod routes;
 
+const BLOCK: usize = 262_144;
+
 use crate::{
     script::{PanicCutoff, UnexpectedCutoff, answer, callback},
     vl_fs::crossing::{self, SECOND},
