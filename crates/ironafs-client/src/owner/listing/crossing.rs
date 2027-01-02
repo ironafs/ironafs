@@ -177,7 +177,6 @@ impl<D: Datagram> Owner<'_, D> {
         self.fresh_after_decode(&ticket)?;
         self.crossing_fence(tickets, request.cancel.as_ref())?;
         let entry = EntryValues::decoded(&decoded);
-        drop(reply.reply);
         let evidence = entry.evidence;
         ticket.volume = evidence.read_write_id;
         let entry_index = tickets.len();
@@ -710,7 +709,7 @@ impl<D: Datagram> Owner<'_, D> {
                 fs::FetchStatus::new(input.file)?;
             }
             self.begin_listing(request)?;
-            self.begin_routes(request.deadline, input.operation)?;
+            self.begin_routes(request.deadline)?;
             ledger.reserve_workspace(&mut tickets, input.operation, input.replay.len())?;
             ledger.trial = self.has_trial();
             let [fixed] = request.file_addresses else {
@@ -926,7 +925,6 @@ impl VolumeRead<'_> {
         let fetched = self.decode_crossing_data(owner, plan, &planning, &mut result)?;
         self.observe_grant(Operation::ReadMountText, false)?;
         let text = MountText::inspect(fetched.data());
-        drop(result);
         let nul = matches!(text, MountText::Nul);
         let ledger = self.ledger()?;
         let target = text.target(ledger.names);

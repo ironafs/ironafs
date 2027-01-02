@@ -200,21 +200,6 @@ pub struct Allocation<'a> {
     _excess: Option<Reservation<'a>>,
 }
 
-impl<'a> Allocation<'a> {
-    /// Combines the receipts for this allocation into one without reserving again.
-    pub fn into_receipt(self) -> Reservation<'a> {
-        let Self {
-            _requested: mut requested,
-            _excess: excess,
-        } = self;
-        if let Some(mut extra) = excess {
-            // Both are parts of one already-funded capacity on the same account.
-            requested.bytes += core::mem::take(&mut extra.bytes);
-        }
-        requested
-    }
-}
-
 /// The owner of one byte charge.
 ///
 /// Drop the storage before dropping its receipt. For shared storage the
@@ -243,37 +228,6 @@ impl Reservation<'_> {
     #[must_use]
     pub const fn bytes(&self) -> usize {
         self.bytes
-    }
-
-    /// Takes ownership of another charge on this account.
-    ///
-    /// # Errors
-    ///
-    /// Returns the other receipt intact on a different account or overflow.
-    pub fn merge(&mut self, mut other: Self) -> Result<(), Self> {
-        if core::ptr::eq(self.account, other.account)
-            && let Some(total) = self.bytes.checked_add(other.bytes)
-        {
-            self.bytes = total;
-            other.bytes = 0;
-            Ok(())
-        } else {
-            Err(other)
-        }
-    }
-
-    /// Returns part of this charge after the corresponding storage is dropped.
-    ///
-    /// # Errors
-    ///
-    /// Returns Overflow if the receipt does not own that many bytes.
-    pub fn release(&mut self, bytes: usize) -> Result<(), ReserveError> {
-        self.bytes = self
-            .bytes
-            .checked_sub(bytes)
-            .ok_or(ReserveError::Overflow)?;
-        self.account.refund(bytes);
-        Ok(())
     }
 }
 

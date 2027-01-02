@@ -60,7 +60,7 @@ fn start(handle: ConnId, call: CallId) -> Start<'static> {
 #[derive(Default)]
 struct Script<'a> {
     machine: Machine<'a>,
-    notices: Vec<Notice<'a>>,
+    notices: Vec<Notice>,
 }
 
 impl<'a> Script<'a> {
@@ -143,7 +143,7 @@ impl<'a> Script<'a> {
     }
 
     #[track_caller]
-    fn outcome(&mut self, id: CallId, expected: Outcome<'a>) {
+    fn outcome(&mut self, id: CallId, expected: Outcome) {
         assert_eq!(
             core::mem::take(&mut self.notices),
             [Notice::Call(id, expected)]

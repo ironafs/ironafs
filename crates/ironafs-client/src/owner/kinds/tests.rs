@@ -245,9 +245,7 @@ fn f74_completed_bad_frames_send_ack_before_deferred_retirement() {
             else {
                 panic!("expected staged completion");
             };
-            let mut bytes = reply.bytes.to_vec();
-            bytes.push(0);
-            reply.bytes = bytes.into();
+            reply.bytes.push(0);
         }
         assert!(matches!(take(&mut owner), Batch::Stop), "{fault}");
         assert_eq!(
@@ -1171,50 +1169,5 @@ fn kind_window_distinguishes_stop_from_bad_clock() {
                 OwnerStop::Signal
             })
         );
-    }
-}
-
-#[test]
-fn kind_storage_refusal_is_local_and_never_marks_the_peer() {
-    use ironafs_budget::{Account, PROCESS_BYTES};
-
-    for sent in [false, true] {
-        let site = Site::new();
-        let account = Account::new(PROCESS_BYTES);
-        let mut owner = site.owner().with_safety(&account).unwrap();
-        let connection = open(&mut owner, Server::File);
-        let request = InlineBulkStatus::new(&[FID]).unwrap();
-        let bytes = request.encode().unwrap();
-        let room = if sent { bytes.len() } else { 0 };
-        let _pressure = account
-            .reserve(account.ceiling() - account.reserved() - room)
-            .unwrap();
-        let count = owner.count;
-        owner
-            .begin_call(
-                Call {
-                    bytes: &bytes,
-                    request_cap: bytes.len(),
-                    reply_cap: request.reply_cap(),
-                    ..site.read(connection, Server::File, SECOND)
-                },
-                Some(ironafs_proto::Procedure::InlineBulkStatus),
-                Some(KindHandOff {
-                    half: Duration::from_millis(500),
-                    fence: (owner.count, owner.period),
-                }),
-            )
-            .unwrap();
-        owner.turn();
-        if sent {
-            stage_reply(&mut owner, &bulk_reply(1));
-        }
-        assert!(matches!(
-            take(&mut owner),
-            Batch::Local(NotSentCause::Resource)
-        ));
-        assert_eq!(owner.count, count);
-        assert!(owner.kind_records.0.is_empty());
-        assert_ne!(owner.machine.is_open(connection), sent);
     }
 }

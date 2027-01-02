@@ -31,7 +31,7 @@ fn handed(limit: u64) -> (Script<'static>, Vec<u8>) {
 }
 
 #[track_caller]
-fn resend(script: &mut Script<'_>, result: ResendResult) -> Vec<u8> {
+pub(super) fn resend(script: &mut Script<'_>, result: ResendResult) -> Vec<u8> {
     let (action, bytes) = script.send().expect("ready request retransmission");
     assert_eq!(action.kind, SendKind::Request);
     assert!(action.retransmission);

@@ -1318,6 +1318,12 @@ wire fact, since it governs only what IronAFS sends.
     ([seams 5.4](seams-and-scheduling.md#54-the-rpc-interface)) does
     not retransmit until its own rule is written.
 
+    - **Request storage.** On an accounted machine, eligibility
+      requires charging the ordinary request allocation's real
+      capacity at call start. If the charge is refused, start the
+      ordinary call with retransmission disabled for its lifetime.
+      The existing read and listing envelopes already cover reply storage
+      ([byte account §5](process-byte-account.md#5-sizing-and-proof)).
     - **Form.** Same epoch, connection id, channel, call number,
       sequence 1 and payload; fresh serial (5.6, point 4), flags `0x07`
       (SC17, SC18; initial stays `0x05`, SR2), sealed again (5.8,
@@ -2673,7 +2679,6 @@ Every value read from a packet is untrusted (coding standards rule 2).
    | `Fenced` | a fence or close input ended the call | `sent_any` |
    | `Cancelled` | the user cancelled the call or the driver ended it (5.12, point 4) | `sent_any` |
    | `ReplyTooLarge` | 5.7, point 5 | `sent_any` |
-   | `Resource` | Local request or reply storage is refused for an opted-in call ([byte account §5](process-byte-account.md#5-sizing-and-proof)). The owner reports `NotSent(Resource)` or `NoReply(Resource)` by possible hand-off. | `sent_any` |
    | `ProtocolViolation` | the machine's own encoder refused a packet (5.5, point 9), or the first-read machine could not queue the call's ACK (section 6, point 11) | `sent_any` |
    | `IdentityExhausted` | 5.6, point 1 (an open, not a call) | the reason |
    | `StartRefused` | a keepalive start on a connection with no unused channel (5.6, point 3), or a start that section 13, Q1, rows 2 and 3 keep out; nothing was sent | none |
@@ -3492,7 +3497,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   | Late tick sends one | Advance awake clock 0→10 s with post sample later than pre sample. Sends one copy; next RTO anchors at post sample. | Emit catch-up resends or anchor at pre sample. |
   | Timer cannot be armed | Overflow the due time. No resend follows; the reply still completes the call, or its deadline ends it. | End the call, or arm a wrapped due time. |
   | Due time in wait and receive guard | Pending RTO in `Machine::due()` governs `poll()` 10 ms margin and `receive_after` exit; cleared on readiness. | Omit RTO from `Machine::due()` or leave it set when ready. |
-  | Bytes freed before growth | Cap account so 1,416 B request plus reply gap or prefix growth fits only if freed first; deliver DATA 1 and DATA 2. Frees after validation before growth; reuses 1,444 B workspace. | Grow reply gap or prefix buffer before freeing request bytes. |
+  | Bytes freed before growth | Fund a retained request. In separate runs, keep DATA 1 or DATA 2 as the first reply. At entry to prefix or gap storage, observe that the request charge has already been released. The existing envelope covers reply storage. | Keep the request through the first reply write, then release it before returning from the step. |
   | Counter | `request_retransmits` counts 1 per owner resend attempt regardless of result and 0 for cleared, purged or refused resends. | Count refused/cleared resends or double-count attempts. |
   | Lab mark | Cross the mark after readiness and before the pre sample: nothing is sent and the cutoff runs; ≤ 19 resends per 20 s request and ≤ 89 per 90 s mark. | Omit lab mark check on a resend. |
 

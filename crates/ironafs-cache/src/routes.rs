@@ -928,11 +928,6 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         self.active.cancel_candidate();
     }
 
-    /// Releases optional storage while keeping the pending hand-off for validation.
-    pub fn release_staging(&mut self) {
-        self.active.staging = None;
-    }
-
     /// Checks current authority and the settled entry ticket before deciding
     /// whether to ask for the address. Supply the original deadline and the
     /// retained identity evidence. Act on the entry only after this check.

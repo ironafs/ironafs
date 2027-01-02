@@ -124,9 +124,9 @@ pub struct EndpointGeneration(pub u64);
 
 /// A complete reply to a call (5.4, point 1).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reply<Bytes = Vec<u8>> {
+pub struct Reply {
     /// The reply's bytes, at most the call's cap.
-    pub bytes: Bytes,
+    pub bytes: Vec<u8>,
     /// When the request was first handed to the transport (C26, point 2),
     /// the `Clock::sample` taken just before acceptance. `None` if the sample
     /// failed: no lifetime is counted from it (C37, point 5).
@@ -209,8 +209,6 @@ pub enum NotSentCause {
     Cancelled,
     /// A lane or the in-flight budget refused the call.
     Admission,
-    /// Local request storage could not be funded or allocated.
-    Resource,
     /// The connection or the daemon was closed.
     Closed,
     /// The deadline's clock could not be read, or its doubt is latched.
@@ -240,8 +238,6 @@ pub enum NoReplyCause {
     ClockFailed,
     /// The reply was over the call's cap: the peer ran the call.
     ReplyTooLarge,
-    /// Local reply storage could not be funded or allocated.
-    Resource,
     /// The reply failed the security object's check.
     Security(SecurityFailure),
     /// The local packet encoder refused a send.
@@ -281,7 +277,6 @@ const fn not_sent(cause: NotSentCause) -> &'static str {
         NotSentCause::Deadline => "deadline",
         NotSentCause::Cancelled => "cancelled",
         NotSentCause::Admission => "admission",
-        NotSentCause::Resource => "local resource",
         NotSentCause::Closed => "closed",
         NotSentCause::ClockFailed => "clock failed",
         NotSentCause::Security(_) => "security",
@@ -299,7 +294,6 @@ const fn no_reply(cause: NoReplyCause) -> &'static str {
         NoReplyCause::Closed => "closed",
         NoReplyCause::ClockFailed => "clock failed",
         NoReplyCause::ReplyTooLarge => "reply too large",
-        NoReplyCause::Resource => "local resource",
         NoReplyCause::Security(_) => "security",
         NoReplyCause::ProtocolViolation => "protocol violation",
     }

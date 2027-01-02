@@ -436,7 +436,7 @@ impl Walk<'_> {
         }
     }
 
-    fn judge(&mut self, verdict: Result<ResultReply<'_>, CallError>, seen: &mut Seen) {
+    fn judge(&mut self, verdict: Result<ResultReply, CallError>, seen: &mut Seen) {
         let read = self.read.take().expect("a verdict needs a call");
         let link = &self.links[read.link];
         let at = (link.word, read.number);

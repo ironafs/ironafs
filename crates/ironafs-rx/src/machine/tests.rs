@@ -3,7 +3,7 @@
 
 //! Transmit cursor boundaries that would take billions of public steps.
 
-use alloc::vec::Vec;
+use alloc::{rc::Rc, vec::Vec};
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use ironafs_time::{Deadline, Doubt, WallTime};
@@ -419,28 +419,22 @@ fn machine_refuses_second_safety_installation() {
 
 #[test]
 fn accepted_reply_releases_retained_request_for_prefix_or_gap() {
-    for sequence in [1_u32, 2] {
-        let (mut machine, args) = open_and_args();
+    let charges = [1_u32, 2].map(|sequence| {
+        let account = Rc::new(Account::new(ironafs_budget::PROCESS_BYTES));
+        let (mut machine, args) = open_for_args(Machine::new().with_safety(&account).unwrap());
+        let base = account.reserved();
         machine
             .start(Some(NOW), args, true, &mut |_| panic!("unexpected notice"))
             .unwrap();
         let mut packet = hand_off(&mut machine);
-        let real_capacity = machine
-            .live
-            .get(&4)
-            .unwrap()
-            .call
-            .as_ref()
-            .unwrap()
-            .request
-            .as_ref()
-            .unwrap()
-            .bytes
-            .capacity();
+        let conn = machine.live.get_mut(&4).unwrap();
+        let call = conn.call.as_mut().unwrap();
+        let real_capacity = call.request.as_ref().unwrap().bytes.capacity();
         assert!(real_capacity >= args.request.len());
+        assert_eq!(account.reserved(), base + real_capacity);
         packet[12..16].copy_from_slice(&sequence.to_be_bytes());
-        let local = machine.live.get(&4).unwrap().open.local;
-        let peer = machine.live.get(&4).unwrap().open.peer;
+        let (local, peer) = (conn.open.local, conn.open.peer);
+        call.reply.storage_probe = Some((account.clone(), None));
         machine
             .step(
                 Some(NOW),
@@ -452,18 +446,16 @@ fn accepted_reply_releases_retained_request_for_prefix_or_gap() {
                 &mut |_| panic!("unexpected notice"),
             )
             .unwrap();
-        assert!(
-            machine
-                .live
-                .get(&4)
-                .unwrap()
-                .call
-                .as_ref()
-                .unwrap()
-                .request
-                .is_none()
-        );
-    }
+        let call = machine.live.get_mut(&4).unwrap().call.as_mut().unwrap();
+        let (_, observed) = call.reply.storage_probe.take().unwrap();
+        assert!(call.request.is_none());
+        observed.and_then(|charge| charge.checked_sub(base))
+    });
+    assert_eq!(
+        charges,
+        [Some(0), Some(0)],
+        "request charge at prefix and gap storage"
+    );
 }
 
 #[test]

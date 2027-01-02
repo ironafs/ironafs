@@ -881,7 +881,7 @@ impl ClaimInput {
     }
 }
 
-const RX_LIVE_SLOT: usize = 1_472;
+const RX_LIVE_SLOT: usize = 1_392;
 const FETCH_STATUS: u32 = 132;
 const FETCH_DATA: u32 = 65_537;
 

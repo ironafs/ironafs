@@ -7,7 +7,7 @@ use core::time::Duration;
 
 use ironafs_time::{AwakeInstant, Deadline, Stamp};
 
-use super::call::{Payload, deadline_failure};
+use super::call::deadline_failure;
 use crate::{
     AddrFamily, ConnId, EndpointGeneration, Peer, Reply, ReplyEvidence, ServiceId, packet::Frame,
 };
@@ -24,7 +24,7 @@ pub struct CallId(pub u64);
 pub struct SendId(pub(super) u64);
 
 /// The owner stages notices without re-entering the machine.
-pub type Sink<'sink, 'account> = dyn FnMut(Notice<'account>) + 'sink;
+pub type Sink<'a> = dyn FnMut(Notice) + 'a;
 
 /// An open request carrying the owner's current permit.
 #[derive(Clone, Copy, Debug)]
@@ -129,23 +129,19 @@ pub enum OpenError {
 }
 
 /// An open result or the terminal outcome of a call.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "rule 3: move the completed payload and receipt without allocating a notice"
-)]
-#[derive(Debug, PartialEq, Eq)]
-pub enum Notice<'account> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
     /// The open result, identified by its requested handle.
     Opened(ConnId, Result<(), OpenError>),
     /// A call verdict, identified by its requested handle.
-    Call(CallId, Outcome<'account>),
+    Call(CallId, Outcome),
 }
 
 /// A call's single terminal outcome.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Outcome<'account> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
     /// The whole reply and its evidence.
-    Completed(Reply<Payload<'account>>),
+    Completed(Reply),
     /// The signed ABORT code and evidence of its receipt.
     Aborted(i32, ReplyEvidence),
     /// The cause and whether the request might have been sent.
@@ -157,8 +153,6 @@ pub enum Outcome<'account> {
 pub enum Failure {
     /// The connection or request could not take this start.
     StartRefused,
-    /// An eligible call could not allocate its request or reply storage.
-    Resource,
     /// The deadline is too far ahead.
     DeadlineInvalid,
     /// The deadline has come or its clock could not be trusted.

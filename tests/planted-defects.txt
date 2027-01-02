@@ -2305,8 +2305,8 @@ test: owner::listing::crossing::proof::tests::trial::bound_reload_stops_even_whi
 
 guard: the fresh charge precedes staging
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: a.reserve(fresh).ok()
-change: a.reserve(fresh - 1).ok()
+anchor: a.reserve(FRESH).ok()
+change: a.reserve(FRESH-1).ok()
 package: ironafs-client
 test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
 
@@ -2739,8 +2739,8 @@ test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_wi
 
 guard: a refused fresh receipt must bypass even with a warm slot
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: if let Some(mut room) = self.account.and_then(|a| a.reserve(fresh).ok()) {
-change: if let Some(mut room) = self.account.and_then(|a| a.reserve(fresh).or_else(|_| a.reserve(rx_part(reading))).ok()) {
+anchor: if let Some(room) = self.account.and_then(|a| a.reserve(FRESH).ok()) {
+change: if let Some(room) = self.account.and_then(|a| a.reserve(FRESH).or_else(|_| a.reserve(1)).ok()) {
 package: ironafs-client
 test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
 
@@ -4212,54 +4212,26 @@ test: machine::resend::late_tick_clears_due_and_next_timer_uses_the_post_sample
 
 # Accounted payloads for eligible request resends (Rx A34.15).
 
-guard: eligible request allocation uses the mount account
+guard: an eligible request is funded at its actual capacity
 file: crates/ironafs-rx/src/machine/call.rs
-anchor: Payload::copy(start.request, account)
-change: Payload::copy(start.request, account.filter(|_| !resend))
+anchor: account.reserve(bytes.capacity()).ok()
+change: account.reserve(bytes.capacity() - 1).ok()
 package: ironafs-rx
-test: machine::funded::eligible_start_refuses_full_account_but_default_needs_no_charge
+test: machine::funded::retained_request_is_funded_until_the_first_kept_reply_fragment
 
 guard: the ordinary call keeps its existing uncharged payload path
 file: crates/ironafs-rx/src/machine/call.rs
-anchor: let account = account.filter(|_| resend);
-change: let account = account.filter(|_| resend || !resend);
-package: ironafs-rx
-test: machine::funded::eligible_start_refuses_full_account_but_default_needs_no_charge
+anchor: let (resend, charge) = match account.filter(|_| resend) {
+change: let (resend, charge) = match account {
+package: ironafs-client
+test: owner::calls::tests::wait_read::typed_call_keeps_only_its_request_until_the_first_reply
 
 guard: release request storage and its receipt before reply prefix or gap growth
 file: crates/ironafs-rx/src/machine/call.rs
 anchor: *request = None;
-change: let _held_request = request.take();
+change: struct ReleaseAfterStore<'a, 'b>(&'a mut Option<Request<'b>>); impl Drop for ReleaseAfterStore<'_, '_> { fn drop(&mut self) { *self.0 = None; } } let _held_request = ReleaseAfterStore(request);
 package: ironafs-rx
-test: machine::funded::request_receipt_returns_before_prefix_or_gap_can_allocate
-
-guard: a new reply gap must fit the available byte charge
-file: crates/ironafs-rx/src/machine/call.rs
-anchor: Payload::copy(bytes, self.account)
-change: Payload::copy(bytes, None)
-package: ironafs-rx
-test: machine::funded::reply_allocation_refusal_is_local_and_returns_charges
-
-guard: a new reply prefix must fit the available byte charge
-file: crates/ironafs-rx/src/machine/call.rs
-anchor: .grow(target, self.account)
-change: .grow(target, None)
-package: ironafs-rx
-test: machine::funded::reply_allocation_refusal_is_local_and_returns_charges
-
-guard: allocating a replacement keeps the old prefix charged
-file: crates/ironafs-rx/src/machine/call.rs
-anchor: let mut replacement = Self::allocate(target, Some(account))?;
-change: self._charge = None; let mut replacement = Self::allocate(target, Some(account))?;
-package: ironafs-rx
-test: machine::funded::prefix_replacement_requires_room_for_old_and_new
-
-guard: reply storage stays charged after being handed to the completion owner
-file: crates/ironafs-rx/src/machine.rs
-anchor: bytes: mem::take(&mut call.reply.prefix),
-change: bytes: mem::take(&mut call.reply.prefix).to_vec().into(),
-package: ironafs-rx
-test: machine::funded::prefix_replacement_requires_room_for_old_and_new
+test: machine::tests::accepted_reply_releases_retained_request_for_prefix_or_gap
 
 guard: accepted ACK returns the retained request receipt
 file: crates/ironafs-rx/src/machine/call.rs
@@ -4267,13 +4239,6 @@ anchor: if first == 2 || ack.reports().next() == Some(true) {
 change: if first == 2 && ack.reports().next() == Some(true) {
 package: ironafs-rx
 test: machine::funded::ack_returns_retained_charge_without_ending_call
-
-guard: a gap stays charged while its bytes enter a replacement reply prefix
-file: crates/ironafs-rx/src/machine/call.rs
-anchor: self.append(&gap.bytes)?;
-change: if let Some(charge) = &mut self.gap_charge { let _ = charge.release(gap.bytes.capacity()); } let early = self.gap_charge.take(); self.append(&gap.bytes)?; drop(early);
-package: ironafs-rx
-test: machine::funded::closing_a_gap_keeps_it_funded_during_prefix_replacement
 
 # Owner arbitration of a ready request resend (Rx A34 and mount F57).
 
@@ -4627,48 +4592,6 @@ anchor: let (mut replacement, receipt) = Self::fixed(account, target)?;
 change: *charge = None; let (mut replacement, receipt) = Self::fixed(account, target)?;
 package: ironafs-rx
 test: machine::tests::live_table_funds_old_and_replacement_capacity_before_opening
-
-guard: one consumed gap refunds just its share while another gap is live
-file: crates/ironafs-rx/src/machine/call.rs
-anchor: .release(capacity)
-change: .release(0)
-package: ironafs-rx
-test: machine::funded::closing_one_gap_returns_only_its_share_of_the_live_receipt
-
-guard: the fresh workspace leaves Rx's modeled share available to Rx
-file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: room.release(rx_part(reading))
-change: room.release(0)
-package: ironafs-client
-test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
-
-guard: the decoded entry releases its payload before optional route admission
-file: crates/ironafs-client/src/owner/listing/crossing.rs
-anchor: drop(reply.reply);
-change: let _entry_payload = reply.reply;
-package: ironafs-client
-test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
-
-guard: local kind storage refusal ends the page without treating it as a peer failure
-file: crates/ironafs-client/src/owner/kinds.rs
-anchor: if matches!(outcome, Outcome::Failed(Failure::Resource, _)) {
-change: if matches!(outcome, Outcome::Failed(Failure::ReplyTooLarge, _)) {
-package: ironafs-client
-test: owner::kinds::tests::kind_storage_refusal_is_local_and_never_marks_the_peer
-
-guard: a handed local Rx storage refusal is busy at the mount boundary
-file: crates/ironafs-client/src/mount/error.rs
-anchor: NoReplyCause::Resource => VfsError::Busy,
-change: NoReplyCause::Resource => VfsError::Protocol,
-package: ironafs-client
-test: mount::error::tests::local_rx_storage_refusals_are_busy_on_both_sides_of_hand_off
-
-guard: a discarded crossed reply frees its receipt before the replacement starts
-file: crates/ironafs-client/src/owner/calls.rs
-anchor: drop(outcome);
-change: let _held = outcome;
-package: ironafs-client
-test: owner::calls::tests::wait_read::crossed_reply_releases_room_before_the_replacement_start
 
 guard: attaching safety accounting refuses an allocated live table
 file: crates/ironafs-rx/src/machine.rs
@@ -5803,27 +5726,6 @@ change: post.is_some_and(|now| self.timer_due(now))
 package: ironafs-client
 test: owner::calls::tests::wait_read::sponsored_data_crossing_rto_drains_its_ack_before_the_abort
 
-guard: a range receipt returns only two chunk replies while retaining the assembly
-file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: if range { READ_RX_PART } else { RX_PART }
-change: let _ = range; RX_PART
-package: ironafs-client
-test: mount::crossings::routes::full_range_at_fresh_pressure_keeps_room_through_settlement
-
-guard: a range read needs its fresh receipt even when a route is warm
-file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: else if reading {
-change: else if core::hint::black_box(false) {
-package: ironafs-client
-test: mount::crossings::routes::full_range_at_fresh_pressure_keeps_room_through_settlement
-
-guard: a consumed mount-text reply leaves room for the second route
-file: crates/ironafs-client/src/owner/listing/crossing.rs
-anchor: drop(result);
-change: let _held_reply = result;
-package: ironafs-client
-test: mount::crossings::routes::binding_hit_second_miss_then_two_hits_and_replay
-
 guard: an identity-table refusal cannot drop the retained live-table receipt
 file: crates/ironafs-rx/src/machine.rs
 anchor: if live_room.is_err()
@@ -5831,23 +5733,44 @@ change: if self.pairs.len() == pairs_limit { self.live_charge = None; } if live_
 package: ironafs-rx
 test: machine::tests::live_table_funds_old_and_replacement_capacity_before_opening
 
-guard: a required call reports local Resource when its request cannot be kept
-file: crates/ironafs-client/src/owner/calls.rs
-anchor: Failure::Resource => NotSentCause::Resource,
-change: Failure::Resource => NotSentCause::Admission,
-package: ironafs-client
-test: owner::calls::tests::wait_read::required_storage_refusals_preserve_handoff_and_do_not_mark_the_peer
-
-guard: a handed required call's local Resource remains a NoReply resource cause
-file: crates/ironafs-client/src/owner/calls.rs
-anchor: NotSentCause::Resource => NoReplyCause::Resource,
-change: NotSentCause::Resource => NoReplyCause::ProtocolViolation,
-package: ironafs-client
-test: owner::calls::tests::wait_read::required_storage_refusals_preserve_handoff_and_do_not_mark_the_peer
-
 guard: blocked first sends spend the waits used in the total attempt bound
 file: crates/ironafs-rx/src/machine.rs
 anchor: RequestResult::Blocked(Some(now)) => {
 change: RequestResult::Blocked(Some(now)) => { let now = AwakeInstant::from_nanos(now.as_nanos().saturating_sub(1_000_000_000));
 package: ironafs-client
 test: owner::transport::tests::send_limit::blocked_first_sends_and_resends_share_the_request_attempt_bound
+
+guard: a refused retention charge selects the ordinary call without a resend timer
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: (charge.is_some(), charge)
+change: (true, charge)
+package: ironafs-rx
+test: machine::funded::refused_request_charge_preserves_the_default_call
+
+guard: the existing envelope covers reply storage through completion
+file: crates/ironafs-rx/src/machine.rs
+anchor: Body::Data(bytes) => {
+change: Body::Data(bytes) => { if self.account.is_some_and(|account| account.reserve(bytes.len()).is_err()) { conn.fail(Failure::ReplyTooLarge, &mut self.acks, sink); return Ok(()); }
+package: ironafs-rx
+test: machine::funded::retained_request_is_funded_until_the_first_kept_reply_fragment
+
+guard: a full range read holds the whole fresh allowance before sending and through settlement
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: a.reserve(FRESH).ok()
+change: a.reserve(FRESH - 1).ok()
+package: ironafs-client
+test: mount::crossings::routes::full_range_at_fresh_pressure_keeps_room_through_settlement
+
+guard: a failed checked owner post stamp selects cutoff before expiry
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if post.is_none() && self.send_limit.is_some() {
+change: if post.is_none() && core::hint::black_box(false) {
+package: ironafs-client
+test: owner::transport::tests::send_limit::failed_owner_post_sample_cuts_off_before_releasing_the_request
+
+guard: a failed owner post stamp with no send limit still runs expiry
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if post.is_none() && self.send_limit.is_some() {
+change: if post.is_none() {
+package: ironafs-client
+test: owner::transport::tests::unbounded_resend_post_sample_failure_settles_the_live_call

@@ -2158,6 +2158,43 @@ fn resend_cutoff_after_a_socket_attempt_does_not_sample_again() {
 }
 
 #[test]
+fn failed_owner_post_sample_cuts_off_before_releasing_the_request() {
+    for idle in [false, true] {
+        let site = Site::new();
+        let account = Account::new(ironafs_budget::PROCESS_BYTES);
+        let mut owner = owner(&site, MARK);
+        if idle {
+            owner = owner
+                .with_idle_service(std::sync::Arc::new(Flag::default()))
+                .unwrap();
+        }
+        let mut owner = owner.with_safety(&account).unwrap();
+        let connection = begin_eligible(&mut owner);
+        owner.turn();
+        let held = account.reserved();
+        site.advance(Duration::from_secs(1));
+        owner.io.outcomes.push_back(Attempt {
+            result: Io::Accepted(()),
+            after: Change::None,
+            after_sample: Change::Fail,
+        });
+        stopped(
+            || {
+                owner.turn();
+            },
+            SendCutoff::Clock,
+        );
+        assert_eq!(owner.io.attempted.len(), 2);
+        assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+        assert_eq!(
+            owner.machine.resend_state(connection),
+            Some(ResendState::Ready)
+        );
+        assert_eq!(account.reserved(), held);
+    }
+}
+
+#[test]
 fn prepared_resend_refuses_t_cancel_retirement_and_wrong_destination() {
     for case in 0..4 {
         let site = Site::new();

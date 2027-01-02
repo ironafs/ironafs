@@ -175,74 +175,60 @@ It models the capped replacements in 3.5 and startup storage in 4.2.
 Allocate the currently growing kind-failure queue at its existing cap at
 startup and the replay, ticket and proof buffers to their caps at request
 admission within `PROOF_BYTES`. The read and listing envelopes count both
-copies when Rx payload or listing scratch grows. For eligible
-single-packet read request retransmissions `[OWN]` on an accounted
-machine, charge the request, reply prefix and gaps by their real
-capacity. Return the request receipt after validation and before either
-reply buffer grows. One receipt covers all live gap allocations of the
-call. A gap stays funded while its bytes join the prefix. Drop its
-storage before returning its share of the receipt. A replacement prefix
-keeps both allocations charged while copying, and a completed reply
-carries its receipt through use or discard. Account or allocator refusal
-is a local resource failure and gives `Busy` at the mount. Retire an
-abandoned handed call's link without a kind failure or server suspicion.
-Calls with resending disabled use their existing allocation path. The
-standalone listing binary stays outside the mount account. Use capped
-doubling for the core listing and ID vectors and the FUSE borrowed
-dirent index. Core vectors finish growing before the index starts. Their
-combined allowance covers the index's growth and the optional kind
-hints. FUSE grows directory-record scratch by powers of two before
-copying it into the frame.
-
-Known safety bytes total 2,245,001 B. The 12,816 B machine includes 48 B
-for the resend counter, account reference and live-table receipt. The
-live table starts empty and its capacity is charged as it grows on an
-accounted machine. Charge both tables during replacement. Refused
-growth gives the open's allocation failure. Each slot is 1,472 B
-including its key. Charge
-6,029,312 B at 4,096 entries and 9,043,968 B while replacing 2,048 slots
-with 4,096. This is live-table storage and is counted separately from
-fixed safety storage.
+copies when Rx payload or listing scratch grows. A request that reserves
+a fresh envelope holds it whole through settlement. Reply prefix, gaps
+and the completed reply are already in that allowance and receive no
+second charge. For eligible single-packet read request retransmissions
+`[OWN]`, the first send uses the ordinary request allocation. Decide
+eligibility at each call start by reserving its actual capacity for
+retention on an accounted machine. If the reservation is refused, use
+the ordinary call for its lifetime. A retained request stays charged
+until receipt meets the stop rule or the call ends, and is freed before
+reply buffers grow. The added fixed state is charged with the machine's
+fixed layout. Use capped doubling for the core listing and ID vectors
+and the FUSE borrowed dirent index. Core vectors finish growing before
+the index starts. Their combined allowance covers the index's growth and
+the optional kind hints. FUSE grows directory-record scratch by powers
+of two before copying it into the frame. Known safety bytes total
+2,245,001 B, including 48 B added inline in the 12,816 B Rx machine.
+Charge the accounted live table's capacity as it grows and both
+allocations during replacement. Keep the replacement funded if a later
+identity reservation fails. A refused live-table charge gives the open's
+allocation failure. Each keyed slot
+is 1,392 B, up from 1,376 B. The live table holds 5,701,632 B at 4,096
+slots and 8,552,448 B during replacement of 2,048 with 4,096.
 The full chain and node tables during chain replacement need 36.750 MiB on
 their own. Growth of the two indexes is sequential. The largest full
 modeled peak combines chain replacement with retained tables, Rx and one
-crossing lookup.
+crossing lookup. Route qualification can start an eligible Rx call after
+the route request reserves its full envelope, so include one
+`ironafs_rx::packet::PAYLOAD_MAX` (1,416 B) retained request beside it in
+each modeled peak. The runtime charge includes any excess capacity the
+allocator reports for the request.
 
 | Ceiling | Modeled peak for sized items | What completes | What is refused |
 |---|---:|---|---|
-| 32 MiB | 31,949,793 B | A 1 MiB read or listing, including a 768-name listing, with full non-chain tables and 8,192 chain slots under this load | The next chain-table growth under that load |
-| 128 MiB | 55,880,537 B | Full modeled lab table caps and one maximal request | Ordinary growth past a local cap or the remaining bytes |
-| 1 GiB | 55,880,537 B | The same lab work | The same local caps |
+| 32 MiB | 31,459,689 B | A 1 MiB read or listing, including a 768-name listing, with full non-chain tables and 8,192 chain slots under this load | The next chain-table growth under that load |
+| 128 MiB | 55,554,273 B | Full modeled lab table caps and one maximal request | Ordinary growth past a local cap or the remaining bytes |
+| 1 GiB | 55,554,273 B | The same lab work | The same local caps |
 
-The 32 MiB row starts at 31,359,921 B before the added state. Add
-48 B inline and 96 B per slot across 2,048 old and 4,096 replacement
-slots: `31,359,921 + 48 + 96 × 6,144 = 31,949,793` B, leaving
-1,604,639 B free. At the larger ceilings the peak overlaps chain
-replacement with the settled Rx table, giving
-`55,487,273 + 48 + 96 × 4,096 = 55,880,537` B.
+At 32 MiB, the sum is `31,359,921 + 48 + 16 × (2,048 + 4,096) + 1,416`
+= 31,459,689 B, leaving 2,094,743 B. At 128 MiB and 1 GiB the
+peak overlaps chain replacement with the settled Rx table. The sum
+for each is `55,487,273 + 48 + 16 × 4,096 + 1,416` = 55,554,273 B,
+leaving 78,663,455 B at 128 MiB and 1,018,187,551 B at 1 GiB.
 
 The [lab route trial](cache.md#55a-kept-volume-routes) adds 480 B for two
 slots and 240 B for one candidate (first mount §6, A10a), up to 720 B more
-for a sized peak of 55,881,257 B (`55,880,537 + 480 + 240`).
-The fresh workspace depends on the operation:
-
-| Workspace | Total | Available for Rx | Held through settlement |
-|---|---:|---:|---:|
-| Crossing range read with nonzero requested length | 2,271,248 B | 528,384 B (two 264,192 B chunk replies) | 1,742,864 B, including up to 1,048,576 B for assembly |
-| Listing and other crossing operations | 2,440,344 B | 2,101,248 B (two 1,050,624 B replies) | 339,096 B |
-
-The old prefix and all gaps fit within one reply cap. A replacement fits
-in the other. The request occupies that room before receipt and is
-released before reply allocation. Check the full amount before holding
-the non-Rx receipt, and check that the corresponding Rx share still fits
-when staging or keeping an optional route. The range read needs its
-workspace before assembly. Measure decoder, transport and reply storage
-too.
+for a sized peak of 55,554,993 B (`55,552,857 + 1,416 + 480 + 240`).
+This leaves 78,662,735 B at 128 MiB. Measure decoder, transport and
+reply storage too.
 
 [ADR 0022](../adr/0022-kept-directory-names.md) uses the
 [249 KiB allowance](cache.md#52-caps), plus one 240-byte route slot
-and one 240-byte candidate, for a sized peak of 56,135,993 B
-(`55,880,537 + 249 × 1,024 + 240 + 240`).
+and one 240-byte candidate, for a sized peak of 55,809,729 B
+(`55,552,857 + 1,416 + 249 × 1,024 + 240 + 240`), leaving 78,407,999 B
+at 128 MiB.
 The allowance covers two image slots, the whole-fetch buffer and
 staging index, and fixed proof and metadata. The swap follows
 [cache §5.6.1](cache.md#561-state-and-room). Kind calls share the

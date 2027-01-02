@@ -52,7 +52,7 @@ fn ended_storage_funds_the_fresh_receipt_even_when_the_new_entry_aborts() {
         let before = rig.calls().len();
         refused(attributes(&rig, &mut mount), VfsError::Protocol);
         assert_eq!(&rig.calls()[before..], [527]);
-        assert_eq!(account.reserved(), ROOM - (FRESH - FRESH_HELD));
+        assert_eq!(account.reserved(), ROOM);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         drop(pressure);
         assert_eq!(account.reserved(), base);

@@ -57,7 +57,7 @@ pub(super) fn completed(script: &mut Script<'_>, expected: &[u8], ms: u64) {
     let [Notice::Call(CALL, Outcome::Completed(reply))] = script.notices.as_slice() else {
         panic!("expected one completion, got {:?}", script.notices);
     };
-    assert_eq!(&*reply.bytes, expected);
+    assert_eq!(reply.bytes, expected);
     assert_eq!(reply.first_sent, Some(stamp(0)));
     assert_eq!(reply.via.received, Some(stamp(ms)));
     assert_eq!((reply.via.family, reply.via.local_generation), LOCAL);

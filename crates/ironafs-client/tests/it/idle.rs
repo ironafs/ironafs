@@ -50,7 +50,7 @@ fn read_gate_waits_for_empty_across_full_batches_and_counts_errors() {
     assert_eq!(owner.suspect_count(), 2);
     assert_eq!(script.writes(), [request(1, 1)]);
     owner.turn();
-    assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"live");
+    assert_eq!(owner.take().unwrap().unwrap().reply.bytes, b"live");
 }
 
 #[test]
@@ -375,7 +375,7 @@ fn blocked_first_send_reads_and_answers_between_retries() {
     assert_eq!(owner.suspect_count(), 0);
     script.read(reply(2, b"ok"));
     owner.turn();
-    assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"ok");
+    assert_eq!(owner.take().unwrap().unwrap().reply.bytes, b"ok");
 }
 
 #[test]
@@ -771,6 +771,6 @@ fn live_call_paces_after_a_batch_of_only_interruptions() {
     }
     script.read(reply(1, b"done"));
     let result = owner.fetch(call(fs, time.deadline(), None)).unwrap();
-    assert_eq!(&*result.reply.bytes, b"done");
+    assert_eq!(result.reply.bytes, b"done");
     assert_eq!(time.last_wait_kind(), Some(ironafs_time::ClockKind::Awake));
 }

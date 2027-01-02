@@ -24,6 +24,38 @@ use crate::{
 
 pub(in crate::owner) mod send_limit;
 
+#[test]
+fn unbounded_resend_post_sample_failure_settles_the_live_call() {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let connection = open(&mut owner, Server::File);
+    owner
+        .begin(site.read(connection, Server::File, Duration::from_secs(20)))
+        .unwrap();
+    crate::owner::tests::select_resend(&mut owner, b"read", Duration::from_secs(10));
+    owner.turn();
+    site.advance(Duration::from_secs(1));
+    let now = site.clock.sample().unwrap();
+    owner.step(Input::Tick, Some(now));
+    let mut bytes = [0; PACKET_MAX];
+    let action = owner
+        .machine
+        .next_send(&mut bytes, &mut |_| panic!("unexpected call end"))
+        .unwrap();
+    assert!(action.retransmission);
+    site.clock.set_failing(ClockKind::Boot, true);
+    owner.send_resend(action, &bytes[..action.len], Some(now), Ok(()));
+    assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+    assert_eq!(owner.machine.resend_state(connection), None);
+    assert!(matches!(
+        owner.active.as_ref().unwrap().outcome,
+        Some(Outcome::Failed(
+            ironafs_rx::machine::Failure::DeadlineExceeded { clock_failed: true },
+            true
+        ))
+    ));
+}
+
 /// The machine releases DATA on acceptance. Present the same request to the
 /// owner again, then deliver the refusal through the live call's cancellation.
 pub(in crate::owner) fn refuse_retransmission(

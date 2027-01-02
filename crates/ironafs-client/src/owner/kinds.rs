@@ -369,7 +369,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     fn kind_settlement(
         &mut self,
         call: &Active<'_>,
-        outcome: &Outcome<'_>,
+        outcome: &Outcome,
     ) -> Result<(Stamp, bool), NotSentCause> {
         if call.cancel.is_set() {
             return Err(NotSentCause::Cancelled);
@@ -384,9 +384,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
             )
         {
             return Err(NotSentCause::ClockFailed);
-        }
-        if matches!(outcome, Outcome::Failed(Failure::Resource, _)) {
-            return Err(NotSentCause::Resource);
         }
         match call.refusal() {
             Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::ClockFailed))) => {
@@ -420,7 +417,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub(super) fn kind_transport_failure(
         &self,
         id: CallId,
-        result: &Outcome<'_>,
+        result: &Outcome,
         now: Option<Stamp>,
     ) -> Option<(Connection<'a>, KindFailure)> {
         let call = self.active.as_ref()?;

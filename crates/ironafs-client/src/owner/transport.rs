@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{CheckedSend, Datagram, Io, Received, SendRefusal, Server};
 
-impl<'a, D: Datagram> Owner<'a, D> {
+impl<D: Datagram> Owner<'_, D> {
     /// Runs due work, sends and a bounded receive turn.
     /// Returns true when idle polling can make progress.
     pub fn turn(&mut self) -> bool {
@@ -372,12 +372,17 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     }
                     if cutoff.is_none() {
                         post = self.clock.sample().ok();
+                        if post.is_none() && self.send_limit.is_some() {
+                            cutoff = Some(crate::SendCutoff::Clock);
+                        }
+                    }
+                    if cutoff.is_some() {
+                        (ResendResult::Cutoff, false)
+                    } else {
                         (
                             ResendResult::Attempted(post.map(|stamp| stamp.awake)),
                             post.is_none(),
                         )
-                    } else {
-                        (ResendResult::Cutoff, false)
                     }
                 }
                 Some(CheckedSend::Refused(SendRefusal::Cutoff(reason))) => {
@@ -477,10 +482,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     /// Preserves call expiry at the guard without waking a retry dated
     /// by the post sample.
-    fn expire_send_guard(
-        &mut self,
-        now: Stamp,
-    ) -> Option<(CallId, ironafs_rx::machine::Outcome<'a>)> {
+    fn expire_send_guard(&mut self, now: Stamp) -> Option<(CallId, ironafs_rx::machine::Outcome)> {
         let active = self.active.as_ref().map(|call| call.id);
         let mut outcome = None;
         let _ = self.machine.expire_calls(now, &mut |notice| {

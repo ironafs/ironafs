@@ -3,11 +3,11 @@
 
 //! Per-call timers, transmit cursors and the bounded reply window.
 
-use alloc::vec::Vec;
-use core::ops::{ControlFlow::Break, Deref};
+use alloc::{collections::TryReserveError, vec::Vec};
+use core::ops::ControlFlow::Break;
 use core::time::Duration;
 
-use ironafs_budget::{Account, Allocation, Reservation, ReserveError};
+use ironafs_budget::{Account, Reservation};
 use ironafs_time::{AwakeInstant, Deadline, MonotonicDeadline, Stamp, Waited};
 
 use super::{CallId, Failure, Start};
@@ -18,80 +18,11 @@ const ACK_DELAY: Duration = Duration::from_millis(100);
 const RTO_INITIAL: u64 = 1;
 const RTO_MAX: u64 = 10;
 
-/// Payload storage and its optional byte receipt. Borrowing the bytes keeps the receipt live.
-#[derive(Debug, Default)]
-pub struct Payload<'a> {
-    bytes: Vec<u8>,
-    // Drop storage before returning the charge.
-    _charge: Option<Allocation<'a>>,
-}
-
-impl<'a> Payload<'a> {
-    fn allocate(capacity: usize, account: Option<&'a Account>) -> Result<Self, ReserveError> {
-        if let Some(account) = account {
-            let (bytes, charge) = account.fixed_vec(capacity)?;
-            Ok(Self {
-                bytes,
-                _charge: Some(charge),
-            })
-        } else {
-            let mut payload = Self::default();
-            payload
-                .bytes
-                .try_reserve_exact(capacity)
-                .map_err(|_| ReserveError::Busy)?;
-            Ok(payload)
-        }
-    }
-
-    fn copy(bytes: &[u8], account: Option<&'a Account>) -> Result<Self, ReserveError> {
-        let mut payload = Self::allocate(bytes.len(), account)?;
-        payload.bytes.extend_from_slice(bytes);
-        Ok(payload)
-    }
-
-    pub(super) fn capacity(&self) -> usize {
-        self.bytes.capacity()
-    }
-
-    /// Replaces the charged buffer with both allocations funded during the copy.
-    fn grow(&mut self, target: usize, account: Option<&'a Account>) -> Result<(), ReserveError> {
-        if let Some(account) = account {
-            let mut replacement = Self::allocate(target, Some(account))?;
-            replacement.bytes.extend_from_slice(&self.bytes);
-            *self = replacement;
-        } else {
-            self.bytes
-                .try_reserve_exact(target.saturating_sub(self.bytes.len()))
-                .map_err(|_| ReserveError::Busy)?;
-        }
-        Ok(())
-    }
-}
-
-impl Deref for Payload<'_> {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
-impl PartialEq for Payload<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.bytes == other.bytes
-    }
-}
-
-impl Eq for Payload<'_> {}
-
-impl From<Vec<u8>> for Payload<'_> {
-    fn from(bytes: Vec<u8>) -> Self {
-        Self {
-            bytes,
-            _charge: None,
-        }
-    }
+fn copy_payload(bytes: &[u8]) -> Result<Vec<u8>, TryReserveError> {
+    let mut payload = Vec::new();
+    payload.try_reserve_exact(bytes.len())?;
+    payload.extend_from_slice(bytes);
+    Ok(payload)
 }
 
 /// Time left on the chosen deadline clock.
@@ -118,7 +49,8 @@ pub fn deadline_failure(deadline: Deadline, stamp: Option<Stamp>) -> Option<Fail
 }
 
 pub(super) struct Request<'a> {
-    pub bytes: Payload<'a>,
+    pub bytes: Vec<u8>,
+    _charge: Option<Reservation<'a>>,
     pub ready: bool,
     pub retry: Option<AwakeInstant>,
     seconds: u64,
@@ -151,7 +83,7 @@ pub(super) struct Call<'a> {
     pub sent_any: bool,
     pub first_unacked: u32,
     pub heard: Option<AwakeInstant>,
-    pub reply: ReplyState<'a>,
+    pub reply: ReplyState,
 }
 
 impl<'a> Call<'a> {
@@ -161,20 +93,21 @@ impl<'a> Call<'a> {
         resend: bool,
         account: Option<&'a Account>,
     ) -> Result<Self, Failure> {
-        let account = account.filter(|_| resend);
-        let bytes = Payload::copy(start.request, account).map_err(|_| {
-            if resend {
-                Failure::Resource
-            } else {
-                Failure::StartRefused
+        let bytes = copy_payload(start.request).map_err(|_| Failure::StartRefused)?;
+        let (resend, charge) = match account.filter(|_| resend) {
+            Some(account) => {
+                let charge = account.reserve(bytes.capacity()).ok();
+                (charge.is_some(), charge)
             }
-        })?;
+            None => (resend, None),
+        };
         Ok(Self {
             id: start.call,
             deadline: start.deadline,
             timeout,
             request: Some(Request {
                 bytes,
+                _charge: charge,
                 ready: true,
                 retry: None,
                 seconds: 0,
@@ -185,21 +118,16 @@ impl<'a> Call<'a> {
             first_unacked: 1,
             heard: None,
             reply: ReplyState {
-                prefix: Payload::default(),
-                account,
+                prefix: Vec::new(),
                 gaps: [const { None }; WINDOW as usize - 1],
-                gap_charge: None,
-                allocation_failure: if resend {
-                    Failure::Resource
-                } else {
-                    Failure::ReplyTooLarge
-                },
                 first: 1,
                 last_ack_first: 1,
                 last: None,
                 held: 0,
                 cap: start.reply_cap,
                 delay: None,
+                #[cfg(test)]
+                storage_probe: None,
             },
         })
     }
@@ -274,21 +202,27 @@ struct Gap {
     bytes: Vec<u8>,
 }
 
-pub(super) struct ReplyState<'a> {
-    pub prefix: Payload<'a>,
-    account: Option<&'a Account>,
+pub(super) struct ReplyState {
+    pub prefix: Vec<u8>,
     pub delay: Option<AwakeInstant>,
     pub last_ack_first: u32,
     gaps: [Option<Gap>; WINDOW as usize - 1],
-    gap_charge: Option<Reservation<'a>>,
-    allocation_failure: Failure,
     first: u32,
     last: Option<u32>,
     held: usize,
     cap: usize,
+    #[cfg(test)]
+    pub(super) storage_probe: Option<(alloc::rc::Rc<Account>, Option<usize>)>,
 }
 
-impl<'a> ReplyState<'a> {
+impl ReplyState {
+    #[cfg(test)]
+    fn observe_payload_storage(&mut self) {
+        if let Some((account, observed @ None)) = &mut self.storage_probe {
+            *observed = Some(account.reserved());
+        }
+    }
+
     pub(super) fn empty(&self) -> bool {
         self.first == 1 && self.gaps.iter().all(Option::is_none)
     }
@@ -308,7 +242,7 @@ impl<'a> ReplyState<'a> {
         head: Header,
         bytes: &[u8],
         now: AwakeInstant,
-        request: &mut Option<Request<'a>>,
+        request: &mut Option<Request<'_>>,
     ) -> Result<Result<(bool, Option<OutgoingAck>), Failure>, DropReason> {
         let sequence = head.sequence;
         if sequence < self.first
@@ -344,7 +278,7 @@ impl<'a> ReplyState<'a> {
         head: Header,
         bytes: &[u8],
         now: AwakeInstant,
-        request: &mut Option<Request<'a>>,
+        request: &mut Option<Request<'_>>,
     ) -> Result<(bool, Option<OutgoingAck>), Failure> {
         let total = self
             .held
@@ -358,28 +292,18 @@ impl<'a> ReplyState<'a> {
         }
         self.held = total;
         if sequence != self.first {
+            #[cfg(test)]
+            self.observe_payload_storage();
+            let payload = copy_payload(bytes).map_err(|_| Failure::ReplyTooLarge)?;
             let slot = self
                 .gaps
                 .iter_mut()
                 .find(|slot| slot.is_none())
                 .ok_or(Failure::ProtocolViolation)?;
-            let Payload {
-                bytes,
-                _charge: charge,
-            } = Payload::copy(bytes, self.account).map_err(|_| self.allocation_failure)?;
-            if let Some(charge) = charge {
-                let charge = charge.into_receipt();
-                if let Some(total) = &mut self.gap_charge {
-                    if let Err(charge) = total.merge(charge) {
-                        drop(bytes);
-                        drop(charge);
-                        return Err(self.allocation_failure);
-                    }
-                } else {
-                    self.gap_charge = Some(charge);
-                }
-            }
-            *slot = Some(Gap { sequence, bytes });
+            *slot = Some(Gap {
+                sequence,
+                bytes: payload,
+            });
             return Ok((true, None));
         }
         self.append(bytes)?;
@@ -390,13 +314,6 @@ impl<'a> ReplyState<'a> {
             .and_then(Option::take)
         {
             self.append(&gap.bytes)?;
-            let capacity = gap.bytes.capacity();
-            drop(gap);
-            if let Some(charge) = &mut self.gap_charge {
-                charge
-                    .release(capacity)
-                    .map_err(|_| self.allocation_failure)?;
-            }
         }
         let gap_free = self.gaps.iter().all(Option::is_none);
         let ack = if gap_free && head.requests_ack() {
@@ -423,16 +340,18 @@ impl<'a> ReplyState<'a> {
     }
 
     fn append(&mut self, bytes: &[u8]) -> Result<(), Failure> {
+        #[cfg(test)]
+        self.observe_payload_storage();
         let len = self.prefix.len();
         let capacity = self.prefix.capacity();
         if bytes.len() > capacity.saturating_sub(len) {
             let needed = len.checked_add(bytes.len()).ok_or(Failure::ReplyTooLarge)?;
             let target = needed.max(capacity.saturating_mul(2)).min(self.cap);
             self.prefix
-                .grow(target, self.account)
-                .map_err(|_| self.allocation_failure)?;
+                .try_reserve_exact(target.saturating_sub(len))
+                .map_err(|_| Failure::ReplyTooLarge)?;
         }
-        self.prefix.bytes.extend_from_slice(bytes);
+        self.prefix.extend_from_slice(bytes);
         self.first = self
             .first
             .checked_add(1)

@@ -78,7 +78,8 @@ fn open(rig: &Rig, mount: &mut Runner<'_, '_>, node: NodeId, directory: bool) ->
 
 #[test]
 fn opening_needs_lookup_and_complete_values_even_on_bypass() {
-    for room in [ROOM, 1_620_992 + 16_384] {
+    // The first two live links grow the table from one slot to two.
+    for room in [ROOM, 1_620_992 + 3 * RX_LIVE_SLOT] {
         let rig = Rig::new();
         let account = Account::new(room);
         let mut service = owner(&rig, &account);

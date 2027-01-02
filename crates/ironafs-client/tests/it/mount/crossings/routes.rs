@@ -5,10 +5,7 @@ use super::*;
 use ironafs_budget::Account;
 
 use super::super::idle::root_attributes as attributes;
-use crossing::{FRESH, FRESH_HELD, NAMES, ROOM, RX_LIVE_SLOT};
-
-const READ_FRESH: usize = 2_271_248;
-const READ_HELD: usize = READ_FRESH - 2 * 264_192;
+use crossing::{FRESH, NAMES, ROOM, RX_LIVE_SLOT};
 
 mod admission;
 mod fences;
@@ -98,7 +95,7 @@ fn cold_then_borrow_then_drop_before_end() {
         assert_eq!(account.reserved(), before);
         rig.queue(&[&rig.frames.replies[2]]);
         attributes(&rig, &mut mount).outcome.unwrap();
-        assert_eq!(account.reserved(), before + FRESH_HELD + 240);
+        assert_eq!(account.reserved(), before + FRESH + 240);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         assert_eq!(account.reserved(), before + 240);
         warm(&rig);
@@ -200,13 +197,9 @@ fn binding_hit_second_miss_then_two_hits_and_replay() {
     let base = account.reserved() + 2 * RX_LIVE_SLOT;
     let mut mount = trial(&rig, &mut owner);
     fill(&rig, &mut mount);
-    let pressure = account
-        .reserve(ROOM - account.reserved() - FRESH - 480)
-        .unwrap();
     edge(&rig, true);
     let node = entry(lookup(&rig, &mut mount, ROOT));
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
-    drop(pressure);
     assert_eq!(account.reserved(), base + 480);
     assert_eq!(&rig.calls()[9..], [132, 65537, 132, 65537, 527, 533, 132]);
     edge(&rig, false);
@@ -235,7 +228,7 @@ fn binding_hit_second_miss_then_two_hits_and_replay() {
     rig.script.would_block();
     rig.fs(&[0; 4]);
     refused(attributes(&rig, &mut mount), VfsError::Protocol);
-    assert_eq!(account.reserved(), base + FRESH_HELD);
+    assert_eq!(account.reserved(), base + FRESH);
 }
 
 #[test]
@@ -532,7 +525,7 @@ fn no_room_held_on_local_refusal_failed_start_or_stopped_drop() {
         rig.fs(&data);
         listing(rig.page(&mut mount, &handle, ROOT, Cookie::START));
         mount.stop(ironafs_client::OwnerStop::Shutdown, |_| {});
-        assert_eq!(account.reserved(), base + FRESH_HELD);
+        assert_eq!(account.reserved(), base + FRESH);
         drop(mount);
         assert_eq!(account.reserved(), base);
 
@@ -569,9 +562,9 @@ fn deferred_kind_loss_survives_until_replacement_write() {
         page_at(&rig, &mut mount, &handle, 1100);
         assert_eq!(mount.directory_kinds(1), Ok(vec![None]));
         assert_eq!(mount.check(HeldReply::Error), Ok(()));
-        assert_eq!(account.reserved(), base + FRESH_HELD + 240);
+        assert_eq!(account.reserved(), base + FRESH + 240);
         mount.settle(SettledReply::NotAccepted);
-        assert_eq!(account.reserved(), base + FRESH_HELD);
+        assert_eq!(account.reserved(), base + FRESH);
         assert!(!mount.end());
         assert_eq!(account.reserved(), base);
     }
@@ -788,7 +781,7 @@ fn every_later_chunk_and_target_location_call_observes_the_end() {
                 VfsError::Stale,
             );
             assert_eq!(rig.calls().len() - before, chunk + 1);
-            assert_eq!(account.reserved(), base + READ_HELD);
+            assert_eq!(account.reserved(), base + FRESH);
         }
     }
     for call in [527, 533] {
@@ -986,7 +979,7 @@ fn aborted_entry_releases_candidate_before_error_write() {
             }
             rig.abort_location();
             refused(attributes(&rig, &mut mount), VfsError::Protocol);
-            assert_eq!(account.reserved(), base + FRESH_HELD);
+            assert_eq!(account.reserved(), base + FRESH);
             finish(&mut mount, HeldReply::Answer, ACCEPTED);
             assert_eq!(account.reserved(), base);
             let before = rig.calls().len();
@@ -1020,58 +1013,49 @@ fn full_range_at_fresh_pressure_keeps_room_through_settlement() {
     const CHUNK: usize = 262_144;
     const LENGTH: usize = 4 * CHUNK;
 
-    for room in [READ_FRESH, FRESH] {
-        let rig = Rig::new();
-        let account = Account::new(ROOM);
-        let mut owner = owner(&rig, &account);
-        let mut mount = trial(&rig, &mut owner);
-        let status = rig.file_status(u32::try_from(LENGTH + 17).unwrap());
-        let node = entry(rig.lookup_with_status(&mut mount, b"small.txt", 21, &status));
-        finish(&mut mount, HeldReply::Answer, ACCEPTED);
-        rig.script.would_block();
-        rig.fs(&status);
-        rig.fs(&data_body(b"x", &status));
-        let handle = rig.open_prepared_file(&mut mount, node);
-        let pressure = account.reserve(ROOM - account.reserved() - room).unwrap();
-        let base = account.reserved();
-        let before = rig.calls().len();
-        rig.script.would_block();
-        rig.fs(&status);
-        let piece = vec![b'x'; CHUNK];
-        for _ in 0..4 {
-            rig.fs(&data_body(&piece, &status));
-        }
-        let Reply::Data(data) = rig
-            .read(&mut mount, &handle, node, 17, LENGTH.try_into().unwrap())
-            .outcome
-            .unwrap()
-        else {
-            panic!("expected a full range");
-        };
-        assert_eq!(&rig.calls()[before..], [132, 65537, 65537, 65537, 65537]);
-        assert_eq!(data.as_bytes().len(), LENGTH);
-        assert!(data.as_bytes().iter().all(|&byte| byte == b'x'));
-        assert_eq!(account.reserved(), base + READ_HELD);
-        assert_eq!(mount.check(HeldReply::Answer), Ok(()));
-        assert_eq!(account.reserved(), base + READ_HELD);
-        drop(data);
-        mount.settle(ACCEPTED);
-        assert_eq!(account.reserved(), base + READ_HELD);
-        assert!(!mount.end());
-        assert_eq!(account.reserved(), base);
-        drop(pressure);
-        let pressure = account
-            .reserve(ROOM - account.reserved() - (READ_FRESH - 1))
-            .unwrap();
-        let before = rig.calls().len();
-        refused(
-            rig.read(&mut mount, &handle, node, 17, LENGTH.try_into().unwrap()),
-            VfsError::Busy,
-        );
-        assert_eq!(rig.calls().len(), before);
-        finish(&mut mount, HeldReply::Error, SettledReply::NotAccepted);
-        drop((mount, pressure));
-        drop(owner);
-        assert_eq!(account.reserved(), 0);
+    let rig = Rig::new();
+    let account = std::rc::Rc::new(Account::new(ROOM));
+    let mut owner = owner(&rig, &account);
+    let mut mount = trial(&rig, &mut owner);
+    let status = rig.file_status(u32::try_from(LENGTH + 17).unwrap());
+    let node = entry(rig.lookup_with_status(&mut mount, b"small.txt", 21, &status));
+    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    rig.script.would_block();
+    rig.fs(&status);
+    rig.fs(&data_body(b"x", &status));
+    let handle = rig.open_prepared_file(&mut mount, node);
+    let pressure = account.reserve(ROOM - account.reserved() - FRESH).unwrap();
+    let base = account.reserved();
+    let before = rig.calls().len();
+    let observed = account.clone();
+    rig.script
+        .during_next_send(move || assert_eq!(observed.reserved(), ROOM));
+    rig.script.would_block();
+    rig.fs(&status);
+    let piece = vec![b'x'; CHUNK];
+    for _ in 0..4 {
+        rig.fs(&data_body(&piece, &status));
     }
+    let Reply::Data(data) = rig
+        .read(&mut mount, &handle, node, 17, LENGTH.try_into().unwrap())
+        .outcome
+        .unwrap()
+    else {
+        panic!("expected a full range");
+    };
+    assert_eq!(&rig.calls()[before..], [132, 65537, 65537, 65537, 65537]);
+    assert_eq!(data.as_bytes().len(), LENGTH);
+    assert!(data.as_bytes().iter().all(|&byte| byte == b'x'));
+    assert_eq!(account.reserved(), ROOM);
+    assert_eq!(mount.check(HeldReply::Answer), Ok(()));
+    assert_eq!(account.reserved(), ROOM);
+    drop(data);
+    mount.settle(ACCEPTED);
+    assert_eq!(account.reserved(), ROOM);
+    assert!(!mount.end());
+    assert_eq!(account.reserved(), base);
+    drop(pressure);
+    drop(mount);
+    drop(owner);
+    assert_eq!(account.reserved(), 0);
 }

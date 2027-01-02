@@ -198,7 +198,7 @@ fn action_at(action: Action, kind: Server, condition: Condition) -> (Verdict, us
             match site.take() {
                 None => Verdict::Pending,
                 Some(Ok(result)) => {
-                    assert_eq!(&*result.reply.bytes, b"final");
+                    assert_eq!(result.reply.bytes, b"final");
                     Verdict::Replied
                 }
                 Some(Err(CallError::Rpc(error))) => rpc_verdict(error),

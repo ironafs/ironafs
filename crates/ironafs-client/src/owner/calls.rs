@@ -9,7 +9,7 @@ use ironafs_proto::{Procedure, VolumeId};
 use ironafs_rx::{
     ConnId, NoReplyCause, NotSentCause, Peer, Reply, RpcError, ServiceId,
     machine::{
-        CallId, Failure, Input, Local, Open, Outcome, Payload, READ_BATCH, ResendState, Start,
+        CallId, Failure, Input, Local, Open, Outcome, READ_BATCH, ResendState, Start,
         deadline_failure, remaining,
     },
     packet::{NUMBER_MAX, PAYLOAD_MAX},
@@ -161,9 +161,9 @@ impl Ticket {
 }
 
 /// A complete reply and its hand-off ticket.
-pub struct ResultReply<'a> {
+pub struct ResultReply {
     /// Complete RPC payload and transport evidence.
-    pub reply: Reply<Payload<'a>>,
+    pub reply: Reply,
     /// Fence under which the result was accepted.
     pub ticket: Option<Ticket>,
 }
@@ -225,14 +225,14 @@ pub(super) struct Active<'a> {
     pub(super) accepted: Option<ironafs_time::AwakeInstant>,
     pub(super) handed: bool,
     pub(super) retried: bool,
-    pub(super) outcome: Option<Outcome<'a>>,
+    pub(super) outcome: Option<Outcome>,
     refusal: Option<CallError>,
     pub(super) kind_hand_off: Option<KindHandOff>,
 }
 
 impl Active<'_> {
     /// Only the outcome of this attempt counts, even after a crossed reply.
-    pub(super) fn must_retire(&self, outcome: &Outcome<'_>, bad_reply: bool) -> bool {
+    pub(super) fn must_retire(&self, outcome: &Outcome, bad_reply: bool) -> bool {
         bad_reply || self.handed && matches!(outcome, Outcome::Failed(..))
     }
 
@@ -409,7 +409,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     /// Finishes a staged verdict or queues the one eligible crossed-read retry.
     #[must_use]
-    pub fn take(&mut self) -> Option<Result<ResultReply<'a>, CallError>> {
+    pub fn take(&mut self) -> Option<Result<ResultReply, CallError>> {
         self.pending_read = None;
         self.take_with(ListingFence::Legacy(&[]), |_| true)
     }
@@ -419,7 +419,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         &mut self,
         fence: ListingFence<'_>,
         fits: impl FnOnce(&[u8]) -> bool,
-    ) -> Option<Result<ResultReply<'a>, CallError>> {
+    ) -> Option<Result<ResultReply, CallError>> {
         self.finish_close();
         self.active.as_ref()?.outcome.as_ref()?;
         self.drain_sends(&[]);
@@ -454,7 +454,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     call.handed = false;
                     call.accepted = None;
                     call.ticket = None;
-                    drop(outcome);
                     self.start(call);
                     return None;
                 }
@@ -476,7 +475,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     fn verdict(
         &mut self,
         call: &Active<'_>,
-        outcome: &Outcome<'_>,
+        outcome: &Outcome,
         earlier: &[Ticket],
     ) -> Result<(), CallError> {
         let handed = call.handed || call.retried;
@@ -547,7 +546,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// # Errors
     ///
     /// Returns admission, transport or fileserver fence failures.
-    pub fn fetch(&mut self, call: Call<'_>) -> Result<ResultReply<'a>, CallError> {
+    pub fn fetch(&mut self, call: Call<'_>) -> Result<ResultReply, CallError> {
         if self.send_limit.is_some() {
             self.pending_read = None;
             self.finish_close();
@@ -568,7 +567,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         procedure: Option<Procedure>,
         fence: ListingFence<'_>,
         mut fits: impl FnMut(&[u8]) -> bool,
-    ) -> Result<(ResultReply<'a>, Connection<'a>), CallError> {
+    ) -> Result<(ResultReply, Connection<'a>), CallError> {
         let link = self
             .begin_call(call, procedure, None)
             .map_err(CallError::Rpc)?;
@@ -1125,7 +1124,6 @@ pub(super) fn rpc(cause: NotSentCause, handed: bool) -> CallError {
             NotSentCause::Security(reason) => NoReplyCause::Security(reason),
             // The first hand-off of a startup repeat has its own socket-gap check.
             NotSentCause::SocketGap => return CallError::Rpc(RpcError::NotSent(cause)),
-            NotSentCause::Resource => NoReplyCause::Resource,
             NotSentCause::Admission | NotSentCause::ProtocolViolation => {
                 NoReplyCause::ProtocolViolation
             }
@@ -1151,7 +1149,6 @@ fn failed(failure: Failure, sent: bool) -> RpcError {
         }
         | Failure::DeadlineInvalid => NotSentCause::Deadline,
         Failure::StartRefused => NotSentCause::Admission,
-        Failure::Resource => NotSentCause::Resource,
         _ => NotSentCause::ProtocolViolation,
     };
     match rpc(cause, sent) {
@@ -1172,7 +1169,7 @@ impl fmt::Debug for Ticket {
     }
 }
 
-impl fmt::Debug for ResultReply<'_> {
+impl fmt::Debug for ResultReply {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResultReply").finish_non_exhaustive()
     }

@@ -52,7 +52,7 @@ fn file_failure_keeps_pair_only_on_matched_abort() {
                 let kept = fault == "abort";
                 assert_eq!(
                     account.reserved(),
-                    base + FRESH_HELD
+                    base + FRESH
                         + if kept {
                             240 * if single { 1 } else { 2 }
                         } else {

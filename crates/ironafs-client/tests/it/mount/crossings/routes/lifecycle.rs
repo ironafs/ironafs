@@ -37,7 +37,7 @@ fn an_owed_reply_uses_the_stop_cause_and_claimed_replies_can_settle() {
             rig.time.advance(Duration::from_secs(seconds));
             let writes = rig.script.writes().len();
             let stopped = mount.stop(cause, |_| {
-                assert_eq!(account.reserved(), base + FRESH_HELD);
+                assert_eq!(account.reserved(), base + FRESH);
             });
             assert_eq!(stopped.cause, Some(cause));
             assert_eq!(stopped.error, error);

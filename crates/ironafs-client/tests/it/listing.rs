@@ -622,7 +622,7 @@ fn root_refuses_before_opening_location_when_a_call_is_active() {
     assert_eq!(script.writes(), [] as [Vec<u8>; 0]);
     script.read(reply(1, b"active"));
     owner.turn();
-    assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"active");
+    assert_eq!(owner.take().unwrap().unwrap().reply.bytes, b"active");
 }
 
 #[test]
