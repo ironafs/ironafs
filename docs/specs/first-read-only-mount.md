@@ -1658,12 +1658,13 @@ The fit and cookie rules apply to both kinds.
 
    **Deferred retirement.** Keep the same live link only for the claim
    and device write. The owner suppresses all further sends from the
-   decision, including queued ACKs and callback replies. Start no more
-   calls. This hold does not close admission or change any ticket.
-   Retire the link immediately after the write and before another
-   request, even if the last check changed the answer. If the request
-   ends without a write, retire at settlement or close at process exit.
-   An uncertain write ends the mount as in 5.2.
+   decision, including request retransmissions, queued ACKs and
+   callback replies. Start no more calls. This hold does not close
+   admission or change any ticket. Retire the link immediately after
+   the write and before another request, even if the last check
+   changed the answer. If the request ends without a write, retire at
+   settlement or close at process exit. An uncertain write ends the
+   mount as in 5.2.
 
    The ordinary last check still applies. A break or reset that crossed
    a ticket gives `Stale`. Cancel, clock or deadline failure, policy
@@ -1726,7 +1727,8 @@ The fit and cookie rules apply to both kinds.
    destination other than the two model endpoints before hand-off, whatever
    a location reply says. The model transport refuses it again as a last
    guard. In the lab use 5.11. Refusal ends an unsent call as `NotSent`
-   or a call that may have sent as `NoReply`. `NotSent(SocketGap)` gives
+   or a call that may have sent as `NoReply`. A refused resend is only
+   dropped ([seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface)). `NotSent(SocketGap)` gives
    `Stale` without closing the link or changing point 2's retry rule.
    On the startup repeat this is still `NotSent(SocketGap)` despite
    the earlier hand-off. Refuse startup with `Stale`.
@@ -1841,33 +1843,38 @@ real-server permission.
      Whether a packet left late or went elsewhere is judged by a recording made
      outside the test machine, with the time of each packet, and not by what
      the ended process knew.
-   - **Each send.** Before every attempt the owner checks server kind, address,
-     port and the mark. The socket layer then checks address and port against
-     the two named endpoints and checks the mark again. Only the owner checks
-     kind. A location reply cannot change either endpoint. This covers the
-     first send, every retry, the same-hold repeat, a repeat after an
-     interrupted system call, every outgoing ACK and an answer to a server.
-     The outgoing ACK count and byte bounds are in [rx.md](rx.md),
-     section 6, points 10 and 11. For an incoming answer, the owner checks
-     before preparing it and again before attempting the send. With idle
-     service this second owner check and the socket layer's clock check are
-     one sample, taken by the owner's hook inside the checked send, directly
-     before the attempt.
+   - **Each send.** Before every attempt the owner checks server kind,
+     address, port and the mark. The socket layer then checks address
+     and port against the two named endpoints and checks the mark again.
+     Only the owner checks kind. A location reply cannot change either
+     endpoint. This covers the first send, every retry, every request
+     retransmission, the same-hold repeat, a repeat after an
+     interrupted system call, every outgoing ACK and an answer to a
+     server. Request DATA 1 retransmissions follow
+     [seams 5.4, point 4](seams-and-scheduling.md#54-the-rpc-interface)
+     (one owner attempt, no same-hold repeat) `[OWN]`. The outgoing ACK
+     and request retransmission count and byte bounds are in
+     [rx.md](rx.md), section 6, points 10 and 11. For an incoming
+     answer, the owner checks before preparing it and again before
+     attempting the send. With idle service this second owner
+     check and the socket layer's clock check are one sample, taken by
+     the owner's hook inside the checked send, directly before the
+     attempt.
    - **Refusals.** At either layer a destination or clock refusal is `refused,
      not handed over`, distinct from `WouldBlock` and an OS send error. On
      refusal, end as `NotSent` if there has been no possible hand-off, or as
      `NoReply` if the call was handed over or may have been. There is no
-     repeat, including a crossed-read retry. Discard a refused outgoing ACK. A
-     refused server answer commits no identity, watermark, serial cursor or
-     quota. A refusal for the mark, including doubt about time, fixes a live
+     repeat, including a crossed-read retry. Discard a refused outgoing ACK or
+     resend; a destination refusal of either ends no call. A refused
+     server answer commits no identity, watermark, serial cursor or quota. A refusal for the mark, including doubt about time, fixes a live
      call's cause at `Deadline` and starts process cutoff. An invalid clock
      does the same. These verdicts govern owner accounting, without delaying
      exit to deliver them. Incoming answers use Rx 5.10, point 11.
      Outgoing first DATA waits for a fresh attempt on `WouldBlock`;
      other outgoing sends follow Rx 5.12, point 4. An OS send error may
      already have handed over the packet. Apply rx.md's error rules,
-     including the one permitted repeat for outgoing sends, under the checks
-     above.
+     including the one permitted repeat for outgoing sends other than Q1
+     request DATA 1 retransmissions, under the checks above.
    - **After each socket attempt**, including an error or interruption, read
      the boot clock again and compare with the end before continuing. A sample
      at the mark or later, or a clock that fails or is in doubt, starts the
@@ -1998,10 +2005,21 @@ give two DATA packets per one-page directory reply and 37 per full one
 (vl-fs-read.md, section 6, A12). With four location replies and four other
 replies per edge, count about 19 DATA datagrams for the first crossing with
 a one-page holder, and 360 at depth 32, or 1,480 with full holders. A full
-1 MiB exact read adds one status and four data calls. Count 750
-request and reply DATA datagrams at that packing (two for status
-and 187 for each full fetch, including its request). Count ACKs,
-smaller packets, fragments, repeats and callbacks separately.
+1 MiB exact read adds one status and four data calls. Count 750 request
+and reply DATA datagrams before repeats at that packing (two for status
+and 187 for each full fetch, including its request). Count ACKs, smaller
+packets, fragments, repeats and callbacks separately. Under
+[rx.md](rx.md), 5.7, point 11 and section 6, point 11 `[OWN]`, an
+eligible 20 s read call has at most 5 logical request DATA 1 sends: 1
+first send (under its own rules) plus up to 4 single-attempt owner
+resends (7,220 logical octets; 4 resend attempts = 5,776 octets; at most
+6 owner attempts without first-send `WouldBlock`). Because calls in one
+mount request are serial and each resend waits at least 1 awake second
+inside the shared 20 s deadline, one mount request adds at most 19 owner
+resend attempts (26 logical request DATA sends for a 7-call 1 MiB read,
+188 for a 169-call depth-32 read, and 234 for a 215-call depth-32 page
+with kinds). Across a 90 s lab sending mark, at most 89 owner resend
+attempts fit.
 A walk of 32 crossing lookups can take 2,768 calls
 (the sum of `4 + 5h` for `h` from 1 to 32). Depth gives no extra time.
 Replay is the cost of keeping no reusable answer or grant. The shallow
@@ -2026,9 +2044,12 @@ With the full 1 s kind interval and equal elapsed times per call, all
 four batches can start when each of the first three takes at most
 about 166 ms, or about 10 ms each for the first 48 of 49. These times
 include local work between calls. Each call still has to finish
-within the shared deadline. One lost request packet can cost one
-optional wait and one connection identity, but sets no skip memo
-on its own. The next page can qualify its own link and try again.
+within the shared deadline. Because the kind interval is at most 1 s
+and `rx.rto_initial` is 1 s, a kind call reaches its deadline before
+a request retransmission can fire (0 resends per kind call). One lost
+request packet can therefore still cost one optional wait and one
+connection identity, but sets no skip memo on its own. The next page
+can qualify its own link and try again.
 On a slow line, a page cut short by the half-interval rule leaves an
 earlier silence in place. Two actual silences within a live record can
 cost two waits of up to 1 s each and two connection identities, then
@@ -2110,7 +2131,7 @@ F34, F35 and F57 exercise the same send guards past qualification.
 | F54 | the parent is started as it should be; with a shared mount in its namespace, or in the outer namespace; and so that it starts the child with a privilege left | the child makes its first call under the uid and gid meant for it; nothing is mounted; the child ends before its first call, and the mount is gone | K `isolation_is_checked` | mount all the same; start the child as the parent's user; leave the child's check out |
 | F55 | the fixture ends a case, also one whose child was killed | its sessions and accounts end only after the mount was seen to be gone | K `mount_ends_before_accounts` | end the session first |
 | F56 | lab handoff with regressed or doubtful time, expired mark, wrong order or bounds; each of the two bounds broken alone; `disable_dumps` fails; then valid shortened times | refuse before serving; the valid case caps startup, request, drain and call deadlines and waits (5.11) | L handoff and wait cap | rebuild the times in the child; drop either bound; go on after `disable_dumps` failed; leave a deadline or wait uncapped |
-| F57 | wrong kind, address or port; owner passes but socket refuses; first DATA, same-hold error or interrupted repeat, pace ACK, reason-8 completion ACK and incoming answer; late or doubtful post-send samples | each refused attempt hands over nothing; verdict, cutoff and commit follow 5.11 | L socket checks | omit either guard, repeat without rechecking, treat refusal as an OS error, or omit a post-sample |
+| F57 | wrong kind, address or port; owner passes but socket refuses; first DATA, single-attempt request retransmission (seams 5.4, point 4), same-hold error or interrupted repeat, pace ACK, reason-8 completion ACK and incoming answer; late or doubtful post-send samples | each refused attempt hands over nothing; a refused resend ends no call by itself; verdict, cutoff and commit follow 5.11 | L socket checks | omit either guard, repeat without rechecking, treat refusal as an OS error, or omit a post-sample |
 | F58 | full receive queue, late input and refused calls around the idle drain | account for input before discard; no backlog supplies a new request's answer or ticket; without idle service discard incoming calls; with idle service allow replies only under Rx 5.10, point 11 | L idle input | let a new call sponsor or use the backlog |
 | F59 | mark during startup, idle receive, silent call, full drain or a fixture hold before the device write, including INIT, DESTROY, RELEASE and driver refusals; a check on the serving thread that asks for the cutoff; a suspend that ends before the end, and one that crosses it; repeat after killing the child | after the child takes its cutoff path it starts no service, and no core dump is written, pending requests fail on the tested detach and the parent reports a failed run; F98 covers a write that stays held; detach is proved before the end, except after the suspend that crosses it, where the run fails and detach is still finished | K lab cutoff | skip `disable_dumps`; report a cut-off run as good; let the serving thread answer first; use the awake timer or disarm the watcher; wait for I/O; hold a device copy in the parent |
 | F60 | kill the parent while the child is idle, busy or blocked, including with a helper program alive | the 5.11 parent-death bound holds and the mount goes with the namespace | K parent death | keep a pipe writer in the child or a helper; swap the pipe and the device; ignore EOF |
