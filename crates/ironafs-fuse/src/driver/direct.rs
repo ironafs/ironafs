@@ -144,6 +144,8 @@ pub enum StopCause {
     CountExhausted,
     /// The admission period was exhausted.
     PeriodExhausted,
+    /// The local network generation was exhausted.
+    NetworkExhausted,
     /// The transport needs a new binding.
     Rebind,
 }
@@ -154,7 +156,11 @@ impl StopCause {
     pub const fn terminal(self) -> bool {
         matches!(
             self,
-            Self::ClockFailed | Self::CountExhausted | Self::PeriodExhausted | Self::Rebind
+            Self::ClockFailed
+                | Self::CountExhausted
+                | Self::PeriodExhausted
+                | Self::NetworkExhausted
+                | Self::Rebind
         )
     }
 

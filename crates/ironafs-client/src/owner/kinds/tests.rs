@@ -44,9 +44,17 @@ fn f86_f89_kind_window_reserves_request_time_and_checks_both_margins() {
         750_000_000
     );
     assert_eq!(window.half, Duration::from_millis(375));
-    assert!(kind_interval(request(1_499_999_999), now, Duration::ZERO).is_none());
-    assert!(kind_interval(request(1_500_000_000), now, Duration::from_millis(501)).is_none());
-    assert!(kind_interval(request(999_999_999), now, Duration::ZERO).is_none());
+    assert!(kind_interval(request(1_499_999_999), now, Duration::ZERO, None).is_none());
+    assert!(
+        kind_interval(
+            request(1_500_000_000),
+            now,
+            Duration::from_millis(501),
+            None
+        )
+        .is_none()
+    );
+    assert!(kind_interval(request(999_999_999), now, Duration::ZERO, None).is_none());
 
     let minimum = owner
         .fit_kind_window(request(1_500_000_000), now)
@@ -81,7 +89,7 @@ fn f89_overflow_building_one_second_from_the_fit_refuses_kinds() {
     let request =
         crate::time::deadline_after(&clock, ClockKind::Boot, &now, Duration::from_nanos(1))
             .unwrap();
-    assert!(kind_interval(request, now, Duration::ZERO).is_none());
+    assert!(kind_interval(request, now, Duration::ZERO, None).is_none());
 }
 
 use std::sync::Arc;
@@ -109,6 +117,21 @@ const FID: FileId = FileId {
     uniquifier: Uniquifier(12),
 };
 
+// Split the batch at hand-off so the owner can observe a network change.
+pub(in crate::owner) fn network_veto(owner: &mut Owner<'_, script::Script>, time: &script::Time) {
+    let connection = owner.file_connection.unwrap().0;
+    let call = script::call(connection, time.deadline_in(SECOND), None);
+    queue_batch(owner, call);
+    owner.drain_sends(&[]);
+    let call = owner.active.as_ref().unwrap();
+    assert!(call.handed);
+    let id = call.id;
+    owner.network_changed();
+    owner.turn();
+    assert!(owner.route_vetoed(id));
+    assert!(matches!(take(owner), Batch::Stop));
+}
+
 fn setup(site: &Site) -> (Owner<'_, Socket>, ConnId) {
     let mut owner = site.owner();
     let connection = open(&mut owner, Server::File);
@@ -117,15 +140,31 @@ fn setup(site: &Site) -> (Owner<'_, Socket>, ConnId) {
 }
 
 #[track_caller]
+fn handed_kind(site: &Site) -> (Owner<'_, Socket>, ConnId, Arc<Flag>) {
+    let (mut owner, connection) = setup(site);
+    let cancel = Arc::new(Flag::default());
+    queue_kind(&mut owner, site, connection, cancel.clone());
+    owner.turn();
+    assert!(owner.active.as_ref().unwrap().handed);
+    (owner, connection, cancel)
+}
+
+#[track_caller]
 fn queue_kind(owner: &mut Owner<'_, Socket>, site: &Site, connection: ConnId, cancel: WatchRef) {
-    let ids = [FID];
-    let request = InlineBulkStatus::new(&ids).unwrap();
-    let bytes = request.encode().unwrap();
     let mut call = site.read(connection, Server::File, SECOND);
-    call.bytes = &bytes;
+    call.cancel = cancel;
+    queue_batch(owner, call);
+}
+
+fn queue_batch(owner: &mut Owner<'_, impl Datagram>, call: Call<'_>) {
+    let request = InlineBulkStatus::new(&[FID]).unwrap();
+    let bytes = request.encode().unwrap();
+    let mut call = Call {
+        bytes: &bytes,
+        ..call
+    };
     call.request_cap = bytes.len();
     call.reply_cap = request.reply_cap();
-    call.cancel = cancel;
     owner
         .begin_call(
             call,
@@ -154,9 +193,9 @@ fn stage_reply(owner: &mut Owner<'_, Socket>, body: &[u8]) {
 }
 
 #[track_caller]
-fn take(owner: &mut Owner<'_, Socket>) -> Batch {
+fn take(owner: &mut Owner<'_, impl Datagram>) -> Batch {
     owner
-        .take_kind_batch(&InlineBulkStatus::new(&[FID]).unwrap())
+        .take_kind_batch(&InlineBulkStatus::new(&[FID]).unwrap(), &[])
         .unwrap()
 }
 
@@ -292,11 +331,7 @@ fn f78_late_completion_checks_framing_without_taking_hints() {
 fn f88_local_ends_do_not_record_a_kind_failure() {
     for cause in ["cancel", "clock", "doubt", "close", "policy", "admission"] {
         let site = Site::new();
-        let (mut owner, connection) = setup(&site);
-        let cancel = Arc::new(Flag::default());
-        queue_kind(&mut owner, &site, connection, cancel.clone());
-        owner.turn();
-        assert!(owner.active.as_ref().unwrap().handed);
+        let (mut owner, connection, cancel) = handed_kind(&site);
         match cause {
             "cancel" => cancel.fire(),
             "clock" => site.clock.set_failing(ClockKind::Boot, true),
@@ -327,6 +362,50 @@ fn f88_local_ends_do_not_record_a_kind_failure() {
         assert!(!owner.machine.is_open(connection), "{cause}");
         assert!(owner.kind_records.0.is_empty(), "{cause}");
         assert_eq!(owner.deferred_file_retirement, None, "{cause}");
+    }
+}
+
+#[test]
+fn retiring_a_deferred_kind_link_allows_a_fresh_file_send() {
+    for cancelled in [true, false] {
+        let site = Site::new();
+        let (mut owner, connection, cancel) = handed_kind(&site);
+        site.advance(SECOND);
+        let now = Some(site.clock.sample().unwrap());
+        owner.step(Input::Tick, now);
+        assert_eq!(owner.deferred_file_retirement, Some(connection));
+        assert!(owner.machine.is_open(connection));
+
+        if cancelled {
+            cancel.fire();
+            assert!(matches!(
+                take(&mut owner),
+                Batch::Local(NotSentCause::Cancelled)
+            ));
+        } else {
+            assert!(matches!(take(&mut owner), Batch::Stop));
+            // Start can find a closed transport handle before the owner removes it.
+            owner.step(Input::Close(connection), now);
+            owner
+                .begin(site.read(connection, Server::File, SECOND))
+                .unwrap();
+            assert_eq!(
+                owner.take().unwrap().unwrap_err(),
+                CallError::Rpc(RpcError::NotSent(NotSentCause::Admission))
+            );
+        }
+        assert!(!owner.machine.is_open(connection));
+        assert!(!owner.links.contains_key(&connection));
+        assert_eq!(
+            owner.deferred_file_retirement, None,
+            "cancelled={cancelled}"
+        );
+
+        let fresh = open(&mut owner, Server::File);
+        assert_ne!(fresh, connection);
+        owner.begin(site.read(fresh, Server::File, SECOND)).unwrap();
+        owner.turn();
+        assert_eq!(owner.io.0.len(), 2);
     }
 }
 
@@ -408,6 +487,9 @@ fn f74_f77_internal_kind_cancel_records_the_refusal() {
         // The transport stores the refusal before cancelling the Rx call.
         call.record_refusal(rpc(cause, true), false);
         let id = call.id;
+        if cause == NotSentCause::Deadline {
+            site.advance(SECOND);
+        }
         let now = site.clock.sample().unwrap();
         owner.step(Input::Cancel(id), Some(now));
         assert_eq!(
@@ -770,6 +852,8 @@ fn f77_kind_records_distinguish_each_context_field() {
     let (context, generation) = key.context.credential;
     let now = BootInstant::from_nanos(1);
     owner.kind_records.record(key, KindFailure::Skip, now);
+    let mut configuration = key.context.configuration;
+    configuration[0] ^= 1;
     for (field, context) in [
         (
             "cell",
@@ -781,7 +865,7 @@ fn f77_kind_records_distinguish_each_context_field() {
         (
             "configuration",
             Context {
-                configuration: key.context.configuration + 1,
+                configuration,
                 ..key.context
             },
         ),
@@ -880,6 +964,42 @@ fn f77_partial_page_keeps_hints_and_record_after_unsent() {
 }
 
 #[test]
+fn doubtful_kind_batch_completes_without_counting_as_accepted() {
+    for followed_by_good in [false, true] {
+        scripted_page(|time, owner, connection, ticket| {
+            let count = if followed_by_good { 32 } else { 1 };
+            let key = owner.links.get(&connection).copied().unwrap().into();
+            owner
+                .kind_records
+                .record(key, KindFailure::Silence, time.sample().unwrap().boot);
+            let io = owner.io.clone();
+            let mut doubtful = bulk_reply(count);
+            fixture::patch(&mut doubtful, 8, 4); // Unknown kind in the first status.
+            io.would_block();
+            fixture::queue_body(&io, 2, (script::peer(), 1, 4), &doubtful);
+            let mut expected = vec![None; count];
+            if followed_by_good {
+                io.would_block();
+                fixture::queue_body(&io, 3, (script::peer(), 1, 4), &one_reply());
+                expected.push(Some(NodeKind::File));
+            }
+            let cancel: WatchRef = Arc::new(Flag::default());
+            let ids = vec![FID; count + usize::from(followed_by_good)];
+            assert_eq!(
+                owner.page_kinds(&ids, &[ticket], time.deadline(), &cancel),
+                (expected, None)
+            );
+            assert!(owner.machine.is_open(connection));
+            assert_eq!(owner.deferred_file_retirement, None);
+            assert_eq!(
+                link_failure(owner, connection),
+                (!followed_by_good).then_some(KindFailure::Silence)
+            );
+        });
+    }
+}
+
+#[test]
 fn f78_only_a_final_late_batch_completes_a_clean_page() {
     for (count, crossed) in [(33, false), (65, false), (33, true)] {
         scripted_page(|time, owner, connection, ticket| {
@@ -964,6 +1084,8 @@ fn f90_each_batch_checks_the_original_page_tickets() {
 
 #[test]
 fn socket_gap_ends_kind_work_without_a_record_or_retirement() {
+    use crate::owner::calls::rpc;
+
     let site = Site::new();
     let (mut owner, connection) = setup(&site);
     queue_kind(&mut owner, &site, connection, Arc::new(Flag::default()));

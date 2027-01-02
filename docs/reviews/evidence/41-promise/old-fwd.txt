@@ -1,0 +1,83 @@
+FACTS
+Scenario promise-fwd
+Times are srv1 boot seconds from recording start; negative times precede it.
+DATA lists include requests, answers and retransmissions in capture order.
+Each sender has its own serial stream; gap ranges are observed holes, with later fills listed.
+Origins: new starts at serial 1; continued was seen in an earlier recording; unseen start has a leading gap.
+Clock uncertainty components: residual spreads, boot offset movement, full bracket widths; lifetime quantization is separate.
+
+Changes
+| recording | name | object | kind | begin_s | end_s | window_begin_s | window_end_s | covered |
+|---|---|---|---|---|---|---|---|---|
+| fwd | q1-d1 | q1.rw/p/d1 | object | 30.060687 | 30.069788 | 30.060687 | 35.069788 | yes |
+| fwd | q1-d2 | q1.rw/p/d2 | object | 90.051551 | 90.061736 | 90.051551 | 95.061736 | yes |
+
+Grants
+| recording | group | connection | call | proc | DATA time:sender:serial:seq | request | answer | code | object | request_s | reply_s | w0 | length_s | w2 | channel | status_version | status_kind | request offset | requested length | returned length | status length | whole |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fwd | 0 | 1 | 2 | 132 | 0.009272:client:4:seq=1,0.009469:srv2:3:seq=1 | complete | complete | 0 | q1.rw:536870918.1.1 | 0.009272 | 0.009469 | 1 | 14522 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| fwd | 0 | 1 | 3 | 65537 | 0.009699:client:6:seq=1,0.009918:srv2:4:seq=1,0.010327:srv2:5:seq=2 | complete | complete | 0 | q1.rw:536870918.1.1 | 0.009699 | 0.010327 | 1 | 14522 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| fwd | 0 | 1 | 4 | 132 | 0.010621:client:9:seq=1,0.010809:srv2:6:seq=1 | complete | complete | 0 | q1.rw/p:536870918.3.2 | 0.010621 | 0.010809 | 1 | 14522 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| fwd | 0 | 1 | 5 | 65537 | 0.011039:client:11:seq=1,0.011253:srv2:7:seq=1,0.011695:srv2:8:seq=2 | complete | complete | 0 | q1.rw/p:536870918.3.2 | 0.011039 | 0.011695 | 1 | 14522 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| fwd | 0 | 1 | 6 | 132 | 0.011944:client:14:seq=1,0.012134:srv2:9:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 0.011944 | 0.012134 | 1 | 14522 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| fwd | 0 | 1 | 7 | 132 | 0.021615:client:16:seq=1,0.021870:srv2:10:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 0.021615 | 0.021870 | 1 | 14522 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| fwd | 0 | 1 | 8 | 65537 | 0.025803:client:18:seq=1,0.026093:srv2:11:seq=1,0.026559:srv2:12:seq=2 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | 0.025803 | 0.026559 | 1 | 14522 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+| fwd | 0 | 1 | 9 | 132 | 0.029752:client:21:seq=1,0.030029:srv2:13:seq=1 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 0.029752 | 0.030029 | 1 | 14522 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| fwd | 0 | 1 | 10 | 132 | 0.034072:client:23:seq=1,0.034365:srv2:14:seq=1 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 0.034072 | 0.034365 | 1 | 14522 | 2 | 0 | 1 | 2 | - | - | - | - | - |
+| fwd | 0 | 1 | 11 | 65537 | 0.037445:client:25:seq=1,0.037784:srv2:15:seq=1,0.038245:srv2:16:seq=2 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | 0.037445 | 0.038245 | 1 | 14522 | 2 | 0 | 1 | 2 | 0 | 999999999 | 2048 | 2048 | yes |
+
+Calls 204
+| recording | connection | call | proc | DATA time:sender:serial:seq | request | answer | code | objects | decoding | channel |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fwd | 2 | 3 | 204 | 30.063358:srv2:5:seq=1,30.063633:client:3:seq=1 | complete | complete | 0 | q1.rw/p/d1:536870918.5.3 | decoded | 0 |
+| fwd | 2 | 4 | 204 | 90.054607:srv2:7:seq=1,90.054963:client:4:seq=1 | complete | complete | 0 | q1.rw/p/d2:536870918.7.4 | decoded | 0 |
+
+Other calls
+| recording | time_s | kind | connection | call | proc | DATA time:sender:serial:seq | request | answer | code | channel |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fwd | 0.006761 | client | 1 | 1 | 65540 | 0.006761:client:1:seq=1,0.009042:srv2:2:seq=1 | complete | complete | 0 | 0 |
+| fwd | 0.008057 | server | 2 | 1 | 65538 | 0.008057:srv2:1:seq=1,0.008256:client:1:seq=1 | complete | complete | 0 | 0 |
+| fwd | 0.008547 | server | 2 | 2 | 213 | 0.008547:srv2:3:seq=1,0.008761:client:2:seq=1 | complete | complete | 0 | 0 |
+
+Other traffic
+| recording | source | source_port | destination | destination_port | packets | first_s | last_s |
+|---|---|---|---|---|---|---|---|
+| fwd | client | 7001 | srv1 | 7000 | 22 | 0.002607 | 122.188908 |
+| fwd | client | 7001 | srv1 | 7003 | 6 | 0.004352 | 0.006738 |
+| fwd | client | 47821 | srv1 | 47821 | 2 | 0.040221 | 130.004231 |
+| fwd | srv1 | 7000 | client | 7001 | 9 | 0.002758 | 0.005910 |
+| fwd | srv1 | 7003 | client | 7001 | 3 | 0.004465 | 0.006565 |
+| fwd | srv1 | 47821 | client | 47821 | 2 | 0.000099 | 130.003420 |
+
+Unplaced packets
+| recording | packet | time_s | kind | connection | call | serial |
+|---|---|---|---|---|---|---|
+| fwd | 87 | 20.301408 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| fwd | 92 | 40.781359 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| fwd | 94 | 61.261527 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| fwd | 96 | 81.741456 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| fwd | 101 | 102.221628 | Rx serial 0 type 13 from client | - | 0 | 0 |
+| fwd | 103 | 122.701385 | Rx serial 0 type 13 from client | - | 0 | 0 |
+
+Connections
+| recording | connection | sender | first_serial | last_serial | origin | first_s | last_s |
+|---|---|---|---|---|---|---|---|
+| fwd | 1 | client | 1 | 27 | new | 0.006761 | 0.038477 |
+| fwd | 1 | srv2 | 1 | 16 | new | 0.007143 | 0.038245 |
+| fwd | 2 | srv2 | 1 | 8 | new | 0.008057 | 90.055391 |
+| fwd | 2 | client | 1 | 4 | new | 0.008256 | 90.054963 |
+
+Serial gaps
+| recording | connection | sender | missing_first | missing_last | previous_s | observed_s | later_seen_serial@time |
+|---|---|---|---|---|---|---|---|
+
+Clock facts
+| recording | server | pre_wall_minus_boot_s | post_wall_minus_boot_s | pre_boot_offset_s | post_boot_offset_s | pre_bracket_width_s | post_bracket_width_s | wall_against_boot_s | jump_s | residual_spread_s | boot_offset_movement_s | jump_begin_s | jump_end_s | boot_id | process_identity |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fwd | srv1 | 1798761329.725513 | 1798761329.725513 | 0.000000 | 0.000000 | 0.000000 | 0.000000 | -0.000000 | 0.000000 | 0.000002 | 0.000000 | - | - | same | same |
+| fwd | srv2 | 1798761330.747820 | 1798779330.747433 | 1.649002 | 1.648995 | 0.002907 | 0.002480 | 17999.999614 | 17999.999982 | 0.000370 | 0.000007 | 60.012998 | 60.013131 | same | same |
+
+Recording integrity
+| recording | begin_s | end_s | capture_begin_s | capture_end_s | drops | capture_end | lifetime_quantization_s | faults |
+|---|---|---|---|---|---|---|---|---|
+| fwd | 0.000000 | 130.000510 | -0.070890 | 130.034110 | 0 | stop | 1.000000 | none |

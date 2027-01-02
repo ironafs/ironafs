@@ -29,6 +29,9 @@ use crate::{
 
 mod journal;
 mod safety;
+mod trial;
+pub(in crate::mount) use trial::hold_idle_closing;
+use trial::{TRIALS, with_trial_model};
 
 #[cfg(unix)]
 mod sockets;
@@ -42,6 +45,7 @@ struct Script {
     on_write: Option<(u64, Box<dyn Fn() + Send + Sync>)>,
     on_stopping: Option<Box<dyn Fn() + Send + Sync>>,
     withdrawn: Option<(u64, io::ErrorKind)>,
+    receive_end: Option<(u64, Option<i32>)>,
 }
 
 impl Device for Script {
@@ -58,6 +62,11 @@ impl Device for Script {
             && word64(&bytes, 8) == id
         {
             return Err(error.into());
+        }
+        if let Some((id, error)) = self.receive_end
+            && word64(&bytes, 8) == id
+        {
+            return error.map_or(Ok(0), |errno| Err(io::Error::from_raw_os_error(errno)));
         }
         out[..bytes.len()].copy_from_slice(&bytes);
         Ok(bytes.len())
@@ -764,8 +773,13 @@ struct IdleLink<'a> {
     models: Option<ModelLink>,
     clock: &'a SeededClock,
     waits: VecDeque<(Duration, WaitMount)>,
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    poll: Option<&'a mut dyn FnMut(i64) -> io::Result<WaitMount>>,
     closed: &'a AtomicUsize,
     advance_on_close: Duration,
+    route_calls: Option<&'a Mutex<Vec<u32>>>,
+    change_binding: Option<&'a AtomicBool>,
+    final_wait: Option<&'a dyn Fn() -> Result<WaitMount, io::ErrorKind>>,
     late_read: Option<LateRead<'a>>,
     claim_input: Option<ClaimInput>,
 }
@@ -811,11 +825,19 @@ fn is_fetch(bytes: &[u8]) -> bool {
         })
 }
 
+fn is_dependent_read(bytes: &[u8]) -> bool {
+    is_fetch(bytes)
+        && bytes.get(HEADER_SIZE + 8..HEADER_SIZE + 12) == Some(&4_u32.to_be_bytes())
+        && bytes.get(HEADER_SIZE + 28..HEADER_SIZE + 32) == Some(&1_u32.to_be_bytes())
+}
+
 struct LateRead<'a> {
     active: Arc<AtomicBool>,
     device: &'a Script,
+    arrival: &'a Mutex<Option<BootInstant>>,
     attempts: &'a AtomicUsize,
     delay_reply: bool,
+    empty_receives: usize,
 }
 
 impl<'a> IdleLink<'a> {
@@ -824,8 +846,13 @@ impl<'a> IdleLink<'a> {
             models: Some(ModelLink::new(Models::new().unwrap())),
             clock,
             waits: VecDeque::new(),
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            poll: None,
             closed,
             advance_on_close: Duration::ZERO,
+            route_calls: None,
+            change_binding: None,
+            final_wait: None,
             late_read: None,
             claim_input: None,
         }
@@ -846,37 +873,70 @@ impl Datagram for IdleLink<'_> {
         {
             return result;
         }
-        let result = self
-            .models
-            .as_mut()
-            .expect("receive after close")
-            .receive(bytes);
-        if let Some(input) = &mut self.claim_input
-            && input.fetched
-            && matches!(result, Io::Accepted(received) if received.peer == ENDPOINTS[1])
-            && bytes.get(20) == Some(&1)
-        {
-            input.after_reply = false;
-        }
-        if let Some(read) = &mut self.late_read
-            && read.delay_reply
-            && matches!(result, Io::Accepted(_))
-        {
-            read.delay_reply = false;
+        let delayed = self.late_read.as_mut().filter(|read| read.delay_reply);
+        let late = delayed.is_some();
+        if let Some(read) = delayed {
+            let now = self.clock.sample().unwrap().boot;
+            let arrival = lock(read.arrival).unwrap();
+            let deliver_at = arrival.checked_add(Duration::from_millis(20_050)).unwrap();
+            let left = deliver_at.checked_duration_since(now).unwrap();
+            if left > Duration::from_millis(500) {
+                self.clock.advance(Duration::from_millis(400)).unwrap();
+                read.empty_receives += 1;
+                return Io::WouldBlock;
+            }
+            assert!(now < arrival.checked_add(Duration::from_secs(20)).unwrap());
+            assert!(read.empty_receives > 1);
             assert_eq!(
                 lock(&read.device.frames).len(),
                 1,
                 "the next request has not been received"
             );
-            self.clock.advance(Duration::from_millis(18_950)).unwrap();
+            self.clock.advance(left).unwrap();
+            read.delay_reply = false;
+        }
+        let result = self
+            .models
+            .as_mut()
+            .expect("receive after close")
+            .receive(bytes);
+        let file_data = matches!(result, Io::Accepted(received) if received.peer == ENDPOINTS[1])
+            && bytes.get(20) == Some(&1);
+        if late {
+            assert!(file_data, "the late receive returned the file reply");
+        }
+        if let Some(input) = &mut self.claim_input
+            && input.fetched
+            && file_data
+        {
+            input.after_reply = false;
         }
         result
     }
 
     fn send(&mut self, local: Local, peer: Peer, bytes: &[u8]) -> Io<()> {
+        if self
+            .change_binding
+            .is_some_and(|change| change.swap(false, Ordering::Relaxed))
+        {
+            self.models
+                .as_ref()
+                .unwrap()
+                .models()
+                .borrow_mut()
+                .change_binding_read_only_id(17);
+        }
+        if let Some(calls) = self.route_calls
+            && let Some((head, body)) = bytes.split_first_chunk::<HEADER_SIZE>()
+            && Header::decode(head).is_ok_and(Header::starts_incoming)
+            && let Some(word) = body.first_chunk().copied()
+            && let procedure @ (527 | 533) = u32::from_be_bytes(word)
+        {
+            lock(calls).push(procedure);
+        }
         if let Some(read) = &mut self.late_read
             && read.active.load(Ordering::Relaxed)
-            && is_fetch(bytes)
+            && is_dependent_read(bytes)
         {
             let attempt = read.attempts.fetch_add(1, Ordering::Relaxed);
             if attempt == 0 {
@@ -888,7 +948,7 @@ impl Datagram for IdleLink<'_> {
         }
         if let Some(input) = &mut self.claim_input
             && input.active.load(Ordering::Relaxed)
-            && is_fetch(bytes)
+            && is_dependent_read(bytes)
         {
             input.fetched = true;
         }
@@ -898,12 +958,53 @@ impl Datagram for IdleLink<'_> {
             .send(local, peer, bytes)
     }
 
+    fn send_checked(
+        &mut self,
+        local: Local,
+        peer: Peer,
+        bytes: &[u8],
+        endpoints: [Peer; 2],
+        time: &mut dyn FnMut() -> Result<(), ironafs_client::SendCutoff>,
+    ) -> ironafs_client::CheckedSend<Io<()>> {
+        use ironafs_client::{CheckedSend, SendRefusal};
+        assert_eq!(endpoints, ENDPOINTS);
+        assert!(endpoints.contains(&peer));
+        if let Err(reason) = time() {
+            return CheckedSend::Refused(SendRefusal::Cutoff(reason));
+        }
+        let result = self.send(local, peer, bytes);
+        let cutoff = time().err();
+        if let Some(read) = &self.late_read
+            && read.delay_reply
+            && is_dependent_read(bytes)
+        {
+            assert_eq!(result, Io::Accepted(()), "the retry was handed off");
+            assert_eq!(cutoff, None, "the retry post sample was on time");
+            assert_eq!(
+                self.clock
+                    .sample()
+                    .unwrap()
+                    .boot
+                    .checked_duration_since(lock(read.arrival).unwrap()),
+                Some(Duration::from_millis(1_100)),
+                "the retry post sample preceded the original deadline"
+            );
+        }
+        CheckedSend::Attempted { result, cutoff }
+    }
+
     fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, io::ErrorKind> {
         assert!((1..=250).contains(&timeout_ms));
-        let (advance, wake) = self
-            .waits
-            .pop_front()
-            .expect("unexpected additional device wait");
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if let Some(poll) = &mut self.poll {
+            return poll(timeout_ms).map_err(|error| error.kind());
+        }
+        let Some((advance, wake)) = self.waits.pop_front() else {
+            return self
+                .final_wait
+                .take()
+                .expect("unexpected additional device wait")();
+        };
         self.clock.advance(advance).unwrap();
         Ok(wake)
     }
@@ -937,15 +1038,28 @@ fn device_hint(device: MountEvents) -> WaitMount {
 
 #[test]
 fn f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported() {
+    for trial in TRIALS {
+        check_idle_binding(trial);
+    }
+}
+
+#[track_caller]
+fn assert_warmup_replies(writes: &[Vec<u8>], warmup: &[Vec<u8>]) {
+    for request in warmup {
+        let id = word64(request, 8);
+        let reply = writes.iter().find(|bytes| word64(bytes, 8) == id).unwrap();
+        assert_eq!(&reply[4..8], &0_i32.to_le_bytes(), "warmup request {id}");
+    }
+}
+
+fn check_idle_binding(trial: trial::Trial) {
     for supported in [false, true] {
         let clock = Arc::new(SeededClock::from_seed(4));
         let closed = AtomicUsize::new(0);
+        let warmup = trial::warm_requests(trial);
         let mut waits = VecDeque::new();
         if supported {
-            waits.push_back((Duration::ZERO, device_hint(DEVICE_HINT)));
-            for _ in 0..121 {
-                waits.push_back((Duration::from_millis(250), WaitMount::TimedOut));
-            }
+            waits.extend((0..=warmup.len()).map(|_| (Duration::ZERO, device_hint(DEVICE_HINT))));
             waits.push_back((
                 Duration::ZERO,
                 WaitMount::Ready {
@@ -954,6 +1068,9 @@ fn f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported() {
                     stop_byte: false,
                 },
             ));
+            for _ in 0..121 {
+                waits.push_back((Duration::from_millis(250), WaitMount::TimedOut));
+            }
             waits.push_back((
                 Duration::ZERO,
                 device_hint(MountEvents {
@@ -975,7 +1092,7 @@ fn f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported() {
             waits,
             ..IdleLink::new(&clock, &closed)
         };
-        let mut device = Script::new([frame(1, 2, 1, b"one\0")]);
+        let mut device = Script::new(warmup.iter().cloned().chain([frame(3, 2, 1, &[0; 16])]));
         let clock = clock.clone();
         let start_boot = clock.sample().unwrap().boot;
         device.on_receive = Some((
@@ -992,69 +1109,92 @@ fn f94_idle_binding_consumes_only_device_hints_and_refuses_unsupported() {
                 );
             }),
         ));
-        with_idle_owner(link, Arc::new(Flag::default()), |owner, random| {
-            let runner = start(owner, model_config(UID), None, random).unwrap();
-            let end = run_idle(&device, runner, IdleLink::close).unwrap();
-            let writes = lock(&device.writes);
-            if supported {
-                assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
-                assert!(end.stopped.closing_clean);
-                assert!(end.writes_accepted);
-                assert_attrs(&writes, 2, true, 2, 1, 0o100_644);
-            } else {
-                assert_eq!(end.stopped.cause, StopCause::WaitFailure);
-                assert!(writes.is_empty());
-                assert_eq!(lock(&device.frames).len(), 2);
-            }
-        });
+        with_trial_model(
+            trial,
+            link,
+            Arc::new(Flag::default()),
+            None,
+            |runner, storage| {
+                let end = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
+                let writes = lock(&device.writes);
+                if supported {
+                    assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
+                    assert!(end.stopped.closing_clean);
+                    assert!(end.writes_accepted);
+                    assert_eq!(writes.len(), warmup.len() + 2);
+                    assert_warmup_replies(&writes, &warmup);
+                    assert_attrs(&writes, 2, false, 1, 2048, 0o040_755);
+                } else {
+                    assert_eq!(end.stopped.cause, StopCause::WaitFailure);
+                    assert!(writes.is_empty());
+                    assert_eq!(lock(&device.frames).len(), warmup.len() + 2);
+                }
+            },
+        );
         assert_eq!(closed.load(Ordering::Relaxed), 1);
     }
 }
 
 #[test]
 fn f97f_binding_wait_failure_stops_without_receiving_or_retrying() {
+    for trial in TRIALS {
+        check_wait_failure(trial);
+    }
+}
+
+fn check_wait_failure(trial: trial::Trial) {
     let invalid = MountEvents {
         invalid: true,
         ..MountEvents::default()
     };
-    for (device, udp) in [
-        (invalid, MountEvents::default()),
-        (DEVICE_HINT, invalid),
-        (
+    for result in [
+        Ok((invalid, MountEvents::default())),
+        Ok((DEVICE_HINT, invalid)),
+        Ok((
             DEVICE_HINT,
             MountEvents {
                 hangup: true,
                 ..MountEvents::default()
             },
-        ),
+        )),
+        Err(io::ErrorKind::BrokenPipe),
     ] {
-        for stop_byte in [false, true] {
+        for stopped in [false, true] {
             let clock = SeededClock::from_seed(4);
             let closed = AtomicUsize::new(0);
+            let stop = Arc::new(Flag::default());
+            let warmup = trial::warm_requests(trial);
+            let wake = || {
+                if stopped && result.is_err() {
+                    stop.fire();
+                }
+                result.map(|(device, udp)| WaitMount::Ready {
+                    device,
+                    udp,
+                    stop_byte: stopped,
+                })
+            };
             let link = IdleLink {
-                waits: VecDeque::from([(
-                    Duration::ZERO,
-                    WaitMount::Ready {
-                        device,
-                        udp,
-                        stop_byte,
-                    },
-                )]),
+                waits: (0..=warmup.len())
+                    .map(|_| (Duration::ZERO, device_hint(DEVICE_HINT)))
+                    .collect(),
+                final_wait: Some(&wake),
                 ..IdleLink::new(&clock, &closed)
             };
-            let device = Script::new([]);
-            with_idle_owner(link, Arc::new(Flag::default()), |owner, random| {
-                let runner = start(owner, model_config(UID), None, random).unwrap();
-                let ended = run_idle(&device, runner, IdleLink::close).unwrap();
+            let device = Script::new(warmup.iter().cloned().chain([frame(3, 3, 1, &[0; 16])]));
+            with_trial_model(trial, link, stop.clone(), None, |runner, storage| {
+                let ended = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
                 assert_eq!(
                     ended.stopped.cause,
-                    if stop_byte {
+                    if stopped {
                         StopCause::Signal
                     } else {
                         StopCause::WaitFailure
                     }
                 );
-                assert!(lock(&device.writes).is_empty());
+                let writes = lock(&device.writes);
+                assert_eq!(writes.len(), warmup.len() + 1);
+                assert_warmup_replies(&writes, &warmup);
                 assert_eq!(lock(&device.frames).len(), 1);
                 assert!(crate::mount::idle_exit(ended).is_err());
             });
@@ -1215,21 +1355,39 @@ fn claim_inputs() -> Vec<ClaimCase> {
     cases
 }
 
+fn dependent_read(trial: trial::Trial) -> Vec<Vec<u8>> {
+    let mut frames = trial::warm_requests(trial);
+    let (parent, node) = if trial == trial::Trial::Two {
+        (3, 4)
+    } else {
+        (1, 2)
+    };
+    frames.extend([
+        frame(1, 2, parent, b"one\0"),
+        frame(14, 3, node, &[0; 8]),
+        frame(15, 4, node, &read_body(1, 0, 1)),
+    ]);
+    frames
+}
+
 #[test]
 fn f92_final_drain_through_the_runner_fences_loss_breaks_and_floods() {
-    for (data, remaining, status) in claim_inputs() {
+    for (trial, (data, remaining, status)) in TRIALS
+        .into_iter()
+        .flat_map(|trial| claim_inputs().into_iter().map(move |case| (trial, case)))
+    {
         let clock = SeededClock::from_seed(4);
         let closed = AtomicUsize::new(0);
         let active = Arc::new(AtomicBool::new(false));
         let reading = active.clone();
-        let mut device = Script::new([
-            frame(1, 2, 1, b"one\0"),
-            frame(14, 3, 2, &[0; 8]),
-            frame(15, 4, 2, &read_body(1, 0, 1)),
-        ]);
+        let frames = dependent_read(trial);
+        let waits = frames.len() + 2;
+        let mut device = Script::new(frames);
         device.on_receive = Some((4, Box::new(move || reading.store(true, Ordering::Relaxed))));
+        let calls = Mutex::new(Vec::new());
         let link = IdleLink {
-            waits: VecDeque::from([(Duration::ZERO, device_hint(DEVICE_HINT)); 5]),
+            route_calls: Some(&calls),
+            waits: VecDeque::from(vec![(Duration::ZERO, device_hint(DEVICE_HINT)); waits]),
             claim_input: Some(ClaimInput {
                 active,
                 after_reply: true,
@@ -1239,37 +1397,61 @@ fn f92_final_drain_through_the_runner_fences_loss_breaks_and_floods() {
             }),
             ..IdleLink::new(&clock, &closed)
         };
-        with_idle_owner(link, Arc::new(Flag::default()), |owner, random| {
-            let runner = start(owner, model_config(UID), None, random).unwrap();
-            let end = run_idle(&device, runner, |link| {
-                assert_eq!(link.claim_input.as_ref().unwrap().remaining, 0);
-                link.close();
-            })
-            .unwrap();
-            assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
-            let writes = lock(&device.writes);
-            if status == 0 {
-                assert_reply(&writes, 4, 0, &[1]);
-            } else {
-                assert_reply(&writes, 4, status, &[]);
-            }
-        });
+        with_trial_model(
+            trial,
+            link,
+            Arc::new(Flag::default()),
+            None,
+            |runner, storage| {
+                let end = run_idle_prepared(
+                    &device,
+                    runner,
+                    |link| {
+                        assert_eq!(link.claim_input.as_ref().unwrap().remaining, 0);
+                        link.close();
+                    },
+                    storage,
+                )
+                .unwrap();
+                assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
+                assert_borrowed_read(trial, &calls);
+                let writes = lock(&device.writes);
+                if status == 0 {
+                    assert_reply(
+                        &writes,
+                        4,
+                        0,
+                        if trial == trial::Trial::Two {
+                            b"s"
+                        } else {
+                            &[1]
+                        },
+                    );
+                } else {
+                    assert_reply(&writes, 4, status, &[]);
+                }
+            },
+        );
     }
 }
 
 #[test]
 fn f95_read_retry_keeps_the_arrival_deadline_and_the_next_request_waits() {
+    for trial in TRIALS {
+        delayed_read(trial);
+    }
+}
+
+fn delayed_read(trial: trial::Trial) {
     let clock = Arc::new(SeededClock::from_seed(4));
     let closed = AtomicUsize::new(0);
     let attempts = AtomicUsize::new(0);
     let active = Arc::new(AtomicBool::new(false));
     let reading = active.clone();
-    let mut device = Script::new([
-        frame(1, 2, 1, b"one\0"),
-        frame(14, 3, 2, &[0; 8]),
-        frame(15, 4, 2, &read_body(1, 0, 1)),
-        frame(17, 5, 1, &[]),
-    ]);
+    let mut frames = dependent_read(trial);
+    frames.push(frame(17, 5, 1, &[]));
+    let waits = frames.len() + 2;
+    let mut device = Script::new(frames);
     let arrival = Arc::new(Mutex::new(None));
     let record = arrival.clone();
     let arrival_clock = clock.clone();
@@ -1281,10 +1463,11 @@ fn f95_read_retry_keeps_the_arrival_deadline_and_the_next_request_waits() {
         }),
     ));
     let write_clock = clock.clone();
+    let arrival_at_write = arrival.clone();
     device.on_write = Some((
         4,
         Box::new(move || {
-            let arrival = lock(&arrival).unwrap();
+            let arrival = lock(&arrival_at_write).unwrap();
             let elapsed = write_clock
                 .sample()
                 .unwrap()
@@ -1293,25 +1476,44 @@ fn f95_read_retry_keeps_the_arrival_deadline_and_the_next_request_waits() {
             assert_eq!(elapsed, Some(Duration::from_millis(20_050)));
         }),
     ));
+    let calls = Mutex::new(Vec::new());
     let link = IdleLink {
-        waits: VecDeque::from([(Duration::ZERO, device_hint(DEVICE_HINT)); 6]),
+        route_calls: Some(&calls),
+        waits: VecDeque::from(vec![(Duration::ZERO, device_hint(DEVICE_HINT)); waits]),
         late_read: Some(LateRead {
             active,
             device: &device,
+            arrival: &arrival,
             attempts: &attempts,
             delay_reply: false,
+            empty_receives: 0,
         }),
         ..IdleLink::new(&clock, &closed)
     };
-    with_idle_owner(link, Arc::new(Flag::default()), |owner, random| {
-        let runner = start(owner, model_config(UID), None, random).unwrap();
-        let end = run_idle(&device, runner, IdleLink::close).unwrap();
-        assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
-        assert_eq!(attempts.load(Ordering::Relaxed), 2);
-        let writes = lock(&device.writes);
-        assert_reply(&writes, 4, -110, &[]);
-        assert_reply(&writes, 5, -95, &[]);
-    });
+    with_trial_model(
+        trial,
+        link,
+        Arc::new(Flag::default()),
+        None,
+        |runner, storage| {
+            let end = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
+            assert_eq!(end.stopped.cause, StopCause::DeviceEnd);
+            assert_eq!(attempts.load(Ordering::Relaxed), 2);
+            assert_borrowed_read(trial, &calls);
+            let writes = lock(&device.writes);
+            assert_reply(&writes, 4, -110, &[]);
+            assert_reply(&writes, 5, -95, &[]);
+        },
+    );
+}
+
+fn assert_borrowed_read(trial: trial::Trial, calls: &Mutex<Vec<u32>>) {
+    let pairs = match trial {
+        trial::Trial::Fresh => return,
+        trial::Trial::One => 2,
+        trial::Trial::Two => 4,
+    };
+    assert_eq!(*lock(calls), [527, 533].repeat(pairs), "{trial:?}");
 }
 
 struct RegressOnAttest<'a>(&'a SeededClock);
@@ -2209,7 +2411,7 @@ fn startup_refuses_each_network_reservation_and_returns_driver_charges() {
     // Usable layout for the one-reader sponsored mount on 64-bit targets.
     let driver = 1_052_672 + 32_768 + 16 + 49_152;
     let mut required = driver;
-    for bytes in [632_320, 5_120, 1_081_344] {
+    for bytes in [632_320, 5_632, 1_081_344] {
         required += bytes;
         let account = Account::new(required - 1);
         let link = ModelLink::new(Models::new().unwrap());
@@ -2231,4 +2433,41 @@ fn startup_refuses_each_network_reservation_and_returns_driver_charges() {
     })
     .unwrap();
     assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn network_exhaustion_maps_to_the_same_terminal_cause_in_both_directions() {
+    assert_eq!(
+        super::stop_cause(OwnerStop::NetworkExhausted),
+        StopCause::NetworkExhausted
+    );
+    assert_eq!(
+        super::owner_cause(StopCause::NetworkExhausted),
+        OwnerStop::NetworkExhausted
+    );
+    assert!(StopCause::NetworkExhausted.terminal());
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub(in crate::mount) fn serve_kernel_trial(
+    device: &dyn Device,
+    route_calls: &Mutex<Vec<u32>>,
+    poll: &mut dyn FnMut(i64) -> io::Result<WaitMount>,
+) -> DirectEnded {
+    let clock = SeededClock::from_seed(4);
+    let closed = AtomicUsize::new(0);
+    let link = IdleLink {
+        poll: Some(poll),
+        route_calls: Some(route_calls),
+        ..IdleLink::new(&clock, &closed)
+    };
+    let ended = with_trial_model(
+        trial::Trial::One,
+        link,
+        Arc::new(Flag::default()),
+        None,
+        |runner, storage| run_idle_prepared(device, runner, IdleLink::close, storage).unwrap(),
+    );
+    assert_eq!(closed.load(Ordering::Relaxed), 1);
+    ended
 }

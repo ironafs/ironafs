@@ -269,6 +269,12 @@ impl Place<'_> {
     fn pair(&self) -> Option<&Pair> {
         self.kept.as_ref()?.slot.storage.first()
     }
+
+    fn effective_end(&self, live: &LiveRoute) -> Option<BootDeadline> {
+        let kept = self.kept.as_ref()?;
+        self.pair()?
+            .effective_end(live, kept.location_peer, kept.file_peer)
+    }
 }
 
 /// The configured names and their retained routes. The owner supplies the
@@ -346,6 +352,24 @@ impl<'a, 'names, const N: usize> Routes<'a, 'names, N> {
             },
             active: None,
         })
+    }
+
+    /// Frees ended pairs using the latest live facts before funding a request.
+    /// Active requests retain their usual observation and settlement rules.
+    pub fn reap(&mut self, live: &LiveRoute) {
+        if self.active.is_some() {
+            return;
+        }
+        if live.scope != self.store.scope || live.owner != self.store.owner {
+            self.close();
+            return;
+        }
+        self.store.retire_prior_period(live, None);
+        for place in &mut self.store.places {
+            if place.ended || place.effective_end(live).is_none() {
+                place.kept = None;
+            }
+        }
     }
 
     /// Begins one request with its fresh receipt. Fund fresh and safety room
@@ -433,6 +457,14 @@ impl<const N: usize> RouteStore<'_, '_, N> {
         }
         for place in &mut self.places {
             place.kept = None;
+        }
+    }
+
+    fn retire_prior_period(&mut self, live: &LiveRoute, active: Option<&mut ActiveRequest<'_>>) {
+        if let Some((file, period)) = self.file_period
+            && period != live.fence.period
+        {
+            self.retire_link(file, active);
         }
     }
 
@@ -976,11 +1008,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         {
             self.active.defeat();
         }
-        if let Some((prior, period)) = self.routes.file_period
-            && period != live.fence.period
-        {
-            self.routes.retire_link(prior, Some(self.active));
-        }
+        self.routes.retire_prior_period(live, Some(self.active));
         if let Some(file) = live.file
             && Some(file.link.identity.connection) != self.routes.retired_file
         {
@@ -988,11 +1016,7 @@ impl<'a, const N: usize> Request<'_, 'a, '_, N> {
         }
         let mut defeated = false;
         for place in &mut self.routes.places {
-            let end = place.kept.as_ref().and_then(|kept| {
-                place
-                    .pair()?
-                    .effective_end(live, kept.location_peer, kept.file_peer)
-            });
+            let end = place.effective_end(live);
             place.ended |= place.kept.is_some() && end.is_none();
             if let Some(borrow) = place.borrow {
                 if place.ended || place.pair().is_none_or(|pair| pair.serial != borrow.serial) {

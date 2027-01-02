@@ -10,7 +10,7 @@ use std::{
     time::Instant,
 };
 
-use ironafs_client::{CheckedSend, Cutoff, SendCutoff, SendLimit, WaitRead};
+use ironafs_client::{CheckedSend, SendCutoff, WaitRead};
 use ironafs_rx::{
     ServiceId,
     packet::{PACKET_MAX, SendHeader},
@@ -19,7 +19,10 @@ use ironafs_time::{
     AwakeInstant, BootInstant, ClockError, Deadline, Stamp, Waited, WallTime, Watch,
 };
 
-use super::*;
+use super::{
+    trial::{Trial, limit, warm_requests},
+    *,
+};
 use crate::{IDENTITY_QUESTION, Link, MountLink, model::packet, mount::stop};
 
 const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -79,14 +82,6 @@ impl Clock for StopClock {
     }
 }
 
-struct UnexpectedCutoff;
-
-impl Cutoff for UnexpectedCutoff {
-    fn stop(&self, reason: SendCutoff) -> ! {
-        panic!("unexpected cutoff: {reason:?}");
-    }
-}
-
 struct SocketScript<'a> {
     client: MountLink<'a>,
     client_address: SocketAddrV4,
@@ -97,6 +92,7 @@ struct SocketScript<'a> {
     ending: Ending,
     device_requested_read: Arc<AtomicBool>,
     waits: usize,
+    warm_count: usize,
     queued_inputs: usize,
     callback_reads: usize,
     callback_answers: usize,
@@ -160,7 +156,11 @@ impl SocketScript<'_> {
         let header = Header::decode(observed[..HEADER_SIZE].try_into().unwrap()).unwrap();
         if header.epoch == CALLBACK.epoch && !header.from_initiator() {
             assert_eq!(self.ending, Ending::Refresh);
-            assert!(self.waits >= 3, "callback answered with stale evidence");
+            assert_eq!(
+                self.waits,
+                self.warm_count + 3,
+                "callback answered without the refresh wait"
+            );
             assert_eq!(header.connection, CALLBACK.connection);
             assert_eq!(header.call, CALLBACK.call);
             assert_eq!(header.packet_type, 1);
@@ -217,7 +217,8 @@ impl Datagram for SocketScript<'_> {
                 *lock(&self.clock.samples_to_stop) = Some(2);
             }
         }
-        if (self.ending == Ending::Destroy || self.ending == Ending::Refresh && self.waits == 2)
+        if (self.ending == Ending::Destroy
+            || self.ending == Ending::Refresh && self.waits == self.warm_count + 2)
             && self.callback_reads != 0
             && matches!(received, Io::WouldBlock)
         {
@@ -257,16 +258,21 @@ impl Datagram for SocketScript<'_> {
     }
 
     fn wait_mount(&mut self, _: i64) -> Result<WaitMount, io::ErrorKind> {
+        assert!(!self.clock.stop.is_set(), "unexpected wait after stop");
         self.waits += 1;
+        let warmup_end = self.warm_count + 1; // INIT, then each warmup request.
+        if self.waits <= warmup_end {
+            return Ok(device_hint(DEVICE_HINT));
+        }
         let mut device = DEVICE_HINT;
         let mut udp = MountEvents::default();
-        match (self.ending, self.waits) {
-            (Ending::IdleSignal, 2) => {
+        match (self.ending, self.waits - warmup_end) {
+            (Ending::IdleSignal, 1) => {
                 self.callback();
                 device = MountEvents::default();
                 udp = DEVICE_HINT;
             }
-            (Ending::Destroy | Ending::Refresh, 2) => {
+            (Ending::Destroy | Ending::Refresh, 1) => {
                 self.clock
                     .inner
                     .advance(Duration::from_millis(1_100))
@@ -275,20 +281,27 @@ impl Datagram for SocketScript<'_> {
                 udp = DEVICE_HINT;
                 if self.ending == Ending::Refresh {
                     device = MountEvents::default();
+                } else {
+                    *lock(&self.clock.sends_at_stop) =
+                        Some(self.clock.sends.load(Ordering::Relaxed));
                 }
             }
-            (Ending::Refresh, 3) => {
+            (Ending::Refresh, 2) => {
                 self.clock
                     .inner
                     .advance(Duration::from_millis(250))
                     .unwrap();
                 return Ok(WaitMount::TimedOut);
             }
-            (Ending::Refresh, 4..) => {
+            (Ending::Refresh, 3..) => {
                 panic!("callback answer after fresh evidence was not observed")
             }
-            (Ending::ReadSignal, 1..=4) | (_, 1) => {}
-            _ => panic!("unexpected wait after stop"),
+            (Ending::ReadSignal, 1 | 2) => {} // OPEN and READ.
+            _ => panic!(
+                "unexpected wait after stop: {:?}, wait {} after INIT and warmup",
+                self.ending,
+                self.waits - warmup_end
+            ),
         }
         Ok(WaitMount::Ready {
             device,
@@ -310,16 +323,18 @@ fn closed_port(port: u16) {
     let _rebound = UdpSocket::bind((LOOPBACK, port)).expect("owner socket is still bound");
 }
 
-fn socket_device(ending: Ending, read: Arc<AtomicBool>, port: u16) -> Script {
-    let mut device = match ending {
-        Ending::IdleSignal | Ending::Refresh => Script::new([]),
-        Ending::Destroy => Script::new([frame(38, 2, 0, &[])]),
-        Ending::ReadSignal => Script::new([
-            frame(1, 2, 1, b"one\0"),
-            frame(14, 3, 2, &[0; 8]),
-            frame(15, 4, 2, &read_body(1, 0, 1)),
+fn socket_device(ending: Ending, trial: Trial, read: Arc<AtomicBool>, port: u16) -> Script {
+    let mut frames = warm_requests(trial);
+    let node = if trial == Trial::Two { 4 } else { 2 };
+    match ending {
+        Ending::IdleSignal | Ending::Refresh => {}
+        Ending::Destroy => frames.push(frame(38, 2, 0, &[])),
+        Ending::ReadSignal => frames.extend([
+            frame(14, 3, node, &[0; 8]),
+            frame(15, 4, node, &read_body(1, 0, 1)),
         ]),
-    };
+    }
+    let mut device = Script::new(frames);
     if ending == Ending::ReadSignal {
         device.on_receive = Some((4, Box::new(move || read.store(true, Ordering::Relaxed))));
     }
@@ -335,7 +350,8 @@ fn socket_device(ending: Ending, read: Arc<AtomicBool>, port: u16) -> Script {
     device
 }
 
-fn run_socket_stop(ending: Ending) {
+fn run_socket_stop(ending: Ending, trial: Trial) {
+    let warm_count = warm_requests(trial).len();
     let peers = [local_peer(), local_peer()];
     let [location, file] = peers.each_ref().map(|socket| {
         let SocketAddr::V4(at) = socket.local_addr().unwrap() else {
@@ -361,51 +377,48 @@ fn run_socket_stop(ending: Ending) {
         client_address: SocketAddrV4::new(LOOPBACK, port),
         peers: &peers,
         endpoints: [Peer(SocketAddr::V4(location)), Peer(SocketAddr::V4(file))],
-        model: Models::with_file_address(LOOPBACK).unwrap(),
+        model: trial.models(LOOPBACK),
         clock: &clock,
         ending,
         device_requested_read: read.clone(),
         waits: 0,
+        warm_count,
         queued_inputs: 0,
         callback_reads: 0,
         callback_answers: 0,
         completion_reads: 0,
     };
-    let device = socket_device(ending, read, port);
-
-    let now = clock.sample().unwrap();
-    let limit = SendLimit::new(
-        location,
-        file,
-        now.boot.checked_add(Duration::from_secs(50)).unwrap(),
-        now.boot.checked_add(Duration::from_secs(80)).unwrap(),
-        now,
-        &UnexpectedCutoff,
-    )
-    .unwrap();
+    let device = socket_device(ending, trial, read, port);
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
     let cell = CellName::new(b"model.invalid").unwrap();
     let random = SeededRng::new(9);
     with_owner(script, &cell, &clock, &random, |owner| {
-        let mut owner = owner
-            .with_send_limit(limit)
+        let owner = owner
+            .with_send_limit(limit(&clock, [location, file]))
             .with_idle_service(clock.stop.clone())
             .unwrap();
         let config = config(UID, VOLUME.as_bytes(), LOOPBACK, &[LOOPBACK], true);
-        let runner = start(&mut owner, config, None, &random).unwrap();
+        let (mut owner, storage) = prepare(owner, &account).unwrap();
+        let runner = trial.start(&mut owner, config, &random);
         let sends_before = clock.sends.load(Ordering::Relaxed);
-        let ended = run_idle(&device, runner, |script| {
-            assert_eq!(script.callback_reads, 1);
-            assert_eq!(
-                script.callback_answers,
-                usize::from(script.ending == Ending::Refresh),
-                "callback answer after fresh evidence was not observed"
-            );
-            assert_eq!(
-                script.completion_reads,
-                usize::from(script.ending == Ending::ReadSignal)
-            );
-            script.client.close();
-        })
+        let ended = run_idle_prepared(
+            &device,
+            runner,
+            |script| {
+                assert_eq!(script.callback_reads, 1);
+                assert_eq!(
+                    script.callback_answers,
+                    usize::from(script.ending == Ending::Refresh),
+                    "callback answer after fresh evidence was not observed"
+                );
+                assert_eq!(
+                    script.completion_reads,
+                    usize::from(script.ending == Ending::ReadSignal)
+                );
+                script.client.close();
+            },
+            storage,
+        )
         .unwrap();
         assert!(ended.stopped.closing_clean);
         assert!(ended.writes_accepted);
@@ -428,7 +441,7 @@ fn run_socket_stop(ending: Ending) {
     .unwrap();
     let writes = lock(&device.writes);
     match ending {
-        Ending::IdleSignal | Ending::Refresh => assert_eq!(writes.len(), 1),
+        Ending::IdleSignal | Ending::Refresh => assert_eq!(writes.len(), warm_count + 1),
         Ending::Destroy => assert_reply(&writes, 2, 0, &[]),
         Ending::ReadSignal => assert_reply(&writes, 4, -4, &[]),
     }
@@ -436,20 +449,28 @@ fn run_socket_stop(ending: Ending) {
 
 #[test]
 fn f97a_idle_stop_purges_the_callback_and_closes_the_socket() {
-    run_socket_stop(Ending::IdleSignal);
+    for trial in TRIALS {
+        run_socket_stop(Ending::IdleSignal, trial);
+    }
 }
 
 #[test]
 fn f97a_read_stop_purges_a_callback_and_completion_ack() {
-    run_socket_stop(Ending::ReadSignal);
+    for trial in TRIALS {
+        run_socket_stop(Ending::ReadSignal, trial);
+    }
 }
 
 #[test]
 fn f97h_destroy_closes_the_socket_before_the_device_reply() {
-    run_socket_stop(Ending::Destroy);
+    for trial in TRIALS {
+        run_socket_stop(Ending::Destroy, trial);
+    }
 }
 
 #[test]
 fn f97h_fresh_evidence_sends_the_callback_held_before_destroy() {
-    run_socket_stop(Ending::Refresh);
+    for trial in TRIALS {
+        run_socket_stop(Ending::Refresh, trial);
+    }
 }

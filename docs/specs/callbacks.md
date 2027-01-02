@@ -879,34 +879,37 @@ a point says otherwise: no admissible document gives them (section 12,
 "What was not used"). The capture-backed revision fills them in from raw
 bytes, varying one input at a time (section 13, Q1).
 
-1. **CallBack's arguments** name the files invalidated and carry one
-   callback promise record for each `[K3 §3.1: UNVERIFIED]`. That the
-   files are named by a list of file ids, beside a list of the promise
-   records, is IronAFS's reading, MISSING until a capture shows it (Q1);
-   so is whether the two lists must have equal lengths.
+1. **CallBack's arguments.** CB4's decoded 204s each name one object
+   or volume tuple `[CB4 §12.1: OBSERVED]`. The two-list layout and
+   the one-promise-record-per-file lead `[K3 §3.1: UNVERIFIED]` still
+   need raw layout evidence (Q1).
    - **File id:** as the VL and FS read specification decodes it (#65,
      its 5.1.3, point 1): a volume id, a vnode number and a uniquifier,
-     each in its own type `[ADR 0004 N38.2: Firm]`. How a break names a
-     whole volume rather than one file is MISSING (Q1); 5.4, point 6,
-     says how IronAFS reads a break on a volume it holds a whole-volume
-     promise for.
+     each in its own type `[ADR 0004 N38.2: Firm]`. Both sampled
+     releases named a read-only volume release by its volume id and
+     zero vnode and uniquifier `[CB4 §12.1: OBSERVED]`. Other uses of
+     this tuple are open (Q1). See 5.4, point 6, for how IronAFS handles
+     a break on a volume for which it holds a whole-volume promise.
    - **Promise records in a break:** decoded for their bounds only; no
      value is used `[OWN]`. A break can only suspend (C24, point 2; C31's
      table), so nothing a break carries can grant, extend or shorten a
      promise, and reading a value would be a use with no effect allowed.
-2. **The promise record in a fileserver's reply** (handed here unread by
-   #65): three words, the promise's expiry and two further values
-   `[K3 §3.1: UNVERIFIED]`. IronAFS reads the expiry (5.1.4) and records
-   the other two words unread. Which values of the other two words mean
-   that no promise was granted, or a promise of a different scope, is
-   MISSING (Q1): until the capture-backed revision settles it, no code
-   treats any reply as granting a promise (C6, point 4).
+2. **The promise record in a fileserver's reply** (handed here unread
+   by #65): the sampled anonymous status and whole-directory replies
+   carried three words with w0 = 1, w2 = 2 and w1 values that fit spans
+   in seconds (5.1.4) `[CB4 §12.1: OBSERVED]`. Both exact-object and
+   volume breaks followed this pair of outer words. Their meanings and
+   other values remain open (Q1). A qualified decoder reads the expiry
+   and keeps the other words raw. Until qualification, no code treats
+   a reply as granting a promise (C6, point 4).
 3. **A read-only volume's promise** covers the whole volume, not one
    file, and any update to the replica breaks it for the whole volume
    `[K3 §4.5: UNVERIFIED]`. So a promise granted for a file in a
    read-only or backup volume is held as a promise on the volume (5.4,
    point 6) `[OWN]`, until a capture shows a server granting per-file
-   promises there (Q1).
+   promises there (Q1). The read-only release in each CB4 recording
+   drew a volume tuple applicable to the watched root, directory and
+   child `[CB4 §12.1: OBSERVED]`.
 4. **The reset procedures' arguments** are never read `[OWN]`. A reset's
    effect depends only on its procedure number and the call's source
    (C31's table, row 3; C31, point 3): an identity a reset might carry
@@ -926,7 +929,7 @@ takes this row (C38, point 2).
 
 | Field | Direction | Width | Signedness | Epoch | Boundary and refusal |
 |---|---|---|---|---|---|
-| a promise's expiry, in a fileserver's reply (5.1.3, point 2) | in | MISSING (Q1) | MISSING (Q1) | MISSING: whether it is a duration or a time on the server's clock (Q1) | `[OWN]`: a value that converts to a lifetime of 0 or less grants no promise; a lifetime above `cb.promise.lifetime_max` is cut to it; the lifetime is counted from when the request was sent, on the boot clock `[ADR 0004 C26.2: Working]`. A value the conversion cannot represent grants no promise |
+| a promise's expiry, in a fileserver's reply (5.1.3, point 2; WT3) | in | w1, one 32-bit word in the three-word record ([VL/FS §12.1, L6](vl-fs-read.md#121-observed-behaviour), OBSERVED) | MISSING (Q1) | Fits a span in whole seconds for the CB4 forms and sample bounds `[CB4 §12.1: OBSERVED]`. Exact expiry remains open (Q1). | `[OWN]`: a value that converts to a lifetime of 0 or less grants no promise; a lifetime above `cb.promise.lifetime_max` is cut to it; the lifetime is counted from when the request was sent, on the boot clock `[ADR 0004 C26.2: Working]`. A value the conversion cannot represent grants no promise |
 
 For the combined trial’s span and cap, see
 [ADR 0022 gate 2](../adr/0022-kept-directory-names.md#gates).
@@ -1025,7 +1028,8 @@ and nothing from the request is used beyond what the outcome names
    could be and their cells. An unmatched address selects all cells and
    server scopes for the named ids (C31, row 2). A vnode of 0 or a
    matching whole-volume promise selects the volume's records instead
-   `[OWN]`; whether servers send vnode 0 is MISSING (Q1).
+   `[OWN]`. CB4 observed zero vnode and uniquifier on read-only volume
+   release `[CB4 §12.1: OBSERVED]`. Other cases remain open (Q1).
    A missing node does not hide a fence record. Nodes and presentations
    are used only to notify affected aliases after recording the change.
    A true fence miss counts `break_unknown_fid` and creates nothing.
@@ -2297,6 +2301,7 @@ This specification's own choices:
 | CB1 | OBSERVED | Reduced client-side stock callback records from the 2026-12-26 UTC closed-lab campaign, windows 002–004, procedure counts and 65538 word classes (12.1 below) | 5.1, 5.5, 10.5, 12.1, 13 |
 | CB2 | OBSERVED | Program's comparison of the prototype's identity answers in the two answer runs of [rx.md](rx.md), 12.1, SR5, 2026-12-26 UTC (12.1 below) | 5.1, 5.5, 9, 10.1, 12.1, 13 |
 | CB3 | OBSERVED | Maintainer's [observe-1 lab record](../reviews/2026-12-28-observe-1.md), 2026-12-28, reduced promise and callback records (12.1 below) | 5.8, 12.1, 13 |
+| CB4 | OBSERVED | [Directory promise measurement](../reviews/2026-12-31-41-promise-measurement.md), 2026-12-31 UTC, reduced grant, break and clock tables (12.1 below) | 5.1.3, 5.1.4, 5.4, 12.1, 13 |
 | O | OWN | every point tagged `[OWN]`, with its reason in place | 5, 6, 7 |
 
 **What was not used.** No source code, test data, interface definition
@@ -2379,6 +2384,15 @@ the five recording windows.
 | Later contact after loss | About 1 s after the last packet of the first three breaks, while all three changing commands still ran and before the fourth filtered 204 call, the same server answered nine 65536 calls without a reset or whole-call abort. After the commands ended, two fresh steps failed. Somewhere in the `lost` recording the server refused one 132 with 4294967295. The stock client read old contents at 1.05 s and 11.06 s after the write command ended. The server sent 65538 and then 213 at 19.15 s after the end, 33.17 s after the start, between recorded client steps. The trigger is unknown. From the fresh step at 21.07 s after the end, after four good answers, all eleven reads before the filter was removed showed the new contents. The one read after the filter was removed also showed the new contents. `[CB3 §12.1: OBSERVED]` |
 | Planned restart | For 40.1 s after the restart, the server sent nothing to the idle client. The cached read sent no RPC. At the next call the server sent 65538 before completing its reply. A later change with a promise held from before the restart drew a 204. No 213 reset was recorded after the restart. `[CB3 §12.1: OBSERVED]` |
 
+**CB4. Directory promises.** One anonymous standard Linux client,
+one location host and one fileserver, with one run per case on
+1.8.16.1-1 and 1.8.13.2-1. See the
+[measurement and tables](../reviews/2026-12-31-41-promise-measurement.md).
+
+| Case | Evidence |
+|---|---|
+| CB4 promises and breaks | Anonymous status (132) and whole-directory fetch (65537) replies had w0 = 1 and w2 = 2. All 42 fetches returned 2,048 of 2,048 octets at offset zero. W1 fit spans of 14,440–14,503 s on read/write volumes and 7,207–7,319 s on the read-only volume on 1.8.16.1-1, and 14,424–14,522 s and 7,256–7,312 s respectively on 1.8.13.2-1. Object and ACL breaks named the changed object. The read-only write drew no applicable break for the watched child through the release cutoff. Each release break named a volume tuple with zero vnode and uniquifier. Both releases broke a directory promise after a forward step larger than its stated length. No grant younger than 30 s was live at either step. `[CB4 §12.1: OBSERVED]` |
+
 The capture-backed revision records the remaining layouts (#51).
 The test-cell revision records TC1 to TC5 (#47) with
 synthetic cell names, users, keys and data. Use raw bytes first and a
@@ -2422,8 +2436,11 @@ release, date, scenario and evidence label EXECUTED.
   file and a break on a directory must count as a possible rights change
   for its files.
 
-  [ADR 0022 gate 2](../adr/0022-kept-directory-names.md#gates) sets the
-  combined trial’s promise measurements. The rest of Q1 keeps its scope.
+  CB4 shows the sampled word values, exact-object and release tuples
+  and post-step notification on both releases `[CB4 §12.1: OBSERVED]`.
+  See the [measurement's gate table](../reviews/2026-12-31-41-promise-measurement.md#gate-2-sentence-by-sentence)
+  for the remaining [ADR 0022 gate 2](../adr/0022-kept-directory-names.md#gates)
+  evidence.
 
   Still measure these cases.
 
@@ -2432,20 +2449,21 @@ release, date, scenario and evidence label EXECUTED.
     row 5, use successful keepalives across supported server releases,
     authenticated and anonymous modes and callback paths. Cover both
     locally dropped breaks and breaks dropped before Rx.
-  - Object identity, multi-object break list lengths and fields (w1 > 1),
-    whether zero w3 and w4 name a whole volume and occur outside release,
+  - Break tuple identity in other cases, multi-object break list lengths
+    and fields (w1 > 1), whether zero w3 and w4 occur outside release,
     and the meaning of the nine-word break fields (w5 = 1, w6 = 1,
     w7 = 0, w8 = 3).
-  - Promise scope, w0 and w2 of a promise, and its expiry boundary.
+  - Promise scope beyond CB4's cases, the meanings and other values
+    of w0 and w2, and the expiry boundary.
   - High break rates for Q4 and writer delays for ADR 0015 row 7 across
     silent client states, address changes, authenticated mode and server
     releases.
   - Callbacks with file and directory promises held through a server
-    crash, volume offline, volume move, volume release, volume removal
-    and restore.
+    crash, volume offline, volume move, volume release outside CB4's
+    tested case, volume removal and restore.
 
-  Repeat the volume release and run these measurements on a second
-  server release. The other allowlisted arguments and results still wait.
+  Run the remaining cases on both server releases. The other allowlisted
+  arguments and results still wait.
   Codecs wait for their evidence. Admission waits for
   [ADR 0015](../adr/0015-callback-admission.md).
 - **Q2. The pending entries and the test cell** (#47). TC1 to TC5. Until

@@ -14,7 +14,7 @@ use ironafs_time::{BootInstant, Doubt, Stamp, WatchRef};
 use super::{Callbacks, Owner, SECOND};
 use crate::Datagram;
 
-/// Why the mount owner must stop. Terminal causes prohibit a device reply.
+/// Why the mount owner must stop. Only idle-service terminal stops prohibit a device reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwnerStop {
     /// A full sample or clock wait failed.
@@ -23,6 +23,8 @@ pub enum OwnerStop {
     CountExhausted,
     /// The admission period cannot advance.
     PeriodExhausted,
+    /// The local network generation cannot advance.
+    NetworkExhausted,
     /// The endpoint would have to change.
     Rebind,
     /// The stop watch fired.
@@ -36,12 +38,16 @@ pub enum OwnerStop {
 }
 
 impl OwnerStop {
-    /// Whether the serving process must discard even an owed error.
+    /// Whether an idle-service stop must discard any owed device reply.
     #[must_use]
     pub const fn terminal(self) -> bool {
         matches!(
             self,
-            Self::ClockFailed | Self::CountExhausted | Self::PeriodExhausted | Self::Rebind
+            Self::ClockFailed
+                | Self::CountExhausted
+                | Self::PeriodExhausted
+                | Self::NetworkExhausted
+                | Self::Rebind
         )
     }
 }
@@ -133,10 +139,11 @@ impl Idle {
 }
 
 impl<D> Owner<'_, D> {
-    /// The first cause at the highest observed rank, including the stop watch.
+    /// The idle service's first cause at the highest rank, including its stop watch.
+    /// A terminal cause prohibits a device reply only with idle service.
     #[must_use]
     pub fn stopped(&self) -> Option<OwnerStop> {
-        self.idle.as_ref()?.stopped()
+        self.idle.as_ref().and_then(Idle::stopped)
     }
 
     /// Distinguishes a stop from a fault reported by the deadline helper.
@@ -169,9 +176,15 @@ impl<D> Owner<'_, D> {
         }
         if matches!(
             cause,
-            OwnerStop::ClockFailed | OwnerStop::CountExhausted | OwnerStop::PeriodExhausted
+            OwnerStop::ClockFailed
+                | OwnerStop::CountExhausted
+                | OwnerStop::PeriodExhausted
+                | OwnerStop::NetworkExhausted
         ) {
             self.veto = true;
+        }
+        if previous.is_none() {
+            self.close_routes();
         }
         previous.is_none()
     }
@@ -192,13 +205,6 @@ impl<D> Owner<'_, D> {
         }
     }
 
-    /// Records an observed local address or route change.
-    pub fn network_changed(&mut self) {
-        if self.stopped().is_none() {
-            self.idle_change();
-        }
-    }
-
     pub(super) fn ready_at(&self, now: Stamp) -> bool {
         self.idle.as_ref().is_none_or(|idle| idle.fresh(now))
     }
@@ -215,6 +221,17 @@ impl<D> Owner<'_, D> {
 }
 
 impl<D: Datagram> Owner<'_, D> {
+    /// Records an observed local address or route change.
+    pub fn network_changed(&mut self) {
+        if advance(&mut self.network).is_none() {
+            self.veto = true;
+            self.latch(OwnerStop::NetworkExhausted);
+            self.cancel_pending_call();
+        } else if self.stopped().is_none() {
+            self.idle_change();
+        }
+    }
+
     /// Selects connection-based service at endpoint creation. If configured,
     /// the lab cutoff applies during setup in either builder order.
     ///
@@ -287,11 +304,15 @@ impl<D: Datagram> Owner<'_, D> {
             return false;
         };
         self.latch(cause);
+        self.cancel_pending_call();
+        true
+    }
+
+    fn cancel_pending_call(&mut self) {
         if let Some(call) = &self.active
             && call.outcome.is_none()
         {
             self.step_machine(Input::Cancel(call.id), None);
         }
-        true
     }
 }

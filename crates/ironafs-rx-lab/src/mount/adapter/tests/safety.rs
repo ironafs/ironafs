@@ -359,8 +359,14 @@ fn wire_safety(case: NetworkCase, stop_cause: StopCause, error: i32, answered: b
             .with_idle_service(stop)
             .unwrap();
         let (mut owner, storage) = prepare(owner, &account).unwrap();
-        let runner =
-            start_with_cancel(&mut owner, model_config(UID), None, &random, cancel).unwrap();
+        let runner = start_with_cancel(
+            &mut owner,
+            model_config(UID),
+            MountRoutes::Fresh(None),
+            &random,
+            cancel,
+        )
+        .unwrap();
         let ordinary = account
             .reserve(account.ceiling() - account.reserved())
             .unwrap();

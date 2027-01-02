@@ -1215,10 +1215,11 @@ encoding is the simulator's specification's.
    interrupted sends and ACKs.
 
    Each row gives the refusals for that action. FS means fileserver
-   only. The lasting veto covers failed closing (point 5) and exhausted
-   count or period ([callbacks.md](callbacks.md#511-framing-and-registration),
-   5.1.1, point 2). Check N7 on the inputs in force and, after open, the
-   connection's permit and endpoint generation. For an incoming reply
+   only. The lasting veto covers failed closing (point 5) and exhaustion
+   of the count or period ([callbacks.md](callbacks.md#511-framing-and-registration),
+   5.1.1, point 2) or network generation (first mount 5.10, point 3).
+   Check N7 on the inputs in force and, after open, the connection's
+   permit and endpoint generation. For an incoming reply
    use its outgoing sponsor, or its eligible fileserver connection
    when servicing calls while idle (Rx 5.10, point 11). For publication
    check every ticket of the request. For a local kept page use the

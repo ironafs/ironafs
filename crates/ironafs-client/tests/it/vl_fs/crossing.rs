@@ -3,7 +3,72 @@
 
 //! Two-volume fixtures shared by runner and claim tests.
 
+use super::super::client::{Cutoff, MountConfig, Owner, SendLimit};
 use super::*;
+use ironafs_time::{BootInstant, Clock};
+use ironafs_vfs::{BindingId, ContextId, CredentialGeneration};
+use std::net::SocketAddrV4;
+
+pub(crate) const NAMES: &[&str] = &["vol.only1", "vol.only2"];
+pub(crate) const ROOM: usize = 96 << 20;
+// Independent expectation from the listing workspace in the byte account.
+pub(crate) const FRESH: usize = 2_440_344;
+
+pub(crate) fn trial_config(volume: &[u8], binding: BindingId) -> MountConfig<'_> {
+    MountConfig {
+        volume,
+        location: VL,
+        location_loopback_only: false,
+        file_addresses: &[FILE],
+        binding,
+        context: ContextId(1),
+        generation: CredentialGeneration(1),
+        permitted_uid: 1000,
+    }
+}
+
+pub(crate) fn trial_owner<'a>(
+    owner: Owner<'a, Script>,
+    time: &Time,
+    account: &'a ironafs_budget::Account,
+    cutoff: &'a dyn Cutoff,
+) -> Owner<'a, Script> {
+    sending_owner(owner, time, cutoff)
+        .with_idle_service(Arc::new(Flag::default()))
+        .unwrap()
+        .with_safety(account)
+        .unwrap()
+}
+
+pub(crate) fn sending_owner<'a>(
+    owner: Owner<'a, Script>,
+    time: &Time,
+    cutoff: &'a dyn Cutoff,
+) -> Owner<'a, Script> {
+    owner.with_send_limit(send_limit(
+        time,
+        cutoff,
+        BootInstant::from_nanos(300_000_000_000),
+        BootInstant::from_nanos(310_000_000_000),
+    ))
+}
+
+pub(crate) fn send_limit<'a>(
+    time: &Time,
+    cutoff: &'a dyn Cutoff,
+    mark: BootInstant,
+    end: BootInstant,
+) -> SendLimit<'a> {
+    SendLimit::new(
+        SocketAddrV4::new(VL, 7003),
+        SocketAddrV4::new(FILE, 7000),
+        mark,
+        end,
+        time.sample().unwrap(),
+        cutoff,
+    )
+    .unwrap()
+}
 
 pub(crate) const DEPTH: usize = 32;
 

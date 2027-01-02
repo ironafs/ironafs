@@ -3,23 +3,32 @@
 
 //! Independent ticket failures that cannot be isolated on the wire.
 
-use core::time::Duration;
+use core::{net::SocketAddrV4, time::Duration};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ironafs_proto::VolumeId;
-use ironafs_rx::{NotSentCause, Peer, machine::CallId};
+use ironafs_rx::{NotSentCause, machine::CallId};
 use ironafs_test_support::Flag;
 use ironafs_time::{
     AwakeInstant, BootInstant, Clock, ClockError, Deadline, Stamp, Waited, WallTime, Watch,
 };
 
-use super::{PublicationEnd, PublishError, Ticket};
+use super::{PublicationEnd, PublishError, Ticket, TicketLink};
 use crate::{
     Server,
-    owner::tests::{Site, open},
+    owner::{
+        ipv4_peer,
+        tests::{Site, open},
+    },
 };
 
 mod wait_read;
+
+impl Ticket {
+    pub(crate) fn test_previous_period(&mut self) {
+        self.fileserver_fence.as_mut().unwrap().1 -= 1;
+    }
+}
 
 #[test]
 fn publication_checks_every_ticket_including_the_middle() {
@@ -40,13 +49,14 @@ fn publication_checks_every_ticket_including_the_middle() {
     ]
     .map(|(call, planned_from)| Ticket {
         owner: owner.identity.clone(),
-        wire: owner.links.get(&connection).copied().unwrap().wire,
+        wire: TicketLink::new(owner.links.get(&connection).unwrap().wire).unwrap(),
         server: Server::File,
         volume: None,
         resolved: None,
         call: CallId(call),
         planned_from: planned_from.map(CallId),
         fileserver_fence: Some((owner.count, owner.period)),
+        first_send: None,
         deadline,
     });
     let cancel = Flag::default();
@@ -94,7 +104,7 @@ fn publication_checks_every_ticket_including_the_middle() {
     let mut wrong_call = tickets[..4].to_vec();
     wrong_call[3].planned_from = Some(tickets[0].call);
     let mut wrong_connection = tickets[..2].to_vec();
-    wrong_connection[1].wire = owner.links.get(&other).copied().unwrap().wire;
+    wrong_connection[1].wire = TicketLink::new(owner.links.get(&other).unwrap().wire).unwrap();
     for (proofs, case) in [
         (&tickets[1..2], "leading data"),
         (&wrong_call, "data planned by an earlier status"),
@@ -181,7 +191,7 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
     let deadline = site.read(vl, Server::Location, length).deadline;
     let location = owner.links.get(&vl).copied().unwrap().wire;
     let file = owner.links.get(&fs).copied().unwrap().wire;
-    let endpoint = Some(file.peer);
+    let endpoint = ipv4_peer(file.peer);
     let tickets = [
         (location, Server::Location, 1, None, Some(volume), None),
         (location, Server::Location, 2, Some(1), None, endpoint),
@@ -190,13 +200,14 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
     ]
     .map(|(wire, server, call, plan, volume, resolved)| Ticket {
         owner: owner.identity.clone(),
-        wire,
+        wire: TicketLink::new(wire).unwrap(),
         server,
         volume,
         resolved,
         call: CallId(call),
         planned_from: plan.map(CallId),
         fileserver_fence: (server == Server::File).then_some((0, 0)),
+        first_send: None,
         deadline,
     });
     let cancel = Flag::default();
@@ -222,7 +233,7 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
         |tickets: &mut [Ticket; 4]| tickets[2].volume = Some(VolumeId(901)),
         |tickets: &mut [Ticket; 4]| tickets[3].volume = Some(VolumeId(901)),
         |tickets: &mut [Ticket; 4]| {
-            tickets[1].resolved = Some(Peer(([192, 0, 2, 19], 7000).into()));
+            tickets[1].resolved = Some(SocketAddrV4::new([192, 0, 2, 19].into(), 7000));
         },
     ] {
         let mut wrong = tickets.clone();
@@ -230,7 +241,7 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
         assert_eq!(publish(&wrong), Err(PublishError::Stale));
     }
     let mut other_connection = tickets.clone();
-    other_connection[1].wire = other_wire;
+    other_connection[1].wire = TicketLink::new(other_wire).unwrap();
     assert_eq!(publish(&other_connection), Err(PublishError::Stale));
     assert_eq!(publish(&tickets[1..]), Err(PublishError::Stale));
     assert_eq!(publish(&tickets[2..]), Err(PublishError::Stale));
@@ -466,4 +477,46 @@ fn rejected_wait_construction_starts_callback_recovery_at_its_stamp() {
     // Recovery ending at 12.1 s would have used the later owner sample.
     assert_eq!(owner.acceptor.due().0, None);
     assert!(owner.stopped().is_none());
+}
+
+fn location_ticket() -> Ticket {
+    let site = Site::new();
+    let mut owner = site.owner();
+    let connection = open(&mut owner, Server::Location);
+    owner
+        .begin(site.read(connection, Server::Location, Duration::from_secs(2)))
+        .unwrap();
+    owner.make_ticket(owner.active.as_ref().unwrap()).unwrap()
+}
+
+#[test]
+fn ticket_binding_checks_each_compact_wire_field() {
+    let ticket = location_ticket();
+    for change in [
+        |link: &mut TicketLink| link.handle.0 += 1,
+        |link: &mut TicketLink| link.local.1.0 += 1,
+        |link: &mut TicketLink| link.peer.set_ip([127, 0, 0, 2].into()),
+        |link: &mut TicketLink| link.peer.set_port(link.peer.port() + 1),
+        |link: &mut TicketLink| link.service.0 += 1,
+        |link: &mut TicketLink| link.permit += 1,
+    ] {
+        let mut other = ticket.clone();
+        change(&mut other.wire);
+        assert!(!ticket.binds(&other));
+    }
+}
+
+#[test]
+fn ticket_resolution_refuses_ipv6_without_discarding_an_existing_peer() {
+    let mut ticket = location_ticket();
+    let peer = ticket.peer();
+    ticket.record_resolution(Some(peer)).unwrap();
+    let ipv6 = ironafs_rx::Peer((core::net::Ipv6Addr::LOCALHOST, 7000).into());
+    assert_eq!(
+        ticket.record_resolution(Some(ipv6)),
+        Err(NotSentCause::Admission)
+    );
+    assert_eq!(ticket.resolved(), Some(peer));
+    ticket.record_resolution(None).unwrap();
+    assert_eq!(ticket.resolved(), None);
 }

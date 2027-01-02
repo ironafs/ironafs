@@ -247,7 +247,7 @@ fn list(
     let context = Context {
         cell: &plan.cell,
         protocol: Protocol::Afs3,
-        configuration: 1,
+        configuration: 1_u128.to_be_bytes(),
         credential: (1, 1),
     };
     // No setting is given, so the specified defaults hold: anonymous access

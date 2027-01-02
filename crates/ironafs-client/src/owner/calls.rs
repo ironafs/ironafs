@@ -3,11 +3,11 @@
 
 //! Admission, call verdicts and request-local use of fileserver replies.
 
-use core::{fmt, time::Duration};
+use core::{fmt, net::SocketAddrV4, time::Duration};
 
 use ironafs_proto::VolumeId;
 use ironafs_rx::{
-    ConnId, NoReplyCause, NotSentCause, Peer, Reply, RpcError,
+    ConnId, NoReplyCause, NotSentCause, Peer, Reply, RpcError, ServiceId,
     machine::{
         CallId, Failure, Input, Local, Open, Outcome, READ_BATCH, Start, deadline_failure,
         remaining,
@@ -18,7 +18,7 @@ use ironafs_time::{
     AwakeInstant, BootInstant, ClockKind, Deadline, Stamp, Waited, Watch, WatchRef,
 };
 
-use super::{Connection, Owner, kinds::KindHandOff};
+use super::{Connection, Owner, ipv4_peer, kinds::KindHandOff, peer_identity};
 use crate::{Context, Datagram, Io, Server, WaitRead};
 
 pub(super) const DRAIN_LIMIT: usize = 1_024;
@@ -47,37 +47,105 @@ pub struct Call<'a> {
     pub planning: Option<&'a Ticket>,
 }
 
+/// The direct owner qualifies only IPv4 links. Keep the same wire
+/// identities in the crossing proof in their IPv4-sized representation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TicketLink {
+    handle: ConnId,
+    local: Local,
+    peer: SocketAddrV4,
+    service: ServiceId,
+    permit: u64,
+}
+
+impl TicketLink {
+    fn new(wire: Open) -> Option<Self> {
+        Some(Self {
+            handle: wire.handle,
+            local: wire.local,
+            peer: ipv4_peer(wire.peer)?,
+            service: wire.service,
+            permit: wire.permit,
+        })
+    }
+
+    fn open(self) -> Open {
+        Open {
+            handle: self.handle,
+            local: self.local,
+            peer: Peer(self.peer.into()),
+            service: self.service,
+            permit: self.permit,
+        }
+    }
+}
+
 /// A fenced proof of when a result was fetched.
 #[derive(Clone)]
 pub struct Ticket {
     owner: std::sync::Arc<()>,
-    wire: Open,
+    wire: TicketLink,
     pub(super) server: Server,
     pub(super) volume: Option<VolumeId>,
-    pub(super) resolved: Option<Peer>,
+    resolved: Option<SocketAddrV4>,
     pub(super) call: CallId,
     pub(super) planned_from: Option<CallId>,
     fileserver_fence: Option<(u64, u64)>,
+    first_send: Option<(Stamp, u64)>,
     pub(super) deadline: Deadline,
 }
 
 impl Ticket {
+    pub(super) fn location_call(&self, owner: u64) -> Option<ironafs_cache::routes::LocationCall> {
+        use ironafs_cache::proof::{LinkIdentity, TicketIdentity};
+        let (stamp, network) = self.first_send?;
+        Some(ironafs_cache::routes::LocationCall {
+            first_sent: Some(stamp),
+            network,
+            ticket: TicketIdentity {
+                owner,
+                endpoint: self.wire.local.1.0,
+                link: LinkIdentity {
+                    connection: self.wire.handle.0,
+                    permit: self.wire.permit,
+                    peer: peer_identity(self.wire.peer),
+                },
+                call: self.call.0,
+            },
+        })
+    }
+
+    pub(super) fn record_first_send(&mut self, stamp: Stamp, network: u64) {
+        self.first_send = Some((stamp, network));
+    }
+
     pub(super) const fn connection(&self) -> ConnId {
         self.wire.handle
     }
 
-    pub(super) const fn peer(&self) -> ironafs_rx::Peer {
-        self.wire.peer
+    pub(super) fn peer(&self) -> Peer {
+        Peer(self.wire.peer.into())
+    }
+
+    pub(super) fn record_resolution(&mut self, peer: Option<Peer>) -> Result<(), NotSentCause> {
+        self.resolved = peer
+            .map(|peer| ipv4_peer(peer).ok_or(NotSentCause::Admission))
+            .transpose()?;
+        Ok(())
+    }
+
+    pub(super) fn resolved(&self) -> Option<Peer> {
+        self.resolved.map(|peer| Peer(peer.into()))
+    }
+
+    pub(super) fn same_send(&self, other: &Self) -> bool {
+        self.first_send == other.first_send
     }
 
     pub(super) fn binds(&self, other: &Self) -> bool {
         self.call == other.call
             && self.planned_from == other.planned_from
-            && self.wire.handle == other.wire.handle
-            && self.wire.local == other.wire.local
-            && self.wire.peer == other.wire.peer
-            && self.wire.service == other.wire.service
-            && self.wire.permit == other.wire.permit
+            && self.wire == other.wire
             && self.server == other.server
             && self.deadline == other.deadline
             && self.volume == other.volume
@@ -131,14 +199,14 @@ pub(super) enum PublicationEnd {
 pub(super) enum ListingFence<'a> {
     Legacy(&'a [Ticket]),
     Checked(&'a [Ticket]),
-    /// The startup binding root can repeat after a first-contact reset.
-    FirstRoot(&'a [Ticket]),
+    /// The binding root and single-name trial statuses can repeat behind the prefix fence.
+    RetryChecked(&'a [Ticket]),
 }
 
 impl<'a> ListingFence<'a> {
     fn earlier(self) -> &'a [Ticket] {
         match self {
-            Self::Legacy(tickets) | Self::Checked(tickets) | Self::FirstRoot(tickets) => tickets,
+            Self::Legacy(tickets) | Self::Checked(tickets) | Self::RetryChecked(tickets) => tickets,
         }
     }
 }
@@ -162,6 +230,11 @@ pub(super) struct Active<'a> {
 }
 
 impl Active<'_> {
+    /// Only the outcome of this attempt counts, even after a crossed reply.
+    pub(super) fn must_retire(&self, outcome: &Outcome, bad_reply: bool) -> bool {
+        bad_reply || self.handed && matches!(outcome, Outcome::Failed(..))
+    }
+
     pub(super) fn refusal(&self) -> Option<&CallError> {
         self.refusal.as_ref()
     }
@@ -307,7 +380,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.stage(notice, now);
         let _ = self.acceptor.tick(now);
         if !self.machine.is_open(handle) {
-            self.links.remove(&handle);
+            if self.deferred_file_retirement == Some(handle) {
+                self.deferred_file_retirement = None;
+            }
+            if self.links.remove(&handle).is_some() {
+                self.retire_route(handle);
+            }
             self.refuse_ready(handle, now);
         }
     }
@@ -333,14 +411,18 @@ impl<'a, D: Datagram> Owner<'a, D> {
         let verdict = self.verdict(&call, &outcome, fence.earlier());
         let bad_discard = verdict.is_err()
             && matches!(&outcome, Outcome::Completed(reply) if !fits(&reply.bytes));
-        if matches!(fence, ListingFence::Legacy(_) | ListingFence::FirstRoot(_))
+        if matches!(
+            fence,
+            ListingFence::Legacy(_) | ListingFence::RetryChecked(_)
+        ) && !self.route_vetoed(call.id)
+            && matches!(outcome, Outcome::Completed(_))
             && !bad_discard
             && matches!(verdict, Err(CallError::Stale))
             && call.planning.is_none()
             && !call.retried
             && call.ticket.is_some()
         {
-            if let ListingFence::FirstRoot(earlier) = fence
+            if let ListingFence::RetryChecked(earlier) = fence
                 && let Err(error) = self.crossing_fence(earlier, call.cancel.as_ref())
             {
                 return Some(Err(match error {
@@ -361,8 +443,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 Err(_) => return Some(Err(CallError::Stale)),
             }
         }
-        if let Err(error) = &verdict {
-            self.retire_refused_call(&call, &outcome, error, bad_discard);
+        if call.must_retire(&outcome, bad_discard) {
+            let _ = self.retire(call.link.wire.handle);
         }
         Some(verdict.and_then(|()| match outcome {
             Outcome::Completed(reply) => Ok(ResultReply {
@@ -373,22 +455,6 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }))
     }
 
-    pub(super) fn retire_refused_call(
-        &mut self,
-        call: &Active<'_>,
-        outcome: &Outcome,
-        error: &CallError,
-        bad_discard: bool,
-    ) {
-        if bad_discard
-            || (call.handed
-                && matches!(outcome, Outcome::Failed(..))
-                && matches!(error, CallError::Rpc(RpcError::NoReply(_))))
-        {
-            let _ = self.retire(call.link.wire.handle);
-        }
-    }
-
     fn verdict(
         &mut self,
         call: &Active<'_>,
@@ -396,7 +462,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
         earlier: &[Ticket],
     ) -> Result<(), CallError> {
         let handed = call.handed || call.retried;
-        let stale = matches!(call.refusal, Some(CallError::Stale));
+        let stale = matches!(call.refusal, Some(CallError::Stale))
+            || self.route_vetoed(call.id)
+                && matches!(
+                    outcome,
+                    Outcome::Failed(Failure::Cancelled, _) | Outcome::Completed(_)
+                );
         if let Outcome::Failed(failure, sent) = outcome
             && !stale
         {
@@ -439,7 +510,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
         match outcome {
             Outcome::Completed(_) => {
                 for ticket in call.ticket.iter().chain(&call.planning) {
-                    self.fence_ticket(ticket).map_err(|_| CallError::Stale)?;
+                    self.check_fresh(ticket, Some(now))
+                        .map_err(|_| CallError::Stale)?;
                 }
                 Ok(())
             }
@@ -561,7 +633,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
         // Apply the lab cutoff before mutating pacing or hints. A TimedOut wait
         // already spent its millisecond, so only other results arm pacing.
         if self.send_limit.is_some() || self.idle.is_some() {
-            self.sample()?;
+            let now = self.sample()?;
+            self.cancel_route(now);
         }
         self.read_wait.pace_next = !matches!(result, Ok(WaitRead::TimedOut));
         if let Err(kind) = result
@@ -606,7 +679,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
             return Err(NotSentCause::ClockFailed);
         }
         if self.send_limit.is_some() || self.idle.is_some() {
-            self.sample()?;
+            let now = self.sample()?;
+            self.cancel_route(now);
         }
         self.read_wait.pace_next = false;
         Ok(())
@@ -614,32 +688,76 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     /// Validate all dependencies of the call at the same guard or return stamp.
     pub(super) fn check_earlier(
-        &self,
+        &mut self,
         earlier: &[Ticket],
         now: Stamp,
         handed: bool,
     ) -> Result<(), CallError> {
         check_times(earlier.iter().map(Ticket::time), now).map_err(|cause| rpc(cause, handed))?;
+        self.guard_routes(now).map_err(|_| CallError::Stale)?;
         for ticket in earlier {
             self.check_ticket_link(ticket, false)
                 .map_err(|cause| rpc(cause, handed))?;
-            self.fence_ticket(ticket).map_err(|_| CallError::Stale)?;
+            self.check_fresh(ticket, Some(now))
+                .map_err(|_| CallError::Stale)?;
         }
         Ok(())
     }
 
-    pub(super) fn make_ticket(&self, call: &Active<'_>) -> Ticket {
-        Ticket {
+    pub(super) fn make_ticket(&self, call: &Active<'_>) -> Option<Ticket> {
+        Some(Ticket {
             owner: self.identity.clone(),
-            wire: call.link.wire,
+            wire: TicketLink::new(call.link.wire)?,
             server: call.link.kind,
             volume: None,
             resolved: None,
             call: call.id,
             planned_from: call.planning.as_ref().map(|ticket| ticket.call),
             fileserver_fence: (call.link.kind == Server::File).then_some((self.count, self.period)),
+            first_send: None,
             deadline: call.deadline,
+        })
+    }
+
+    pub(super) fn fresh_after_decode(&mut self, ticket: &Ticket) -> Result<(), PublishError> {
+        if self.has_trial() {
+            let now = self.sample().map_err(PublishError::Refused)?;
+            check_time(ticket.deadline, now, Duration::ZERO).map_err(PublishError::Refused)?;
+            self.guard_routes(now)?;
+            self.check_fresh(ticket, Some(now))?;
         }
+        Ok(())
+    }
+
+    pub(super) fn check_fresh(
+        &self,
+        ticket: &Ticket,
+        now: Option<Stamp>,
+    ) -> Result<(), PublishError> {
+        self.fence_ticket(ticket)?;
+        if self.has_trial() && ticket.server == Server::Location {
+            let now = now.ok_or(PublishError::Stale)?;
+            let (sent, network) = ticket.first_send.ok_or(PublishError::Stale)?;
+            if network != self.network
+                || sent.doubt != now.doubt
+                || sent.boot > now.boot
+                || sent.awake > now.awake
+                || self.location_connection != Some(ticket.connection())
+                || !self.machine.is_open(ticket.connection())
+                || self.check_endpoint(ticket.peer()).is_err()
+                || self
+                    .check_lab_destination(Server::Location, ticket.peer())
+                    .is_err()
+                || self
+                    .check_ticket_link(ticket, false)
+                    .ok()
+                    .flatten()
+                    .is_none_or(|link| TicketLink::new(link.wire) != Some(ticket.wire))
+            {
+                return Err(PublishError::Stale);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn fence_ticket(&self, ticket: &Ticket) -> Result<(), PublishError> {
@@ -670,7 +788,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             .get(&ticket.wire.handle)
             .copied()
             .ok_or(NotSentCause::Closed)?;
-        self.check(ticket.server, Some(ticket.wire), false)?;
+        self.check(ticket.server, Some(ticket.wire.open()), false)?;
         Ok(Some(link))
     }
 
@@ -765,29 +883,52 @@ impl<'a, D: Datagram> Owner<'a, D> {
         self.publication_fence(tickets, cancel, true)?;
         let sample = self.observe();
         self.publication_fence(tickets, cancel, true)?;
+        let now = sample.map_err(PublishError::Refused)?;
         check_times(
             tickets
                 .iter()
                 .map(Ticket::time)
                 .chain(deadline.map(|at| (at, Duration::ZERO))),
-            sample.map_err(PublishError::Refused)?,
+            now,
         )
         .map_err(PublishError::Refused)?;
+        self.guard_routes(now)?;
         for ticket in tickets {
-            self.fence_ticket(ticket)?;
+            self.check_fresh(ticket, Some(now))?;
         }
         Ok(())
     }
 
     pub(super) fn crossing_fence(
-        &self,
+        &mut self,
         tickets: &[Ticket],
         cancel: &dyn Watch,
     ) -> Result<(), PublishError> {
-        for ticket in tickets {
-            self.fence_ticket(ticket)?;
-        }
+        let now = self
+            .has_trial()
+            .then(|| self.sample())
+            .transpose()
+            .map_err(PublishError::Refused)?;
+        self.crossing_at(tickets, cancel, now)
+    }
+
+    pub(super) fn crossing_at(
+        &mut self,
+        tickets: &[Ticket],
+        cancel: &dyn Watch,
+        now: Option<Stamp>,
+    ) -> Result<(), PublishError> {
+        // Closure and cancellation take precedence over a crossed ticket.
         self.publication_fence(tickets, cancel, false)?;
+        if let Some(now) = now
+            && self.has_trial()
+        {
+            check_times(tickets.iter().map(Ticket::time), now).map_err(PublishError::Refused)?;
+            self.guard_routes(now)?;
+        }
+        for ticket in tickets {
+            self.check_fresh(ticket, now)?;
+        }
         Ok(())
     }
 
@@ -847,7 +988,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         // status and connection. Only an answer decided by status ends
         // with a status that has no data tickets.
         for ticket in tickets {
-            self.fence_ticket(ticket)?;
+            self.check_fresh(ticket, Some(now))?;
         }
         let files = if let Some(volume) = volume {
             let [entry, address, rest @ ..] = tickets else {

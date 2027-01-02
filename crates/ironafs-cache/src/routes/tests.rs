@@ -537,6 +537,12 @@ fn first_send_order_and_borrow_prevent_wrong_replacement() {
             Ok(None),
             "duplicate call"
         );
+        assert_eq!(
+            request.routes.places[0].pair().unwrap().volume(),
+            VolumeId(2)
+        );
+        let later_boot = replies(ROOT, 3, 4 * SECOND);
+        let next = install(&mut request, &later_boot, &now).unwrap().unwrap();
         borrow_root(&mut request, &now, deadline(u64::MAX), next);
         next
     };
@@ -547,11 +553,15 @@ fn first_send_order_and_borrow_prevent_wrong_replacement() {
         Ok(None)
     );
     assert_eq!(
+        install(&mut request, &replies(ROOT, 4, 5 * SECOND), &now),
+        Ok(None)
+    );
+    assert_eq!(
         request
             .pair(key(ROOT), serial, &now, deadline(120 * SECOND))
             .unwrap()
             .volume(),
-        VolumeId(2)
+        VolumeId(3)
     );
 }
 
@@ -2084,6 +2094,49 @@ fn admission_reports_earlier_recorded_and_binding_refusals() {
             Ok(None)
         );
         assert_eq!(account.reserved(), 64);
+    }
+}
+
+#[test]
+fn idle_period_loss_releases_the_pair_before_fresh_funding() {
+    const FRESH: usize = 512;
+    let now = live(5 * SECOND);
+    for (fence, ended) in [
+        (now.fence, false),
+        (
+            Fence {
+                count: now.fence.count + 1,
+                ..now.fence
+            },
+            false,
+        ),
+        (
+            Fence {
+                period: now.fence.period + 1,
+                ..now.fence
+            },
+            true,
+        ),
+    ] {
+        let account = Account::new(4096);
+        let mut routes = routes(&account, 100 * SECOND);
+        let fresh = account.reserve(FRESH).unwrap();
+        install(
+            &mut start_request(&mut routes, fresh, RequestMode::Serving),
+            &replies(ROOT, 1, SECOND),
+            &now,
+        )
+        .unwrap()
+        .unwrap();
+        drop(routes.finish_request().unwrap());
+
+        let pressure = account.reserve(account.ceiling() - FRESH).unwrap();
+        assert_eq!(account.reserved(), pressure.bytes() + SLOT_BYTES);
+        assert!(account.reserve(FRESH).is_err());
+
+        routes.reap(&LiveRoute { fence, ..now });
+        assert_eq!(account.reserve(FRESH).is_ok(), ended, "{fence:?}");
+        assert_eq!(routes.store.retired_file, ended.then_some(30), "{fence:?}");
     }
 }
 

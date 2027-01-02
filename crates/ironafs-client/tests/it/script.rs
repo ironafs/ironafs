@@ -457,7 +457,7 @@ pub(crate) fn policy(cell: &CellName, token: bool, intent: bool) -> Policy<'_> {
         Context {
             cell,
             protocol: Protocol::Afs3,
-            configuration: 1,
+            configuration: 1_u128.to_be_bytes(),
             credential: (1, 1),
         },
         None,

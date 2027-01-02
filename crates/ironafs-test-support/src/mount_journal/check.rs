@@ -177,11 +177,7 @@ fn claimed_write(tail: &[Observation], id: u64) -> Result<Option<ResultCode>, Vi
     let mut serial = true;
     for event in tail {
         match *event {
-            Write(written, code, _)
-                if written == id && (serial || matches!(code, ResultCode::DeviceError(_))) =>
-            {
-                return Ok(Some(code));
-            }
+            Write(written, code, _) if written == id && serial => return Ok(Some(code)),
             Cutoff if serial => return Ok(None),
             Cutoff | Request(_) | NoReply(_) | CoreEntered | Checking | Claimed | ErrorClaimed
             | TimeoutClaimed | Write(..) => break,
@@ -226,6 +222,7 @@ struct Evidence {
     file: Option<Handoff>,
     fence: usize,
     last_input: usize,
+    last_send: Option<usize>,
     empty: Option<(usize, Stamp)>,
     owner_sample: Option<usize>,
 }
@@ -235,6 +232,7 @@ impl Evidence {
         let check = checked?;
         let owner_sample = self.owner_sample?;
         fresh(self.empty, now)
+            .filter(|_| self.last_send.is_none_or(|send| send < check))
             .filter(|read| self.last_input <= *read && check < *read && *read < owner_sample)
     }
 
@@ -456,6 +454,7 @@ pub fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
                 evidence.file = None;
             }
             Observation::Sent if submission.stop.is_some() => return Err(Violation::SocketJournal),
+            Observation::Sent => evidence.last_send = Some(at),
             Observation::Route => {
                 evidence.fence = at;
             }
@@ -482,6 +481,7 @@ pub fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
             Observation::Handed(id, version) => {
                 if !submission.requests.on_time(*id, now)?
                     || submission.stop.is_some()
+                    || submission.requests.checked.is_some()
                     || fresh(evidence.empty, now).is_none()
                 {
                     return Err(Violation::StaleClaim(*id));
@@ -502,7 +502,7 @@ pub fn check(trace: &[Observation]) -> Result<Vec<Lost>, Violation> {
             Observation::Write(id, code, accepted) => {
                 submission.write(*id, *code, *accepted)?;
             }
-            Observation::Sent | Observation::Wait(_) | Observation::Location(..) => {}
+            Observation::Wait(_) | Observation::Location(..) => {}
         }
     }
     Ok(lost)

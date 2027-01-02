@@ -3,7 +3,11 @@
 
 //! The connection owner and the order of its state transitions.
 
-use core::{fmt, time::Duration};
+use core::{
+    fmt,
+    net::{SocketAddr, SocketAddrV4},
+    time::Duration,
+};
 use std::sync::Arc;
 
 use ironafs_budget::{Account, Allocation, ReserveError, SortedMap};
@@ -124,6 +128,9 @@ pub struct Owner<'a, D> {
     policy: Option<Policy<'a>>,
     allowed_endpoints: Option<&'a [Peer]>,
     send_limit: Option<SendLimit<'a>>,
+    account: Option<&'a Account>,
+    trial: Option<listing::crossing::Trial<'a>>,
+    route_identity: Option<listing::RouteIdentity<'a>>,
     location_connection: Option<ConnId>,
     file_connection: Option<(ConnId, ServerUuid)>,
     admission: Admission,
@@ -137,6 +144,7 @@ pub struct Owner<'a, D> {
     kind_records: kinds::KindRecords<'a>,
     count: u64,
     period: u64,
+    network: u64,
     shutdown: bool,
     service_lost: bool,
     veto: bool,
@@ -180,6 +188,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
             links: SortedMap::new(),
             allowed_endpoints: None,
             send_limit: None,
+            account: None,
+            trial: None,
+            route_identity: None,
             location_connection: None,
             file_connection: None,
             admission: Admission::Closed,
@@ -193,6 +204,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             kind_records: kinds::KindRecords::default(),
             count: 0,
             period: 0,
+            network: 0,
             shutdown: false,
             service_lost: false,
             veto: false,
@@ -251,6 +263,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         };
         owner.kind_records = records.0;
         owner.kind_charge = Some(records.1);
+        owner.account = Some(account);
         Ok(owner)
     }
 
@@ -474,6 +487,14 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     self.kind_records.clear();
                 }
                 self.policy = policy;
+                if self
+                    .trial
+                    .as_ref()
+                    .is_some_and(|trial| self.permit() != Some(trial.context))
+                {
+                    self.latch(OwnerStop::OwnerRefusal);
+                    self.enter_closing();
+                }
             }
             Close::ServiceLost => self.service_lost = true,
             Close::Shutdown => self.shutdown = true,
@@ -502,6 +523,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     fn enter_closing(&mut self) {
+        self.close_routes();
         if self.admission == Admission::Open {
             self.closing_permit = self.permit();
             let entry = self.closing_sample();
@@ -537,6 +559,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
     }
 
     fn retire(&mut self, id: ConnId) -> Result<(), NotSentCause> {
+        if self.deferred_file_retirement == Some(id) {
+            self.deferred_file_retirement = None;
+        }
         if self.location_connection == Some(id) {
             self.location_connection = None;
         }
@@ -547,6 +572,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             self.file_connection = None;
         }
         if self.links.remove(&id).is_some() {
+            self.retire_route(id);
             let already_terminal = self.terminal();
             let now = self.closing_sample();
             self.refuse_ready(id, now);
@@ -716,7 +742,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         Ok(now)
     }
 
-    /// An already latched stop prevents sampling for another arrival.
+    /// A latched idle-service stop prevents sampling for another arrival.
     /// Callers decide separately whether a new sample permits more work.
     fn sample_running_clock(&mut self) -> Result<Stamp, NotSentCause> {
         if self.idle.as_ref().is_some_and(|idle| idle.cause.is_some()) {
@@ -754,6 +780,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     /// Samples the clock and then runs due work for both Rx roles.
     fn observe(&mut self) -> Result<Stamp, NotSentCause> {
         let now = self.sample_for_tick()?;
+        self.cancel_route(now);
         self.step(Input::Tick, Some(now));
         Ok(now)
     }
@@ -841,7 +868,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 result = Outcome::Failed(Failure::Cancelled, sent);
             }
         }
-        if let Some((link, failure)) = self.kind_transport_failure(id, &result) {
+        if let Some((link, failure)) = self.kind_transport_failure(id, &result, now) {
             self.defer_kind_failure(link, failure, now);
         }
         if let Callbacks::Sponsored(rx, _) = &mut self.acceptor {
@@ -887,6 +914,18 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub const fn acceptor_reply_refused(&self) -> u64 {
         self.acceptor.acceptor_reply_refused()
     }
+}
+
+fn ipv4_peer(peer: Peer) -> Option<SocketAddrV4> {
+    match peer.0 {
+        SocketAddr::V4(address) => Some(address),
+        SocketAddr::V6(_) => None,
+    }
+}
+
+/// Packs the full IPv4 address and port of a direct connection.
+fn peer_identity(address: SocketAddrV4) -> u64 {
+    (u64::from(address.ip().to_bits()) << u16::BITS) | u64::from(address.port())
 }
 
 fn closing_within_bound(entry: Option<Stamp>, now: Stamp) -> bool {

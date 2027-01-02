@@ -34,6 +34,10 @@ use super::ServeError;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::hold_idle_closing;
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+pub(super) use tests::serve_kernel_trial;
 
 /// Builds an anonymous owner confined to the two in-process model endpoints.
 pub(super) fn with_model_owner<T>(
@@ -61,7 +65,7 @@ pub(super) fn with_owner<D: Datagram, T>(
     let context = Context {
         cell,
         protocol: Protocol::Afs3,
-        configuration: 1,
+        configuration: 1_u128.to_be_bytes(),
         credential: (1, 1),
     };
     let policy = Policy::new(context, None, None, false, false);
@@ -121,20 +125,38 @@ pub(super) fn start<'a, 'owner, D: Datagram>(
     second: Option<&'a [u8]>,
     random: &'a dyn Rng,
 ) -> Result<Runner<'a, 'owner, D>, VfsError> {
-    start_with_cancel(owner, config, second, random, Arc::new(Never))
+    start_with_cancel(
+        owner,
+        config,
+        MountRoutes::Fresh(second),
+        random,
+        Arc::new(Never),
+    )
 }
 
-fn start_with_cancel<'a, 'owner, D: Datagram>(
+#[derive(Clone, Copy)]
+pub(super) enum MountRoutes<'a, 'owner> {
+    Fresh(Option<&'a [u8]>),
+    Kept(&'owner [&'owner str]),
+}
+
+pub(super) fn start_with_cancel<'a, 'owner, D: Datagram>(
     owner: &'a mut Owner<'owner, D>,
     config: MountConfig<'a>,
-    second: Option<&'a [u8]>,
+    routes: MountRoutes<'a, 'owner>,
     random: &'a dyn Rng,
     cancel: ironafs_time::WatchRef,
 ) -> Result<Runner<'a, 'owner, D>, VfsError> {
     let mint = Mint::new();
-    match second {
-        Some(second) => MountRunner::start_two_volumes(owner, config, second, mint, random, cancel),
-        None => MountRunner::start(owner, config, mint, random, cancel),
+    match routes {
+        MountRoutes::Fresh(Some(second)) => {
+            MountRunner::start_two_volumes(owner, config, second, mint, random, cancel)
+        }
+        MountRoutes::Fresh(None) => MountRunner::start(owner, config, mint, random, cancel),
+        // This process has one owner and one canonical configured cell.
+        MountRoutes::Kept(names) => {
+            MountRunner::start_routes(owner, config, names, (1, 1), mint, random, cancel)
+        }
     }
     .map(|mount| Runner {
         mount,
@@ -142,6 +164,8 @@ fn start_with_cancel<'a, 'owner, D: Datagram>(
         stopped: None,
         #[cfg(test)]
         observe: SubmissionObserver::default(),
+        #[cfg(test)]
+        withdraw_policy: None,
     })
 }
 
@@ -196,12 +220,14 @@ pub(super) fn run_idle_prepared<D: Datagram>(
 }
 
 /// Exposes a successfully started runner as a direct core.
-pub(super) struct Runner<'a, 'owner, D> {
+pub(super) struct Runner<'a, 'owner, D: Datagram> {
     mount: MountRunner<'a, 'owner, D>,
     close_transport: Option<fn(&mut D)>,
     stopped: Option<Stopped>,
     #[cfg(test)]
     observe: SubmissionObserver<'a>,
+    #[cfg(test)]
+    withdraw_policy: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 #[cfg(test)]
@@ -212,8 +238,10 @@ enum Submission {
     Claim,
     ErrorClaim,
     TimeoutClaim,
+    Settled(Settled),
     Stopped(StopCause),
     RunnerDropped,
+    Forgot(NodeId, u64),
 }
 
 /// Its field follows the runner so the observation comes after table drop.
@@ -235,6 +263,7 @@ fn stop_cause(cause: OwnerStop) -> StopCause {
         OwnerStop::ClockFailed => StopCause::ClockFailed,
         OwnerStop::CountExhausted => StopCause::CountExhausted,
         OwnerStop::PeriodExhausted => StopCause::PeriodExhausted,
+        OwnerStop::NetworkExhausted => StopCause::NetworkExhausted,
         OwnerStop::Rebind => StopCause::Rebind,
         OwnerStop::Signal => StopCause::Signal,
         OwnerStop::WaitFailure => StopCause::WaitFailure,
@@ -247,6 +276,7 @@ fn owner_cause(cause: StopCause) -> OwnerStop {
         StopCause::ClockFailed => OwnerStop::ClockFailed,
         StopCause::CountExhausted => OwnerStop::CountExhausted,
         StopCause::PeriodExhausted => OwnerStop::PeriodExhausted,
+        StopCause::NetworkExhausted => OwnerStop::NetworkExhausted,
         StopCause::Rebind => OwnerStop::Rebind,
         StopCause::Signal => OwnerStop::Signal,
         StopCause::WaitFailure => OwnerStop::WaitFailure,
@@ -335,6 +365,14 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
         if let Some(observe) = self.observe.0 {
             observe(Submission::Checking);
         }
+        #[cfg(test)]
+        if self
+            .withdraw_policy
+            .as_ref()
+            .is_some_and(|flag| flag.swap(false, std::sync::atomic::Ordering::Relaxed))
+        {
+            self.mount.withdraw_policy();
+        }
         let held = match held {
             Held::Answer => HeldReply::Answer,
             Held::Error => HeldReply::Error,
@@ -368,10 +406,18 @@ impl<D: Datagram> DirectCore for Runner<'_, '_, D> {
             Settled::Accepted { entries } => SettledReply::Accepted { entries },
             Settled::NotAccepted => SettledReply::NotAccepted,
         });
+        #[cfg(test)]
+        if let Some(observe) = self.observe.0 {
+            observe(Submission::Settled(reply));
+        }
     }
 
     fn forget(&mut self, node: NodeId, count: u64) {
         self.mount.forget(node, count);
+        #[cfg(test)]
+        if let Some(observe) = self.observe.0 {
+            observe(Submission::Forgot(node, count));
+        }
     }
 
     fn release(

@@ -321,7 +321,7 @@ fn is_lifting_lint(tool: &str, norm_key: &str) -> bool {
     match tool {
         "clippy" => matches!(
             norm_key,
-            "disallowed_methods" | "style" | "all" | "warnings" | "clippy"
+            "disallowed_methods" | "style" | "default" | "all" | "warnings" | "clippy"
         ),
         "rust" => matches!(norm_key, "warnings" | "disallowed_methods"),
         _ => true,
