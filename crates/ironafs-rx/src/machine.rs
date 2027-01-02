@@ -82,7 +82,7 @@ impl Connection {
 
     fn fail(&mut self, cause: Failure, acks: &mut VecDeque<QueuedAck>, sink: &mut Sink<'_>) {
         if let Some(call) = &self.call {
-            self.finish(Outcome::Failed(cause, call.sent()), acks, sink);
+            self.finish(Outcome::Failed(cause, call.sent_any), acks, sink);
         }
     }
 
@@ -260,8 +260,9 @@ impl<'a> Machine<'a> {
         self.expire(stamp, sink);
         match input {
             Input::Open(open, draw) => sink(Notice::Opened(open.handle, self.open(open, draw))),
-            Input::Start(start) => {
-                if let Err(failure) = self.start(stamp, start, sink) {
+            Input::Start(start) | Input::StartWithRequestResend(start) => {
+                let resend = matches!(input, Input::StartWithRequestResend(_));
+                if let Err(failure) = self.start(stamp, start, resend, sink) {
                     sink(Notice::Call(start.call, Outcome::Failed(failure, false)));
                 }
             }
@@ -365,6 +366,7 @@ impl<'a> Machine<'a> {
         &mut self,
         stamp: Option<Stamp>,
         start: Start<'_>,
+        resend: bool,
         sink: &mut Sink<'_>,
     ) -> Result<(), Failure> {
         if let Some(failure) = deadline_failure(start.deadline, stamp) {
@@ -404,7 +406,7 @@ impl<'a> Machine<'a> {
             self.close(start.handle, sink);
             return Err(Failure::StartRefused);
         };
-        conn.call = Some(Call::new(start, timeout)?);
+        conn.call = Some(Call::new(start, timeout, resend)?);
         conn.number = number;
         Ok(())
     }
@@ -412,9 +414,7 @@ impl<'a> Machine<'a> {
     fn ready(&mut self, now: AwakeInstant, writable: bool, sink: &mut Sink<'_>) {
         for conn in self.live.values_mut() {
             let Some(call) = &mut conn.call else { continue };
-            if let Some(request) = &mut call.request {
-                request.wake(now, writable);
-            }
+            call.wake_request(now, writable);
             if !writable && call.reply.delay.is_some_and(|at| now >= at) {
                 let form = call.reply.delay_ack();
                 if let Err(failure) = conn.queue_ack(form, false, &mut self.acks) {
@@ -437,7 +437,10 @@ impl<'a> Machine<'a> {
                     && conn.open.local == local
                     && conn.open.peer == frame.peer()
                     && conn.number == head.call
-                    && conn.call.as_ref().is_some_and(Call::sent)
+                    && conn
+                        .call
+                        .as_ref()
+                        .is_some_and(|call| call.first_sent.is_some())
             })
             .ok_or(DropReason::Unmatched)
     }
@@ -488,25 +491,27 @@ impl<'a> Machine<'a> {
                     };
                 (form, None)
             }
-            Body::Data(bytes) => match call.reply.keep(head, bytes, now.awake)? {
-                Err(failure) => {
-                    conn.fail(failure, &mut self.acks, sink);
-                    return Ok(());
-                }
-                Ok((kept, form)) => {
-                    if kept {
-                        call.first_unacked = 2;
+            Body::Data(bytes) => {
+                match call.reply.keep(head, bytes, now.awake, &mut call.request)? {
+                    Err(failure) => {
+                        conn.fail(failure, &mut self.acks, sink);
+                        return Ok(());
                     }
-                    let outcome = call.reply.complete().then(|| {
-                        Outcome::Completed(Reply {
-                            bytes: mem::take(&mut call.reply.prefix),
-                            first_sent: call.first_sent,
-                            via,
-                        })
-                    });
-                    (form, outcome)
+                    Ok((kept, form)) => {
+                        if kept {
+                            call.first_unacked = 2;
+                        }
+                        let outcome = call.reply.complete().then(|| {
+                            Outcome::Completed(Reply {
+                                bytes: mem::take(&mut call.reply.prefix),
+                                first_sent: call.first_sent,
+                                via,
+                            })
+                        });
+                        (form, outcome)
+                    }
                 }
-            },
+            }
             Body::Abort(code) => {
                 Connection::count_abort(&mut conn.aborts);
                 (None, Some(Outcome::Aborted(code, via)))
@@ -551,8 +556,14 @@ impl<'a> Machine<'a> {
                 let head = conn.header();
                 let call = conn.call.as_ref()?;
                 let request = call.request.as_ref()?;
-                if let Ok(len) = packet::encode_request(head, &request.bytes, out) {
-                    break Send::new(id, conn.open, call.id, SendKind::Request, len);
+                let retransmission = call.first_sent.is_some();
+                if let Ok(len) =
+                    packet::encode_request_data(head, &request.bytes, retransmission, out)
+                {
+                    break Send {
+                        retransmission,
+                        ..Send::new(id, conn.open, call.id, SendKind::Request, len)
+                    };
                 }
                 conn.fail(Failure::ProtocolViolation, &mut self.acks, sink);
             }
@@ -586,15 +597,20 @@ impl<'a> Machine<'a> {
     /// ```
     #[must_use = "a rejected result leaves the prepared send outstanding"]
     pub fn sent(&mut self, id: SendId, result: SendResult, sink: &mut Sink<'_>) -> bool {
-        let Some(action) = self
-            .action
-            .filter(|action| action.id == id && action.kind == result.kind())
-        else {
+        let Some(action) = self.action.filter(|action| {
+            action.id == id
+                && action.kind == result.kind()
+                && action.retransmission == matches!(result, SendResult::RequestResend(_))
+        }) else {
             return false;
         };
         self.action = None;
-        if let SendResult::Request(result) = result {
-            self.request_sent(action.connection, result, sink);
+        match result {
+            SendResult::Request(result) => self.request_sent(action.connection, result, sink),
+            SendResult::RequestResend(result) => {
+                self.request_resent(action.connection, result, sink);
+            }
+            SendResult::Ack(_) => {}
         }
         true
     }
@@ -614,19 +630,18 @@ impl<'a> Machine<'a> {
             RequestResult::Refused => (Some(Failure::Cancelled), false),
             RequestResult::Blocked(Some(now)) => {
                 if let Some(request) = &mut call.request {
-                    request.block(now);
+                    request.back_off(now);
                 }
                 return;
             }
             RequestResult::Blocked(None) => (deadline_failure(call.deadline, None), true),
             RequestResult::Accepted(bracket) | RequestResult::Uncertain(bracket) => {
-                call.request = None;
+                call.sent_any = true;
                 let failure = bracket.failure(call.deadline);
                 if failure.is_some() {
                     self.counts.late = self.counts.late.saturating_add(1);
-                } else if let Some(post) = bracket.post {
-                    call.first_sent = bracket.pre;
-                    call.hear(post.awake);
+                } else if let (Some(pre), Some(post)) = (bracket.pre, bracket.post) {
+                    call.first_hand_off(pre, post.awake);
                 }
                 (failure, bracket.pre.is_none() || bracket.post.is_none())
             }
@@ -636,6 +651,27 @@ impl<'a> Machine<'a> {
         }
         if missing {
             self.expire(None, sink);
+        }
+    }
+
+    fn request_resent(&mut self, handle: ConnId, result: ResendResult, sink: &mut Sink<'_>) {
+        let Some(request) = self
+            .handles
+            .get(&handle)
+            .and_then(|id| self.live.get_mut(id))
+            .and_then(|conn| conn.call.as_mut())
+            .and_then(|call| call.request.as_mut())
+        else {
+            return;
+        };
+        request.ready = false;
+        if let ResendResult::Attempted(post) = result {
+            self.counts.request_retransmits = self.counts.request_retransmits.saturating_add(1);
+            if let Some(now) = post {
+                request.back_off(now);
+            } else {
+                self.expire(None, sink);
+            }
         }
     }
 

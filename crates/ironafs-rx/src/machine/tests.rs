@@ -104,7 +104,7 @@ fn call_number_stops_at_signed_limit_and_serial_wraps_to_one() {
     conn.number = NUMBER_MAX - 1;
     conn.serial = u32::MAX;
     assert_eq!(
-        machine.start(Some(NOW), args, &mut |_| panic!("unexpected notice")),
+        machine.start(Some(NOW), args, false, &mut |_| panic!("unexpected notice")),
         Ok(())
     );
     let mut bytes = [0; PACKET_MAX];
@@ -124,7 +124,7 @@ fn call_number_stops_at_signed_limit_and_serial_wraps_to_one() {
         ..args
     };
     assert_eq!(
-        machine.start(Some(NOW), next, &mut |_| panic!("unexpected notice")),
+        machine.start(Some(NOW), next, false, &mut |_| panic!("unexpected notice")),
         Err(Failure::StartRefused)
     );
     assert!(machine.live.is_empty());
@@ -136,7 +136,7 @@ fn call_number_stops_at_signed_limit_and_serial_wraps_to_one() {
 fn encoder_refusal_ends_queued_call_without_a_send() {
     let (mut machine, args) = open_and_args();
     assert_eq!(
-        machine.start(Some(NOW), args, &mut |_| panic!("unexpected notice")),
+        machine.start(Some(NOW), args, false, &mut |_| panic!("unexpected notice")),
         Ok(())
     );
     machine.live.get_mut(&4).unwrap().epoch = 0x8000_0000;
@@ -171,6 +171,7 @@ fn one_octet_data_grows_reply_geometrically_up_to_cap() {
                 reply_cap: cap,
                 ..args
             },
+            false,
             &mut |_| panic!("unexpected notice"),
         )
         .unwrap();
@@ -223,6 +224,7 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
                 reply_cap: 2,
                 ..args
             },
+            false,
             &mut |_| panic!("unexpected notice")
         ),
         Ok(())
@@ -338,7 +340,9 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
         ..args
     };
     machine
-        .start(Some(NOW), blocked, &mut |_| panic!("unexpected notice"))
+        .start(Some(NOW), blocked, false, &mut |_| {
+            panic!("unexpected notice")
+        })
         .unwrap();
     let action = machine
         .next_send(&mut [0; PACKET_MAX], &mut |_| panic!("unexpected notice"))
@@ -351,7 +355,7 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
         &mut |_| panic!("unexpected notice"),
     ));
     machine
-        .start(Some(NOW), args, &mut |_| panic!("unexpected notice"))
+        .start(Some(NOW), args, false, &mut |_| panic!("unexpected notice"))
         .unwrap();
 
     let pre = Stamp {
@@ -408,4 +412,80 @@ fn machine_refuses_second_safety_installation() {
         ReserveError::Busy
     );
     assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn accepted_reply_releases_retained_request_for_prefix_or_gap() {
+    for sequence in [1_u32, 2] {
+        let (mut machine, args) = open_and_args();
+        machine
+            .start(Some(NOW), args, true, &mut |_| panic!("unexpected notice"))
+            .unwrap();
+        let mut packet = hand_off(&mut machine);
+        let real_capacity = machine
+            .live
+            .get(&4)
+            .unwrap()
+            .call
+            .as_ref()
+            .unwrap()
+            .request
+            .as_ref()
+            .unwrap()
+            .bytes
+            .capacity();
+        assert!(real_capacity >= args.request.len());
+        packet[12..16].copy_from_slice(&sequence.to_be_bytes());
+        let local = machine.live.get(&4).unwrap().open.local;
+        let peer = machine.live.get(&4).unwrap().open.peer;
+        machine
+            .step(
+                Some(NOW),
+                Input::Read {
+                    local,
+                    peer,
+                    bytes: &packet,
+                },
+                &mut |_| panic!("unexpected notice"),
+            )
+            .unwrap();
+        assert!(
+            machine
+                .live
+                .get(&4)
+                .unwrap()
+                .call
+                .as_ref()
+                .unwrap()
+                .request
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn resend_attempt_counter_saturates() {
+    let (mut machine, args) = open_and_args();
+    machine
+        .start(Some(NOW), args, true, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    let _ = hand_off(&mut machine);
+    machine.counts.request_retransmits = u64::MAX;
+    let now = Stamp {
+        boot: BootInstant::from_nanos(1_000_000_000),
+        awake: AwakeInstant::from_nanos(1_000_000_000),
+        ..NOW
+    };
+    machine
+        .step(Some(now), Input::Tick, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    let send = machine
+        .next_send(&mut [0; PACKET_MAX], &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    assert!(machine.sent(
+        send.id,
+        SendResult::RequestResend(ResendResult::Attempted(Some(now.awake))),
+        &mut |_| panic!("unexpected notice")
+    ));
+    assert_eq!(machine.counts.request_retransmits, u64::MAX);
 }

@@ -547,10 +547,20 @@ pub fn encode_request(
     payload: &[u8],
     out: &mut [u8],
 ) -> Result<usize, EncodeRefused> {
+    encode_request_data(header, payload, false, out)
+}
+
+pub(crate) fn encode_request_data(
+    header: SendHeader,
+    payload: &[u8],
+    retransmission: bool,
+    out: &mut [u8],
+) -> Result<usize, EncodeRefused> {
     if payload.is_empty() || header.epoch & 0x8000_0000 != 0 {
         return Err(EncodeRefused);
     }
-    encode_data(header, payload, INITIATOR | LAST, out)
+    let flags = INITIATOR | LAST | if retransmission { REQUEST_ACK } else { 0 };
+    encode_data(header, payload, flags, out)
 }
 
 /// Writes a one-packet acceptor reply with the initiator's whole identity.

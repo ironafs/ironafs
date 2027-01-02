@@ -14,6 +14,8 @@ use crate::packet::{AckBody, DropReason, Header, OutgoingAck};
 
 const WINDOW: u32 = 32;
 const ACK_DELAY: Duration = Duration::from_millis(100);
+const RTO_INITIAL: u64 = 1;
+const RTO_MAX: u64 = 10;
 
 fn copy_payload(bytes: &[u8]) -> Result<Vec<u8>, TryReserveError> {
     let mut payload = Vec::new();
@@ -50,18 +52,20 @@ pub(super) struct Request {
     pub ready: bool,
     pub retry: Option<AwakeInstant>,
     seconds: u64,
+    pub resend: bool,
 }
 
 impl Request {
-    pub(super) fn block(&mut self, now: AwakeInstant) {
-        self.retry = now.checked_add(Duration::from_secs(self.seconds.max(1)));
-        self.seconds = self.seconds.saturating_mul(2).clamp(1, 10);
+    /// Waits one interval and doubles the next, up to the cap.
+    pub(super) fn back_off(&mut self, now: AwakeInstant) {
+        self.retry = now.checked_add(Duration::from_secs(self.seconds.max(RTO_INITIAL)));
+        self.seconds = self.seconds.saturating_mul(2).clamp(RTO_INITIAL, RTO_MAX);
         self.ready = false;
     }
 
     /// Only the first retry can run before its backoff elapses.
     pub(super) fn wake(&mut self, now: AwakeInstant, writable: bool) {
-        if (writable && self.seconds == 1) || self.retry.is_some_and(|at| now >= at) {
+        if (writable && self.seconds == RTO_INITIAL) || self.retry.is_some_and(|at| now >= at) {
             self.ready = true;
             self.retry = None;
         }
@@ -74,13 +78,14 @@ pub(super) struct Call {
     pub timeout: Duration,
     pub request: Option<Request>,
     pub first_sent: Option<Stamp>,
+    pub sent_any: bool,
     pub first_unacked: u32,
     pub heard: Option<AwakeInstant>,
     pub reply: ReplyState,
 }
 
 impl Call {
-    pub(super) fn new(start: Start<'_>, timeout: Duration) -> Result<Self, Failure> {
+    pub(super) fn new(start: Start<'_>, timeout: Duration, resend: bool) -> Result<Self, Failure> {
         let bytes = copy_payload(start.request).map_err(|_| Failure::StartRefused)?;
         Ok(Self {
             id: start.call,
@@ -91,8 +96,10 @@ impl Call {
                 ready: true,
                 retry: None,
                 seconds: 0,
+                resend,
             }),
             first_sent: None,
+            sent_any: false,
             first_unacked: 1,
             heard: None,
             reply: ReplyState {
@@ -108,8 +115,24 @@ impl Call {
         })
     }
 
-    pub(super) const fn sent(&self) -> bool {
-        self.request.is_none()
+    /// Records the on-time possible first hand-off and starts its timers.
+    pub(super) fn first_hand_off(&mut self, pre: Stamp, post: AwakeInstant) {
+        self.first_sent = Some(pre);
+        self.hear(post);
+        if let Some(request) = self.request.as_mut().filter(|request| request.resend) {
+            request.seconds = RTO_INITIAL;
+            request.back_off(post);
+        } else {
+            self.request = None;
+        }
+    }
+
+    pub(super) fn wake_request(&mut self, now: AwakeInstant, writable: bool) {
+        if let Some(request) = &mut self.request
+            && (!self.sent_any || !writable)
+        {
+            request.wake(now, writable);
+        }
     }
 
     pub(super) fn hear(&mut self, now: AwakeInstant) {
@@ -150,6 +173,9 @@ impl Call {
             return Err(DropReason::AckBackwards);
         }
         self.first_unacked = first;
+        if first == 2 || ack.reports().next() == Some(true) {
+            self.request = None;
+        }
         Ok(())
     }
 }
@@ -190,6 +216,7 @@ impl ReplyState {
         head: Header,
         bytes: &[u8],
         now: AwakeInstant,
+        request: &mut Option<Request>,
     ) -> Result<Result<(bool, Option<OutgoingAck>), Failure>, DropReason> {
         let sequence = head.sequence;
         if sequence < self.first
@@ -217,7 +244,7 @@ impl ReplyState {
         {
             return Err(DropReason::AfterLast);
         }
-        Ok(self.store(head, bytes, now))
+        Ok(self.store(head, bytes, now, request))
     }
 
     fn store(
@@ -225,12 +252,14 @@ impl ReplyState {
         head: Header,
         bytes: &[u8],
         now: AwakeInstant,
+        request: &mut Option<Request>,
     ) -> Result<(bool, Option<OutgoingAck>), Failure> {
         let total = self
             .held
             .checked_add(bytes.len())
             .filter(|&total| total <= self.cap)
             .ok_or(Failure::ReplyTooLarge)?;
+        *request = None;
         let sequence = head.sequence;
         if head.is_last() {
             self.last = Some(sequence);

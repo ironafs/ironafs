@@ -18,6 +18,7 @@ use super::machine_invariants::{draw_pair, stamp};
 
 mod lifecycle;
 mod receive;
+mod resend;
 
 const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(1));
 const HANDLE: ConnId = ConnId(1);
