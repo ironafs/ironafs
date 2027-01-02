@@ -9,8 +9,8 @@ use ironafs_proto::VolumeId;
 use ironafs_rx::{
     ConnId, NoReplyCause, NotSentCause, Peer, Reply, RpcError, ServiceId,
     machine::{
-        CallId, Failure, Input, Local, Open, Outcome, Payload, READ_BATCH, Start, deadline_failure,
-        remaining,
+        CallId, Failure, Input, Local, Open, Outcome, Payload, READ_BATCH, ResendState, Start,
+        deadline_failure, remaining,
     },
     packet::{NUMBER_MAX, PAYLOAD_MAX},
 };
@@ -588,6 +588,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                 .as_ref()
                 .is_some_and(|call| call.outcome.is_some())
             || self.acceptor.ready().is_some() && self.ready_at(arrival)
+            || self.resend_state() == Some(ResendState::Ready)
             || saved_boot.is_some_and(|at| at <= arrival.boot)
             || saved_awake.is_some_and(|at| at <= arrival.awake)
         {

@@ -215,6 +215,19 @@ impl<'a> Machine<'a> {
         (boot, awake)
     }
 
+    /// Whether the handed call on this connection has a pending or ready resend.
+    #[must_use]
+    pub fn resend_state(&self, handle: ConnId) -> Option<ResendState> {
+        let call = self.live.get(self.handles.get(&handle)?)?.call.as_ref()?;
+        call.first_sent?;
+        let request = call.request.as_ref()?;
+        if request.ready {
+            Some(ResendState::Ready)
+        } else {
+            request.retry.map(|_| ResendState::Pending)
+        }
+    }
+
     /// Applies one owner input. The sink stages notices without re-entry.
     ///
     /// # Errors

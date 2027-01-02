@@ -20,17 +20,21 @@ fn a_run_reports_its_counts_and_only_a_failed_one_its_cause() {
         suspect: 9,
         hints: 2,
         refused: 3,
+        request_retransmits: 4,
     };
     let mut stderr = Vec::new();
     assert_eq!(finish(counts, &Ok(()), &mut stderr), ExitCode::SUCCESS);
-    assert_eq!(stderr, b"suspect=9 hints=2 refused=3\n");
+    assert_eq!(
+        stderr,
+        b"suspect=9 hints=2 refused=3 request_retransmits=4\n"
+    );
 
     stderr.clear();
     let failed = Err(RunError::Random.into());
     assert_eq!(finish(counts, &failed, &mut stderr), ExitCode::FAILURE);
     assert_eq!(
         stderr,
-        b"failed: the random source failed\nsuspect=9 hints=2 refused=3\n"
+        b"failed: the random source failed\nsuspect=9 hints=2 refused=3 request_retransmits=4\n"
     );
 }
 

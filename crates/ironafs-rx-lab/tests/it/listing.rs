@@ -265,7 +265,8 @@ fn run_lists_names_in_order_and_draws_a_new_identity_each_time() {
             Counts {
                 suspect: 1,
                 hints: 0,
-                refused: 0
+                refused: 0,
+                request_retransmits: 0
             }
         );
         assert_eq!((model.calls, model.answers), (5, 2));

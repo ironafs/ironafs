@@ -354,3 +354,86 @@ fn map_mount_wait_translates_errors_and_refuses_unexpected_network() {
         Err(ErrorKind::Other)
     );
 }
+
+#[test]
+fn checked_link_guards_a_request_copy_before_and_after_the_socket() {
+    use crate::model::packet;
+    use ironafs_rx::{ServiceId, packet::SendHeader};
+    use std::net::UdpSocket;
+
+    let ip = Ipv4Addr::LOCALHOST;
+    let receiver = UdpSocket::bind((ip, 0)).unwrap();
+    receiver.set_nonblocking(true).unwrap();
+    let peer = Peer(receiver.local_addr().unwrap());
+    let endpoints = [peer, peer];
+    let mut link = Link::bind(ip, 0).unwrap();
+    let copy = packet(
+        SendHeader {
+            epoch: 1,
+            connection: 4,
+            call: 1,
+            serial: 2,
+            service: ServiceId(1),
+        },
+        1,
+        1,
+        0x07,
+        b"read",
+    );
+    let mut buffer = [0; 64];
+    let wrong_address = Peer(
+        (
+            Ipv4Addr::new(127, 0, 0, 2),
+            receiver.local_addr().unwrap().port(),
+        )
+            .into(),
+    );
+    let wrong_port = Peer((ip, 0).into());
+    let mut wrong_local = LINK_ENDPOINT;
+    wrong_local.1 = ironafs_rx::EndpointGeneration(999);
+    for (local, to) in [
+        (LINK_ENDPOINT, wrong_address),
+        (LINK_ENDPOINT, wrong_port),
+        (wrong_local, peer),
+    ] {
+        assert_eq!(
+            link.send_checked(local, to, &copy, endpoints, &mut || panic!(
+                "sample on destination refusal"
+            )),
+            CheckedSend::Refused(SendRefusal::Destination),
+        );
+    }
+    assert_eq!(
+        link.send_checked(LINK_ENDPOINT, peer, &copy, endpoints, &mut || Err(
+            SendCutoff::Mark
+        )),
+        CheckedSend::Refused(SendRefusal::Cutoff(SendCutoff::Mark)),
+    );
+    assert_eq!(
+        receiver.recv(&mut buffer).unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+
+    let mut samples = 0;
+    assert_eq!(
+        link.send_checked(LINK_ENDPOINT, peer, &copy, endpoints, &mut || {
+            samples += 1;
+            if samples == 1 {
+                Ok(())
+            } else {
+                Err(SendCutoff::Mark)
+            }
+        }),
+        CheckedSend::Attempted {
+            result: Io::Accepted(()),
+            cutoff: Some(SendCutoff::Mark)
+        },
+    );
+    assert_eq!(samples, 2);
+    let len = receiver.recv(&mut buffer).unwrap();
+    assert_eq!(&buffer[..len], copy);
+    assert_eq!(
+        receiver.recv(&mut buffer).unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+}

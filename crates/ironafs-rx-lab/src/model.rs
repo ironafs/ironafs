@@ -18,7 +18,8 @@ use ironafs_rx::{
     Peer, ServiceId,
     machine::Local,
     packet::{
-        EncodeRefused, Frame, HEADER_SIZE, PACKET_MAX, PAYLOAD_MAX, SendHeader, encode_reply,
+        EncodeRefused, Frame, HEADER_SIZE, Header, PACKET_MAX, PAYLOAD_MAX, SendHeader,
+        encode_reply,
     },
 };
 
@@ -284,6 +285,21 @@ struct SecondVolume {
     tree: BTreeMap<u32, Object>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct CallKey {
+    endpoint: Peer,
+    service: ServiceId,
+    epoch: u32,
+    connection: u32,
+    call: u32,
+}
+
+#[derive(Debug)]
+struct LatestCall {
+    key: CallKey,
+    replies: Vec<Vec<u8>>,
+}
+
 /// Two model services, with one or two volumes on the same file server.
 #[derive(Debug)]
 pub struct Models {
@@ -292,6 +308,9 @@ pub struct Models {
     tree: BTreeMap<u32, Object>,
     silent: Option<Peer>,
     second: Option<SecondVolume>,
+    latest: RefCell<Option<LatestCall>>,
+    #[cfg(test)]
+    dispatches: std::cell::Cell<u64>,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
     calls: Option<std::fs::File>,
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
@@ -327,6 +346,9 @@ impl Models {
             tree: tree::mount_tree()?,
             silent: None,
             second: None,
+            latest: RefCell::new(None),
+            #[cfg(test)]
+            dispatches: std::cell::Cell::new(0),
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
             calls: None,
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
@@ -458,7 +480,14 @@ impl Models {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn exchange(&self, endpoint: Peer, bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+        self.exchange_with_replay(endpoint, bytes)
+            .map(|(replies, _)| replies)
+    }
+
+    /// Replies to one request, marking a replay of the single retained reply.
+    fn exchange_with_replay(&self, endpoint: Peer, bytes: &[u8]) -> Option<(Vec<Vec<u8>>, bool)> {
         let frame = Frame::decode(bytes, endpoint).ok()?;
         let head = frame.header();
         if !head.starts_incoming() || head.security_index != 0 {
@@ -472,12 +501,34 @@ impl Models {
         if self.silent == Some(endpoint) {
             return None;
         }
+        let key = CallKey {
+            endpoint,
+            service: head.service,
+            epoch: head.epoch,
+            connection: head.connection,
+            call: head.call,
+        };
+        let mut latest = self.latest.try_borrow_mut().ok()?;
+        if let Some(call) = latest.as_ref().filter(|call| call.key == key) {
+            return Some((call.replies.clone(), true));
+        }
         #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
         if word(body, 0) == Some(fs::InlineBulkStatus::OPCODE)
             && self.drop_kind_request.replace(false)
         {
             return None;
         }
+        let replies = self.dispatch(endpoint, head, body)?;
+        #[cfg(test)]
+        self.dispatches.set(self.dispatches.get().saturating_add(1));
+        *latest = Some(LatestCall {
+            key,
+            replies: replies.clone(),
+        });
+        Some((replies, false))
+    }
+
+    fn dispatch(&self, endpoint: Peer, head: Header, body: &[u8]) -> Option<Vec<Vec<u8>>> {
         let [location, file] = ENDPOINTS;
         let answer = if endpoint == location && head.service == ServiceId(vl::SERVICE_ID) {
             let answer = self.location_reply(body);
@@ -810,10 +861,14 @@ impl Datagram for ModelLink {
         let Ok(models) = self.models.try_borrow() else {
             return Io::WouldBlock;
         };
-        if let Some(packets) = models.exchange(peer, bytes) {
+        if let Some((packets, replayed)) = models.exchange_with_replay(peer, bytes) {
+            #[cfg(not(all(test, target_os = "linux", target_env = "gnu")))]
+            let _ = replayed;
             let size = packets.iter().map(Vec::len).sum::<usize>();
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
-            let callback = models.crossing.after_location(peer, bytes);
+            let callback = (!replayed)
+                .then(|| models.crossing.after_location(peer, bytes))
+                .flatten();
             #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
             let size = size + callback.as_ref().map_or(0, Vec::len);
             if size > QUEUE_LIMIT - self.queued {

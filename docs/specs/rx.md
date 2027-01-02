@@ -2637,8 +2637,9 @@ Every value read from a packet is untrusted (coding standards rule 2).
     from expiring (such as answered PINGs on a path that sends them):
     ≤ 15 logical sends (14 resend attempts through 115 s = 20,216
     octets; 21,660 logical; ≤ 16 attempts without first-send
-    `WouldBlock`, 23,104 octets). Across serial calls sharing 20 s: ≤ 19 resend attempts
-    (27,436 octets); across a 90 s lab mark: ≤ 89 (128,516 octets).
+    `WouldBlock`, 23,104 octets). Across serial calls sharing 20 s:
+    ≤ 19 resend attempts (27,436 octets); across a 90 s lab mark:
+    ≤ 89 (128,516 octets).
     The incoming reply quotas in 5.10, point 11 apply to the separate
     acceptor queue.
 

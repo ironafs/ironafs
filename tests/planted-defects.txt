@@ -4395,3 +4395,133 @@ anchor: && let Some(now) = post.or(pre)
 change: && let Some(now) = post.or(pre).inspect(|now| { if action.retransmission { self.tick(*now); } })
 package: ironafs-client
 test: owner::transport::tests::send_limit::good_resend_post_sample_leaves_t_for_the_next_turn
+
+# Direct owner's receive and wait boundaries for request resend.
+
+guard: an armed resend gates the sponsored batch before another receive
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let received = if self.resend_state().is_some() {
+change: let received = if self.resend_state() == Some(ResendState::Ready) {
+package: ironafs-client
+test: owner::calls::tests::wait_read::scheduled_resend_stops_sponsored_receive_before_a_queued_reply
+
+guard: default sponsored calls keep their receive sample sequence
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let received = if self.resend_state().is_some() {
+change: let received = if self.resend_state().is_some() || self.active.is_some() {
+package: ironafs-client
+test: owner::calls::tests::wait_read::sponsored_default_receive_keeps_its_sample_sequence
+
+guard: a batch ends if a resend comes due during the socket call
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let due = drained.is_none() && post.is_some_and(|now| self.timer_due(now));
+change: let due = drained.is_none() && pre.is_some_and(|now| self.timer_due(now));
+package: ironafs-client
+test: owner::calls::tests::wait_read::sponsored_receive_yields_when_rto_elapses_during_the_socket_call
+
+guard: the idle receive boundary sees a ready resend after its timer clears
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: self.resend_state() == Some(ResendState::Ready)
+change: self.resend_state() == Some(ResendState::Pending)
+package: ironafs-client
+test: owner::transport::tests::send_limit::idle_receive_boundary_stops_before_consuming_a_ready_resends_reply
+
+guard: saved and current awake dues include the request resend
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: self.request.as_ref().and_then(|request| request.retry),
+change: self.request.as_ref().filter(|request| !request.resend).and_then(|request| request.retry),
+package: ironafs-client
+test: owner::calls::tests::wait_read::resend_due_uses_both_socket_wait_samples_and_ready_work_never_waits
+
+guard: a ready resend returns from poll without waiting
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: || self.resend_state() == Some(ResendState::Ready)
+change: || self.resend_state() == Some(ResendState::Ready) && !self.is_live_handed_call()
+package: ironafs-client
+test: owner::calls::tests::wait_read::resend_due_uses_both_socket_wait_samples_and_ready_work_never_waits
+
+guard: the owner runs request retry timers on awake time across suspend
+file: crates/ironafs-rx/src/machine.rs
+anchor: self.ready(now.awake, matches!(input, Input::Writable), sink);
+change: self.ready(AwakeInstant::from_nanos(now.boot.as_nanos()), matches!(input, Input::Writable), sink);
+package: ironafs-client
+test: owner::calls::tests::wait_read::owner_resend_cadence_survives_suspend_but_boot_deadline_wins
+
+guard: the late resend's next due comes from its post sample
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: post = self.clock.sample().ok();
+change: post = pre;
+package: ironafs-client
+test: owner::transport::tests::send_limit::late_resend_turn_emits_one_copy_and_sets_next_due_from_post
+
+guard: each serial call has at least one awake second before its first copy
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: const RTO_INITIAL: u64 = 1;
+change: const RTO_INITIAL: u64 = 0;
+package: ironafs-client
+test: owner::transport::tests::send_limit::serial_resends_fit_the_shared_request_and_lab_mark_bounds
+
+guard: receipt before the RTO avoids a copy without waiting for reply completion
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: *request = None;
+change: if head.is_last() { *request = None; }
+package: ironafs-client
+test: owner::calls::tests::wait_read::bc8_seeded_receipt_before_rto_avoids_resends
+
+# Model replay, listing diagnostic, and the checked socket for request copies.
+
+guard: a model resend replays kept datagrams instead of dispatching again
+file: crates/ironafs-rx-lab/src/model.rs
+anchor: latest.as_ref().filter(|call| call.key == key)
+change: latest.as_ref().filter(|call| call.key == key && !head.requests_ack())
+package: ironafs-rx-lab
+test: model::tests::seeded_model_recovers_request_or_reply_loss_and_passes_bc8
+
+guard: the model replay key includes the connection
+file: crates/ironafs-rx-lab/src/model.rs
+anchor: latest.as_ref().filter(|call| call.key == key)
+change: latest.as_ref().filter(|call| call.key.epoch == key.epoch && call.key.call == key.call && call.key.endpoint == key.endpoint && call.key.service == key.service)
+package: ironafs-rx-lab
+test: model::tests::only_the_latest_model_call_replays_without_dispatch
+
+guard: the model replay key includes the epoch
+file: crates/ironafs-rx-lab/src/model.rs
+anchor: latest.as_ref().filter(|call| call.key == key)
+change: latest.as_ref().filter(|call| call.key.connection == key.connection && call.key.call == key.call && call.key.endpoint == key.endpoint && call.key.service == key.service)
+package: ironafs-rx-lab
+test: model::tests::only_the_latest_model_call_replays_without_dispatch
+
+guard: a different call on the same model connection dispatches afresh
+file: crates/ironafs-rx-lab/src/model.rs
+anchor: latest.as_ref().filter(|call| call.key == key)
+change: latest.as_ref().filter(|call| call.key.connection == key.connection && call.key.epoch == key.epoch && call.key.endpoint == key.endpoint && call.key.service == key.service)
+package: ironafs-rx-lab
+test: model::tests::only_the_latest_model_call_replays_without_dispatch
+
+guard: the listing copies the machine resend total
+file: crates/ironafs-rx-lab/src/listing.rs
+anchor: request_retransmits: outgoing.request_retransmits,
+change: request_retransmits: outgoing.request_retransmits.saturating_sub(outgoing.request_retransmits),
+package: ironafs-rx-lab
+test: listing::tests::end_counts_use_the_outgoing_machines_resend_total
+
+guard: the checked link passes the fixed socket destinations for a request copy
+file: crates/ironafs-rx-lab/src/link.rs
+anchor: match socket.send_checked(peer, bytes, endpoints, time) {
+change: match socket.send_checked(peer, bytes, [peer, peer], time) {
+package: ironafs-rx-lab
+test: link::tests::checked_link_guards_a_request_copy_before_and_after_the_socket
+
+guard: the fresh socket mark check still applies after an interruption
+file: crates/ironafs-net/src/udp4.rs
+anchor: if let Err(reason) = time() {
+change: if let Err(SendCutoff::End) = time() { let reason = SendCutoff::End;
+package: ironafs-net
+test: udp4::tests::checked_repeat_after_interruption_still_refuses_at_mark
+
+guard: the checked socket samples after the request copy system call
+file: crates/ironafs-net/src/udp4.rs
+anchor: let cutoff = time().err();
+change: let cutoff = None;
+package: ironafs-rx-lab
+test: link::tests::checked_link_guards_a_request_copy_before_and_after_the_socket

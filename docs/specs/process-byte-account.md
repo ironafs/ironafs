@@ -188,8 +188,9 @@ doubling for the core listing and ID vectors and the FUSE borrowed
 dirent index. Core vectors finish growing before the index starts. Their
 combined allowance covers the index's growth and the optional kind
 hints. FUSE grows directory-record scratch by powers of two before
-copying it into the frame. Known safety bytes total 2,244,969 B, including 16 B in the machine
-for the resend counter and account reference. The machine is 12,784 B.
+copying it into the frame. Known safety bytes total 2,244,969 B,
+including 16 B in the machine for the resend counter and account
+reference. The machine is 12,784 B.
 A live-table slot is 2,440 B (1,064 B more than without payload receipts),
 including space for the per-call request, prefix and gap receipts. At
 4,096 slots that delta is 4,358,144 B, before any allocator excess.

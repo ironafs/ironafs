@@ -166,6 +166,10 @@ impl Datagram for Script<'_> {
 }
 
 fn owner(site: &Site, mark: BootInstant) -> Owner<'_, Script<'_>> {
+    owner_with_end(site, mark, END)
+}
+
+fn owner_with_end(site: &Site, mark: BootInstant, end: BootInstant) -> Owner<'_, Script<'_>> {
     site.owner_with(Script {
         site,
         input: VecDeque::new(),
@@ -181,7 +185,7 @@ fn owner(site: &Site, mark: BootInstant) -> Owner<'_, Script<'_>> {
             LOCATION,
             FILE,
             mark,
-            END,
+            end,
             site.clock.sample().unwrap(),
             &Stop,
         )
@@ -2164,4 +2168,115 @@ fn good_resend_post_sample_leaves_t_for_the_next_turn() {
         owner.active.as_ref().unwrap().outcome,
         Some(Outcome::Failed(Failure::Timeout, true))
     );
+}
+
+#[test]
+fn late_resend_turn_emits_one_copy_and_sets_next_due_from_post() {
+    let site = Site::new();
+    let mark = BootInstant::from_nanos(30_000_000_000);
+    let end = BootInstant::from_nanos(35_000_000_000);
+    let mut owner = owner_with_end(&site, mark, end);
+    let conn = begin(&mut owner, Server::File, FILE);
+    crate::owner::tests::select_resend(&mut owner, b"read", Duration::from_secs(60));
+    owner.turn();
+    site.advance(Duration::from_secs(10));
+    owner.io.outcomes.push_back(Attempt {
+        result: Io::Accepted(()),
+        after: Change::None,
+        after_sample: Change::Advance(250_000_000),
+    });
+    owner.turn();
+    assert_eq!(owner.io.attempted.len(), 2);
+    assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+    assert_eq!(
+        owner.machine.due().1,
+        Some(AwakeInstant::from_nanos(12_250_000_000))
+    );
+    assert_eq!(owner.active.as_ref().unwrap().link.wire.handle, conn);
+}
+
+#[test]
+fn idle_receive_boundary_stops_before_consuming_a_ready_resends_reply() {
+    let site = Site::new();
+    let mut owner = checked_owner(&site, true);
+    begin_eligible(&mut owner);
+    owner.turn();
+    site.advance(Duration::from_secs(1));
+    let batch = site.clock.sample().unwrap();
+    owner.tick(batch);
+    let reply = crate::owner::tests::reply_to(&owner.io.attempted[0], b"ok");
+    owner.io.input.push_back((
+        Received {
+            len: reply.len(),
+            cut: false,
+            local: owner.local,
+            peer: Peer(FILE.into()),
+        },
+        reply,
+    ));
+    assert_eq!(owner.receive_after(batch), Ok(None));
+    assert_eq!(owner.io.input.len(), 1);
+    owner.turn();
+    assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+    assert_eq!(owner.io.input.len(), 0);
+    let Some(Outcome::Completed(reply)) = &owner.active.as_ref().unwrap().outcome else {
+        panic!("expected the received reply to be staged");
+    };
+    assert_eq!(&*reply.bytes, b"ok");
+}
+
+#[test]
+fn serial_resends_fit_the_shared_request_and_lab_mark_bounds() {
+    for window in [20, 90] {
+        let site = Site::new();
+        let mark_secs = if window == 20 { 90 } else { window };
+        let mark = BootInstant::from_nanos(mark_secs * 1_000_000_000);
+        let end = mark.checked_add(Duration::from_secs(5)).unwrap();
+        let mut owner = owner_with_end(&site, mark, end);
+        let conn = owner
+            .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
+            .unwrap();
+        for elapsed in 0..window {
+            owner
+                .begin(site.read(conn, Server::File, Duration::from_secs(window - elapsed)))
+                .unwrap();
+            crate::owner::tests::select_resend(&mut owner, b"read", Duration::from_secs(60));
+            owner.turn();
+            let request = owner.io.attempted.last().unwrap().clone();
+            assert_eq!(request[21], 0x05);
+            site.advance(Duration::from_secs(1));
+            if elapsed + 1 < window {
+                owner.turn();
+                assert_eq!(owner.io.attempted.last().unwrap()[21], 0x07);
+                read_reply(&mut owner, conn, &request, 1, &[4]);
+                owner.take().unwrap().unwrap();
+            } else if window == 90 {
+                stopped(
+                    || {
+                        owner.turn();
+                    },
+                    SendCutoff::Mark,
+                );
+            } else {
+                owner.turn();
+                assert_eq!(
+                    owner.take().unwrap().unwrap_err(),
+                    CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline)),
+                );
+            }
+        }
+        assert_eq!(owner.outgoing_counts().request_retransmits, window - 1);
+        assert_eq!(
+            u64::try_from(
+                owner
+                    .io
+                    .attempted
+                    .iter()
+                    .filter(|bytes| bytes[21] == 0x07)
+                    .count()
+            )
+            .unwrap(),
+            window - 1,
+        );
+    }
 }

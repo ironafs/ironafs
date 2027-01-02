@@ -4,7 +4,17 @@
 //! Model transport and fixture checks.
 
 use ironafs_proto::{FileId, Uniquifier, Vnode, directory::Directory};
-use ironafs_rx::packet::{HEADER_SIZE, encode_request};
+use ironafs_rx::{
+    ConnId,
+    machine::{
+        AckResult, Bracket, CallId, Input, Machine, Notice, Open, Outcome, RequestResult,
+        ResendResult, SendKind, SendResult, Start,
+    },
+    packet::{HEADER_SIZE, encode_request},
+};
+use ironafs_test_support::{SeededClock, SeededRng};
+use ironafs_time::{Clock, ClockKind, Rng, Stamp};
+use std::time::Duration;
 
 use super::*;
 
@@ -474,4 +484,225 @@ fn model_link_keeps_clock_only_read_wait_defaults() {
     let mut link = ModelLink::new(Models::new().unwrap());
     assert!(!link.can_wait_read());
     assert_eq!(link.wait_read(), Ok(ironafs_client::WaitRead::Unsupported));
+}
+
+#[test]
+fn only_the_latest_model_call_replays_without_dispatch() {
+    let mut models = Models::new().unwrap();
+    let file = ENDPOINTS[1];
+    let request = fs::FetchStatus::new(FileId {
+        volume: VOLUME_ID,
+        vnode: Vnode(4),
+        uniquifier: Uniquifier(1),
+    })
+    .unwrap()
+    .encode()
+    .unwrap();
+    let key = SendHeader {
+        epoch: 1,
+        connection: 4,
+        call: 7,
+        serial: 1,
+        service: ServiceId(fs::SERVICE_ID),
+    };
+    let first = packet(key, 1, 1, 0x05, &request);
+    let second = packet(SendHeader { serial: 2, ..key }, 1, 1, 0x07, &request);
+    let replies = models.exchange(file, &first).unwrap();
+    models.replace_file(4, b"updated".to_vec()).unwrap();
+    assert_eq!(models.exchange(file, &second).unwrap(), replies);
+    assert_eq!(models.dispatches.get(), 1);
+
+    for next in [
+        SendHeader {
+            connection: 8,
+            ..key
+        },
+        SendHeader {
+            connection: 8,
+            call: 8,
+            ..key
+        },
+        SendHeader {
+            connection: 8,
+            call: 8,
+            epoch: 2,
+            ..key
+        },
+        key,
+    ] {
+        let fresh = packet(next, 1, 1, 0x05, &request);
+        assert_ne!(models.exchange(file, &fresh).unwrap(), replies);
+    }
+    assert_eq!(models.dispatches.get(), 5);
+}
+
+struct ModelCall {
+    clock: SeededClock,
+    link: ModelLink,
+    machine: Machine<'static>,
+    fixture: Listing,
+}
+
+impl ModelCall {
+    fn open(seed: u64) -> Self {
+        let clock = SeededClock::from_seed(seed);
+        let random = SeededRng::new(seed);
+        let mut machine = Machine::new();
+        let fixture = Listing::new(FILE).unwrap();
+        let request = &fixture.requests[0];
+        let at = clock.sample().unwrap();
+        let mut notices = Vec::new();
+        machine
+            .step(
+                Some(at),
+                Input::Open(
+                    Open {
+                        handle: ConnId(1),
+                        local: LINK_ENDPOINT,
+                        peer: ENDPOINTS[0],
+                        service: ServiceId(vl::SERVICE_ID),
+                        permit: 1,
+                    },
+                    &mut |bytes| random.fill(bytes).is_ok(),
+                ),
+                &mut |notice| notices.push(notice),
+            )
+            .unwrap();
+        assert_eq!(notices.pop(), Some(Notice::Opened(ConnId(1), Ok(()))));
+        machine
+            .step(
+                Some(at),
+                Input::StartWithRequestResend(Start {
+                    handle: ConnId(1),
+                    call: CallId(1),
+                    request,
+                    request_cap: request.len(),
+                    reply_cap: fixture.replies[0].len(),
+                    deadline: ironafs_client::time::deadline_after(
+                        &clock,
+                        ClockKind::Boot,
+                        &at,
+                        Duration::from_secs(20),
+                    )
+                    .unwrap(),
+                    timeout: None,
+                    keepalive: false,
+                }),
+                &mut |_| panic!("unexpected verdict"),
+            )
+            .unwrap();
+        Self {
+            clock,
+            link: ModelLink::new(Models::new().unwrap()),
+            machine,
+            fixture,
+        }
+    }
+
+    fn advance(&mut self, duration: Duration) {
+        self.clock.advance(duration).unwrap();
+        self.machine
+            .step(Some(self.clock.sample().unwrap()), Input::Tick, &mut |_| {
+                panic!("unexpected verdict")
+            })
+            .unwrap();
+    }
+
+    fn hand_off(&mut self, deliver: bool) -> Vec<u8> {
+        let mut output = [0; PACKET_MAX];
+        let send = self
+            .machine
+            .next_send(&mut output, &mut |_| panic!("unexpected verdict"))
+            .unwrap();
+        let packet = &output[..send.len];
+        let at = self.clock.sample().unwrap();
+        if deliver {
+            assert_eq!(
+                self.link.send(send.local, send.peer, packet),
+                Io::Accepted(())
+            );
+        }
+        self.resolve_request(send, at);
+        packet.to_vec()
+    }
+
+    fn resolve_request(&mut self, send: ironafs_rx::machine::Send, at: Stamp) {
+        let result = if send.retransmission {
+            SendResult::RequestResend(ResendResult::Attempted(Some(at.awake)))
+        } else {
+            SendResult::Request(RequestResult::Accepted(Bracket {
+                pre: Some(at),
+                post: Some(at),
+            }))
+        };
+        assert!(
+            self.machine
+                .sent(send.id, result, &mut |_| panic!("unexpected verdict"))
+        );
+    }
+
+    fn complete(&mut self, expected_resends: u64) {
+        let mut input = [0; PACKET_MAX + 1];
+        let Io::Accepted(read) = self.link.receive(&mut input) else {
+            panic!("model reply missing");
+        };
+        let mut notices = Vec::new();
+        self.machine
+            .step(
+                Some(self.clock.sample().unwrap()),
+                Input::Read {
+                    local: read.local,
+                    peer: read.peer,
+                    bytes: &input[..read.len],
+                },
+                &mut |notice| notices.push(notice),
+            )
+            .unwrap();
+        let [Notice::Call(CallId(1), Outcome::Completed(reply))] = notices.as_slice() else {
+            panic!("expected one successful call");
+        };
+        assert_eq!(&*reply.bytes, &self.fixture.replies[0]);
+        assert_eq!(self.link.models.borrow().dispatches.get(), 1);
+        self.advance(Duration::from_secs(2));
+        let mut output = [0; PACKET_MAX];
+        while let Some(send) = self
+            .machine
+            .next_send(&mut output, &mut |_| panic!("second verdict"))
+        {
+            assert_eq!(send.kind, SendKind::Ack);
+            assert!(self.machine.sent(
+                send.id,
+                SendResult::Ack(AckResult::Accepted),
+                &mut |_| panic!("second verdict")
+            ));
+        }
+        assert_eq!(self.machine.counts().request_retransmits, expected_resends);
+    }
+}
+
+#[test]
+fn seeded_model_recovers_request_or_reply_loss_and_passes_bc8() {
+    for seed in 1..=4 {
+        for loss in [None, Some("request"), Some("reply")] {
+            let mut run = ModelCall::open(seed);
+            let first = run.hand_off(loss != Some("request"));
+            assert_eq!(first[21], 0x05);
+            if loss == Some("reply") {
+                let mut input = [0; PACKET_MAX + 1];
+                assert!(matches!(run.link.receive(&mut input), Io::Accepted(_)));
+                assert!(matches!(run.link.receive(&mut input), Io::WouldBlock));
+            }
+            if loss.is_some() {
+                run.advance(Duration::from_secs(1));
+                let copy = run.hand_off(true);
+                assert_eq!(copy[21], 0x07);
+                assert_eq!(&copy[..16], &first[..16]);
+                assert_ne!(&copy[16..20], &first[16..20]);
+                assert_eq!(&copy[HEADER_SIZE..], &first[HEADER_SIZE..]);
+            } else {
+                run.advance(Duration::from_millis(53 * seed));
+            }
+            run.complete(u64::from(loss.is_some()));
+        }
+    }
 }

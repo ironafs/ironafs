@@ -8,8 +8,8 @@ use ironafs_rx::{
     NotSentCause, Peer, ServiceId,
     acceptor::{IdleConnection, IdleConnectionKey, Sponsor, SponsorKey},
     machine::{
-        AckResult, Bracket, CallId, Input, Notice, READ_BATCH, RequestResult, ResendResult, Send,
-        SendKind, SendResult,
+        AckResult, Bracket, CallId, Input, Notice, READ_BATCH, RequestResult, ResendResult,
+        ResendState, Send, SendKind, SendResult,
     },
     packet::{DropReason, PACKET_MAX, Packet},
 };
@@ -36,9 +36,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
             let poll = self.mount_turn(earlier);
             return !self.stop_work() && poll;
         }
-        if self.start_batch(earlier).is_none() {
+        let Some((batch, _)) = self.start_batch(earlier) else {
             return false;
-        }
+        };
         if self
             .active
             .as_ref()
@@ -55,13 +55,18 @@ impl<'a, D: Datagram> Owner<'a, D> {
         }
         let mut read = false;
         for _ in 0..READ_BATCH {
-            match self.receive(None) {
-                Ok(Io::WouldBlock) => break,
+            let received = if self.resend_state().is_some() {
+                self.receive_after(batch)
+            } else {
+                self.receive(None).map(Some)
+            };
+            match received {
+                Ok(Some(Io::WouldBlock)) => break,
                 // Without a sample here, the next turn applies the cancel.
-                Ok(Io::Error(_)) if self.cancelled().is_some() => return false,
-                Ok(Io::Error(_)) => continue,
-                Err(_) => return false,
-                Ok(Io::Accepted(())) => read = true,
+                Ok(Some(Io::Error(_))) if self.cancelled().is_some() => return false,
+                Ok(Some(Io::Error(_))) => continue,
+                Ok(None) | Err(_) => return false,
+                Ok(Some(Io::Accepted(()))) => read = true,
             }
             if self.acceptor.ready().is_some()
                 || self
@@ -217,6 +222,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
     fn cancelled(&self) -> Option<CallId> {
         let call = self.active.as_ref().filter(|call| call.cancel.is_set());
         call.map(|call| call.id)
+    }
+
+    pub(super) fn resend_state(&self) -> Option<ResendState> {
+        let call = self.active.as_ref()?;
+        self.machine.resend_state(call.link.wire.handle)
     }
 
     pub(super) fn due(&self) -> (Option<BootInstant>, Option<AwakeInstant>) {
@@ -984,7 +994,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
 
     pub(super) fn timer_due(&self, now: Stamp) -> bool {
         let (boot, awake) = self.due();
-        boot.is_some_and(|at| at <= now.boot) || awake.is_some_and(|at| at <= now.awake)
+        self.resend_state() == Some(ResendState::Ready)
+            || boot.is_some_and(|at| at <= now.boot)
+            || awake.is_some_and(|at| at <= now.awake)
     }
 
     /// Checks the receive boundary against the batch that just ran due work.

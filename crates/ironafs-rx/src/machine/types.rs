@@ -94,8 +94,17 @@ pub enum Input<'a> {
     ClockFault,
     /// Run due timers.
     Tick,
-    /// Wake a first retry early and make any elapsed retry ready.
+    /// Wake a first send's retry. A retransmission waits for a timer step.
     Writable,
+}
+
+/// Request retransmission work for a handed call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResendState {
+    /// The awake due time participates in [`super::Machine::due`].
+    Pending,
+    /// The timer fired and the copy is waiting for the send drain.
+    Ready,
 }
 
 /// The input remains with the owner until a send is resolved or a drain ends.

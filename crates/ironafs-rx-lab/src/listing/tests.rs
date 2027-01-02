@@ -3,7 +3,7 @@
 
 //! Listing limits and name rendering.
 
-use super::{BUDGET, escape};
+use super::{BUDGET, Counts, escape};
 
 #[test]
 fn budget_is_the_largest_single_call_charge() {
@@ -41,4 +41,15 @@ fn every_name_octet_uses_the_specified_escape() {
         escape(octets, &mut actual);
         assert_eq!(actual, expected[row], "first octet {:02x}", octets[0]);
     }
+}
+
+#[test]
+fn end_counts_use_the_outgoing_machines_resend_total() {
+    let mut outgoing = ironafs_rx::machine::Counts::default();
+    outgoing.request_retransmits += 37;
+    let counts = Counts::from_owner(1, 2, 3, &outgoing);
+    assert_eq!(
+        counts.to_string(),
+        "suspect=1 hints=2 refused=3 request_retransmits=37"
+    );
 }

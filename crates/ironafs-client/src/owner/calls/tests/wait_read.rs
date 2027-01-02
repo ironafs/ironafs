@@ -26,7 +26,7 @@ use ironafs_time::{
 use crate::{
     CheckedSend, Datagram, Io, Owner, Received, SendCutoff, SendLimit, Server, Ticket, WaitRead,
     owner::{
-        tests::{LOCAL, Site, Socket, Stop, reply_to},
+        tests::{LOCAL, Site, Socket, Stop, reply_to, select_resend},
         transport::tests::send_limit::{FILE, LOCATION, checked_send, stopped},
     },
 };
@@ -215,6 +215,20 @@ fn live_handed<'a>(
     duration: Duration,
     limit: Option<Duration>,
 ) -> (Owner<'a, WaitSocket<'a>>, Arc<Flag>) {
+    let (mut owner, cancel) = queued_call(site, clock, opted_in, duration, limit);
+    assert!(owner.turn());
+    assert!(owner.is_live_handed_call());
+    clock.reset_counts();
+    (owner, cancel)
+}
+
+fn queued_call<'a>(
+    site: &'a Site,
+    clock: &'a ScriptClock<'a>,
+    opted_in: bool,
+    duration: Duration,
+    limit: Option<Duration>,
+) -> (Owner<'a, WaitSocket<'a>>, Arc<Flag>) {
     let mut owner = site.owner_with(WaitSocket::new(opted_in));
     owner.clock = clock;
     if let Some(mark_after) = limit {
@@ -236,9 +250,6 @@ fn live_handed<'a>(
     let cancel = Arc::new(Flag::default());
     call.cancel = cancel.clone();
     owner.begin(call).unwrap();
-    assert!(owner.turn());
-    assert!(owner.is_live_handed_call());
-    clock.reset_counts();
     (owner, cancel)
 }
 
@@ -1090,4 +1101,182 @@ fn step2_and_step3_saved_only_near_due_blocks_socket_wait() {
         assert_eq!(clock.waits(), usize::from(!step3));
         assert_eq!(clock.samples(), 2);
     }
+}
+
+fn resend_call<'a>(
+    site: &'a Site,
+    clock: &'a ScriptClock<'a>,
+) -> (Owner<'a, WaitSocket<'a>>, Arc<Flag>) {
+    let (mut owner, cancel) = queued_call(site, clock, true, Duration::from_secs(20), None);
+    select_resend(&mut owner, b"read", Duration::from_secs(10));
+    assert!(owner.turn());
+    clock.reset_counts();
+    (owner, cancel)
+}
+
+#[test]
+fn scheduled_resend_stops_sponsored_receive_before_a_queued_reply() {
+    let site = Site::new();
+    let clock = ScriptClock::new(&site.clock);
+    let (mut owner, _) = resend_call(&site, &clock);
+    let reply = reply_to(&owner.io.socket.0[0], b"ok");
+    owner.io.reads.push_back(Io::Accepted((
+        Received {
+            len: reply.len(),
+            cut: false,
+            local: LOCAL,
+            peer: Peer(FILE.into()),
+        },
+        reply,
+    )));
+    clock.push_sample(SampleStep::Advance(Duration::from_millis(999)));
+    clock.push_sample(SampleStep::Advance(Duration::from_millis(1)));
+    assert!(!owner.turn());
+    assert_eq!(owner.io.reads.len(), 1);
+    assert_eq!(owner.outgoing_counts().request_retransmits, 0);
+    owner.turn();
+    assert!(owner.io.reads.is_empty());
+    assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+    assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"ok");
+}
+
+#[test]
+fn resend_due_uses_both_socket_wait_samples_and_ready_work_never_waits() {
+    for delayed_sample in [false, true] {
+        let site = Site::new();
+        let clock = ScriptClock::new(&site.clock);
+        let (mut owner, cancel) = resend_call(&site, &clock);
+        let near = Duration::from_millis(991);
+        if delayed_sample {
+            clock.push_sample(SampleStep::Advance(Duration::ZERO));
+            clock.push_sample(SampleStep::Advance(near));
+        } else {
+            site.advance(near);
+        }
+        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        assert_eq!(owner.io.wait_calls, 0);
+        assert_eq!(clock.waits(), usize::from(!delayed_sample));
+        assert_eq!(owner.outgoing_counts().request_retransmits, 0);
+    }
+
+    let site = Site::new();
+    let clock = ScriptClock::new(&site.clock);
+    let (mut owner, cancel) = resend_call(&site, &clock);
+    site.advance(Duration::from_secs(1));
+    let now = site.clock.sample().unwrap();
+    owner.step(ironafs_rx::machine::Input::Tick, Some(now));
+    assert_eq!(
+        owner.machine.due().1,
+        now.awake.checked_add(Duration::from_secs(9))
+    );
+    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.io.wait_calls, 0);
+    assert_eq!(clock.waits(), 0);
+    owner.turn();
+    assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+}
+
+#[test]
+fn owner_resend_cadence_survives_suspend_but_boot_deadline_wins() {
+    use ironafs_rx::{NoReplyCause, RpcError};
+
+    for suspended in [5, 25] {
+        let site = Site::new();
+        let clock = ScriptClock::new(&site.clock);
+        let (mut owner, _) = resend_call(&site, &clock);
+        site.advance(Duration::from_millis(500));
+        site.clock.suspend(Duration::from_secs(suspended)).unwrap();
+        owner.turn();
+        assert_eq!(owner.outgoing_counts().request_retransmits, 0);
+        if suspended == 5 {
+            site.advance(Duration::from_millis(500));
+            owner.turn();
+            assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+            assert_eq!(site.clock.boot().unwrap().as_nanos(), 6_000_000_000);
+        } else {
+            assert_eq!(
+                owner.take().unwrap().unwrap_err(),
+                crate::CallError::Rpc(RpcError::NoReply(NoReplyCause::Deadline)),
+            );
+        }
+    }
+}
+
+#[test]
+fn bc8_seeded_receipt_before_rto_avoids_resends() {
+    for seed in 0..8 {
+        let mut site = Site::new();
+        site.clock = SeededClock::from_seed(seed);
+        let clock = ScriptClock::new(&site.clock);
+        let (mut owner, _) = resend_call(&site, &clock);
+        site.advance(Duration::from_millis(17 + seed * 123));
+        schedule_delayed_ack(&mut owner);
+        site.advance(Duration::from_secs(1));
+        owner.turn();
+        let mut reply = reply_to(&owner.io.socket.0[0], b"b");
+        reply[15] = 2;
+        owner.io.reads.push_back(Io::Accepted((
+            Received {
+                len: reply.len(),
+                cut: false,
+                local: LOCAL,
+                peer: Peer(FILE.into()),
+            },
+            reply,
+        )));
+        owner.turn();
+        assert_eq!(
+            owner.outgoing_counts().request_retransmits,
+            0,
+            "seed {seed}"
+        );
+        assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"ab");
+    }
+}
+
+#[test]
+fn sponsored_default_receive_keeps_its_sample_sequence() {
+    let site = Site::new();
+    let clock = ScriptClock::new(&site.clock);
+    let (mut owner, _) = live_handed(&site, &clock, true, Duration::from_secs(20), None);
+    let reply = reply_to(&owner.io.socket.0[0], b"ok");
+    owner.io.reads.push_back(Io::Accepted((
+        Received {
+            len: reply.len(),
+            cut: false,
+            local: LOCAL,
+            peer: Peer(FILE.into()),
+        },
+        reply,
+    )));
+    owner.turn();
+    assert_eq!(clock.samples(), 2);
+    assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"ok");
+}
+
+#[test]
+fn sponsored_receive_yields_when_rto_elapses_during_the_socket_call() {
+    let site = Site::new();
+    let clock = ScriptClock::new(&site.clock);
+    let (mut owner, _) = resend_call(&site, &clock);
+    let reply = reply_to(&owner.io.socket.0[0], b"ok");
+    owner.io.reads.push_back(Io::Error(ErrorKind::Interrupted));
+    owner.io.reads.push_back(Io::Accepted((
+        Received {
+            len: reply.len(),
+            cut: false,
+            local: LOCAL,
+            peer: Peer(FILE.into()),
+        },
+        reply,
+    )));
+    clock.push_sample(SampleStep::Advance(Duration::from_millis(998)));
+    clock.push_sample(SampleStep::Advance(Duration::ZERO));
+    clock.push_sample(SampleStep::Advance(Duration::from_millis(2)));
+    assert!(!owner.turn());
+    assert_eq!(clock.samples(), 3);
+    assert_eq!(owner.io.reads.len(), 1);
+    owner.turn();
+    assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+    assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"ok");
 }
