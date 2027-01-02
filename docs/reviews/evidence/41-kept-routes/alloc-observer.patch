@@ -1,0 +1,888 @@
+diff --git a/crates/ironafs-cache/src/routes/tests.rs b/crates/ironafs-cache/src/routes/tests.rs
+index 30b2043..0abc212 100644
+--- a/crates/ironafs-cache/src/routes/tests.rs
++++ b/crates/ironafs-cache/src/routes/tests.rs
+@@ -8,6 +8,7 @@ mod qualification;
+ 
+ use super::*;
+ use crate::proof::TicketIdentity;
++use ironafs_test_support::allocations::AllocationProbe;
+ use ironafs_time::{AwakeInstant, Doubt, WallTime};
+ 
+ const SECOND: u64 = 1_000_000_000;
+@@ -206,6 +207,25 @@ fn borrow_root(
+     );
+ }
+ 
++fn keep_and_borrow(
++    request: &mut Request<'_, '_, '_, 2>,
++    pairs: usize,
++    now: &LiveRoute,
++    end: BootDeadline,
++) -> RouteSerial {
++    let root = install_and_borrow_root(request, now, end);
++    if pairs == 2 {
++        let serial = install(request, &replies(OTHER, 2, SECOND), now)
++            .unwrap()
++            .unwrap();
++        assert_eq!(
++            request.select(key(OTHER), IdentityCheck::new(false), now, end),
++            Ok(Some(serial))
++        );
++    }
++    root
++}
++
+ #[track_caller]
+ fn assert_ended_borrow_cancels_staged_entry(
+     request: &mut Request<'_, '_, '_, 2>,
+@@ -967,27 +987,54 @@ fn failed_sample_between_replies_defeats_staged_candidate() {
+ 
+ #[test]
+ fn expiry_keeps_storage_until_selection() {
+-    let account = Account::new(4096);
+-    let mut routes = routes(&account, 100 * SECOND);
+-    let fresh = account.reserve(64).unwrap();
+-    let base = account.reserved();
+-    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
+-    install_and_borrow_root(&mut request, &live(4 * SECOND), deadline(u64::MAX));
+-    assert_eq!(
+-        request.check(&live(31 * SECOND), deadline(120 * SECOND)),
+-        Err(VfsError::Stale)
+-    );
+-    assert_eq!(account.reserved(), base + 240);
+-    assert_eq!(
+-        restart_request(&mut routes, RequestMode::Serving).select(
+-            key(ROOT),
+-            IdentityCheck::new(false),
+-            &live(31 * SECOND),
+-            deadline(u64::MAX)
+-        ),
+-        Ok(None)
+-    );
+-    assert_eq!(account.reserved(), base);
++    AllocationProbe::verify();
++    let now = live(4 * SECOND);
++    let end = deadline(120 * SECOND);
++    for pairs in [1, 2] {
++        for (cause, selection, ended) in [
++            (
++                "route end",
++                "free expired slots at selection",
++                live(31 * SECOND),
++            ),
++            (
++                "network change",
++                "free network-ended slots at selection",
++                LiveRoute {
++                    network: now.network + 1,
++                    ..now
++                },
++            ),
++        ] {
++            let account = Account::new(4096);
++            let mut routes = routes(&account, 100 * SECOND);
++            let fresh = account.reserve(64).unwrap();
++            let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
++            keep_and_borrow(&mut request, pairs, &now, end);
++            assert_eq!(account.reserved(), 64 + pairs * SLOT_BYTES);
++            let pressure = account
++                .reserve(account.ceiling() - account.reserved())
++                .unwrap();
++            assert_eq!(
++                AllocationProbe::route_cleanup(cause, pairs, || request.check(&ended, end)),
++                Err(VfsError::Stale)
++            );
++            assert!(
++                request.routes.places[..pairs]
++                    .iter()
++                    .all(|place| place.ended)
++            );
++            assert_eq!(account.reserved(), account.ceiling());
++            let mut request = restart_request(&mut routes, RequestMode::Serving);
++            assert_eq!(
++                AllocationProbe::route_cleanup(selection, pairs, || {
++                    request.select(key(ROOT), IdentityCheck::new(false), &ended, end)
++                }),
++                Ok(None)
++            );
++            assert_eq!(account.reserved(), pressure.bytes() + 64);
++        }
++    }
+ }
+ 
+ #[test]
+@@ -2391,27 +2438,82 @@ fn period_change_without_file_retires_old_pair_before_admission() {
+ 
+ #[test]
+ fn finished_request_cannot_lend_its_borrow_to_the_next_request() {
+-    let account = Account::new(4096);
+-    let fresh = account.reserve(64).unwrap();
++    AllocationProbe::verify();
+     let now = live(5 * SECOND);
+     let end = deadline(50 * SECOND);
+-    let mut routes = routes(&account, 100 * SECOND);
+-    let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
+-    let serial = install_and_borrow_root(&mut request, &now, end);
+-    let mut next = restart_request(&mut routes, RequestMode::Serving);
+-    assert_eq!(
+-        next.pair(key(ROOT), serial, &now, end).unwrap_err(),
+-        VfsError::Stale
+-    );
+-    assert_eq!(
+-        next.select(
+-            key(ROOT),
+-            IdentityCheck::new(false),
+-            &live(29 * SECOND),
+-            end
+-        ),
+-        Ok(None)
+-    );
++    for pairs in [1, 2] {
++        let account = Account::new(4096);
++        let fresh = account.reserve(64).unwrap();
++        let mut routes = routes(&account, 100 * SECOND);
++        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
++        let serial = keep_and_borrow(&mut request, pairs, &now, end);
++        assert_eq!(account.reserved(), 64 + pairs * SLOT_BYTES);
++        let pressure = account
++            .reserve(account.ceiling() - account.reserved())
++            .unwrap();
++        let fresh = AllocationProbe::route_cleanup("request end releases borrows", pairs, || {
++            routes.finish_request()
++        })
++        .unwrap();
++        assert_eq!(fresh.bytes(), 64);
++        assert!(
++            routes
++                .store
++                .places
++                .iter()
++                .all(|place| place.borrow.is_none())
++        );
++        let mut next = start_request(&mut routes, fresh, RequestMode::Serving);
++        assert_eq!(
++            next.pair(key(ROOT), serial, &now, end).unwrap_err(),
++            VfsError::Stale
++        );
++        assert_eq!(
++            next.select(
++                key(ROOT),
++                IdentityCheck::new(false),
++                &live(29 * SECOND),
++                end
++            ),
++            Ok(None)
++        );
++        assert_eq!(
++            account.reserved(),
++            pressure.bytes() + 64 + pairs * SLOT_BYTES
++        );
++    }
++}
++
++#[test]
++fn cancelling_a_staged_route_keeps_the_borrowed_pairs() {
++    AllocationProbe::verify();
++    let now = live(5 * SECOND);
++    let end = deadline(50 * SECOND);
++    for pairs in [1, 2] {
++        let account = Account::new(4096);
++        let mut routes = routes(&account, 100 * SECOND);
++        let fresh = account.reserve(64).unwrap();
++        let mut request = start_request(&mut routes, fresh, RequestMode::Serving);
++        let serial = keep_and_borrow(&mut request, pairs, &now, end);
++        let entry = replies(ROOT, 1, 4 * SECOND).entry;
++        stage_first_send(&mut request, &entry).unwrap().unwrap();
++        assert_eq!(account.reserved(), 64 + (pairs + 1) * SLOT_BYTES);
++        let pressure = account
++            .reserve(account.ceiling() - account.reserved())
++            .unwrap();
++        AllocationProbe::route_cleanup("cancel staged route", pairs, || {
++            request.cancel_candidate();
++        });
++        assert!(request.active.pending.is_none());
++        assert_eq!(
++            account.reserved(),
++            pressure.bytes() + 64 + pairs * SLOT_BYTES
++        );
++        assert_eq!(
++            request.pair(key(ROOT), serial, &now, end).unwrap().volume(),
++            VolumeId(1)
++        );
++    }
+ }
+ 
+ #[test]
+diff --git a/crates/ironafs-client/src/owner/transport/tests/send_limit.rs b/crates/ironafs-client/src/owner/transport/tests/send_limit.rs
+index d363c42..6cedc6e 100644
+--- a/crates/ironafs-client/src/owner/transport/tests/send_limit.rs
++++ b/crates/ironafs-client/src/owner/transport/tests/send_limit.rs
+@@ -5,6 +5,7 @@
+ 
+ use core::net::{Ipv4Addr, SocketAddrV4};
+ use std::{
++    cell::Cell,
+     collections::VecDeque,
+     io::ErrorKind,
+     panic::{AssertUnwindSafe, catch_unwind},
+@@ -17,6 +18,7 @@ use ironafs_rx::{
+     machine::Local,
+     packet::{SendHeader, encode_request},
+ };
++use ironafs_test_support::allocations::AllocationProbe;
+ 
+ use super::*;
+ use crate::{SendCutoff, SendLimit, owner::tests::Stop};
+@@ -103,6 +105,7 @@ struct Script<'a> {
+     refuse_at: Option<usize>,
+     refused: usize,
+     attempted: Vec<Vec<u8>>,
++    repeat_probe: Option<&'a Cell<Option<usize>>>,
+ }
+ 
+ impl Datagram for Script<'_> {
+@@ -161,6 +164,19 @@ impl Datagram for Script<'_> {
+         } else {
+             after_sample.apply(self.site);
+         }
++        if let Some(probe) = self.repeat_probe
++            && matches!(
++                out,
++                CheckedSend::Attempted {
++                    result: Io::Error(_),
++                    ..
++                }
++            )
++        {
++            // The fixture has recorded the first attempt. Observe the owner
++            // from here through refusal of the repeat and delivery of the result.
++            probe.set(Some(AllocationProbe::count()));
++        }
+         out
+     }
+ }
+@@ -175,6 +191,7 @@ fn owner(site: &Site, mark: BootInstant) -> Owner<'_, Script<'_>> {
+         refuse_at: None,
+         refused: 0,
+         attempted: Vec::new(),
++        repeat_probe: None,
+     })
+     .with_send_limit(
+         SendLimit::new(
+@@ -1280,9 +1297,11 @@ fn lab_destination_refusal_is_terminal_without_counting_a_socket_error() {
+ 
+ #[test]
+ fn lab_refusal_after_an_indeterminate_send_preserves_possible_handoff() {
++    AllocationProbe::verify();
+     for idle in [false, true] {
+         let account = Account::new(ironafs_budget::PROCESS_BYTES);
+         let site = Site::new();
++        let probe = Cell::new(None);
+         let mut owner = owner(&site, MARK);
+         if idle {
+             owner = owner
+@@ -1292,6 +1311,7 @@ fn lab_refusal_after_an_indeterminate_send_preserves_possible_handoff() {
+         let mut owner = owner.with_safety(&account).unwrap();
+         begin(&mut owner, Server::File, FILE);
+         owner.io.refuse_at = Some(1);
++        owner.io.repeat_probe = Some(&probe);
+         owner.io.outcomes.push_back(Attempt {
+             result: Io::Error(ErrorKind::Interrupted),
+             after: Change::None,
+@@ -1302,6 +1322,7 @@ fn lab_refusal_after_an_indeterminate_send_preserves_possible_handoff() {
+             .unwrap();
+         owner.turn();
+         let result = owner.take().unwrap();
++        AllocationProbe::unchanged(probe.get().unwrap());
+         assert_eq!(owner.io.attempted.len(), 1);
+         assert_eq!(owner.io.refused, 1);
+         assert_eq!(owner.hints, 1);
+diff --git a/crates/ironafs-client/tests/it/mount/crossings/routes.rs b/crates/ironafs-client/tests/it/mount/crossings/routes.rs
+index a973fc8..eb7f21c 100644
+--- a/crates/ironafs-client/tests/it/mount/crossings/routes.rs
++++ b/crates/ironafs-client/tests/it/mount/crossings/routes.rs
+@@ -3,6 +3,7 @@
+ 
+ use super::*;
+ use ironafs_budget::Account;
++use ironafs_test_support::allocations::AllocationProbe;
+ 
+ use super::super::idle::root_attributes as attributes;
+ use crossing::{FRESH, NAMES, ROOM};
+@@ -193,6 +194,12 @@ fn edge(rig: &Rig, fresh_second: bool) {
+     rig.fs(&rig.directory(31).0);
+ }
+ 
++fn fill_second(rig: &Rig, mount: &mut Runner<'_, '_>) {
++    edge(rig, true);
++    entry(lookup(rig, mount, ROOT));
++    finish(mount, HeldReply::Answer, ACCEPTED);
++}
++
+ #[test]
+ fn binding_hit_second_miss_then_two_hits_and_replay() {
+     let rig = Rig::new();
+@@ -497,6 +504,7 @@ fn receipt_stage_slot_and_bypass_are_independent() {
+ 
+ #[test]
+ fn no_room_held_on_local_refusal_failed_start_or_stopped_drop() {
++    AllocationProbe::verify();
+     for single in [true, false] {
+         let rig = Rig::new();
+         let account = Account::new(ROOM);
+@@ -517,15 +525,37 @@ fn no_room_held_on_local_refusal_failed_start_or_stopped_drop() {
+         assert_eq!(account.reserved(), base);
+         finish(&mut mount, HeldReply::Answer, ACCEPTED);
+         let handle = rig.open_directory(&mut mount);
++        if !single {
++            fill_second(&rig, &mut mount);
++        }
+         rig.script.would_block();
+         let (status, data) = rig.directory(21);
+         rig.fs(&status);
+         rig.fs(&data);
+         listing(rig.page(&mut mount, &handle, ROOT, Cookie::START));
+-        mount.stop(ironafs_client::OwnerStop::Shutdown, |_| {});
+-        assert_eq!(account.reserved(), base + FRESH);
++        let pairs = if single { 1 } else { 2 };
++        assert_eq!(account.reserved(), base + FRESH + pairs * 240);
++        let pressure = account
++            .reserve(account.ceiling() - account.reserved())
++            .unwrap();
++        let stopped = AllocationProbe::route_cleanup("stop retires slots", pairs, || {
++            mount.stop(ironafs_client::OwnerStop::Shutdown, |_| {
++                assert_eq!(account.reserved(), pressure.bytes() + base + FRESH);
++            })
++        });
++        assert!(stopped.closing_clean);
++        assert_eq!(account.reserved(), pressure.bytes() + base + FRESH);
++        let reclaimed = account.reserve(pairs * 240).unwrap();
++        assert_eq!(account.reserved(), account.ceiling());
++        let pressure_bytes = pressure.bytes() + reclaimed.bytes();
++        let before = AllocationProbe::count();
+         drop(mount);
+-        assert_eq!(account.reserved(), base);
++        assert_eq!(account.reserved(), pressure_bytes + base);
++        drop(service);
++        AllocationProbe::assert_route_cleanup(before, "drop after stop fence", pairs);
++        assert_eq!(account.reserved(), pressure_bytes);
++        drop(reclaimed);
++        drop(pressure);
+ 
+         let other = Rig::new();
+         let mut service = owner(&other, &account);
+@@ -554,21 +584,37 @@ fn no_room_held_on_local_refusal_failed_start_or_stopped_drop() {
+ 
+ #[test]
+ fn deferred_kind_loss_survives_until_replacement_write() {
++    AllocationProbe::verify();
+     for single in [true, false] {
+-        let rig = Rig::new();
+-        let account = Account::new(ROOM);
+-        let mut owner = owner(&rig, &account);
+-        let base = account.reserved();
+-        let mut mount = trial_for(&rig, &mut owner, single);
+-        let handle = rig.open_directory(&mut mount);
+-        page_at(&rig, &mut mount, &handle, 1100);
+-        assert_eq!(mount.directory_kinds(1), Ok(vec![None]));
+-        assert_eq!(mount.check(HeldReply::Error), Ok(()));
+-        assert_eq!(account.reserved(), base + FRESH + 240);
+-        mount.settle(SettledReply::NotAccepted);
+-        assert_eq!(account.reserved(), base + FRESH);
+-        assert!(!mount.end());
+-        assert_eq!(account.reserved(), base);
++        for fault in ["lost kind reply", "refused kind reply"] {
++            let rig = Rig::new();
++            let account = Account::new(ROOM);
++            let mut owner = owner(&rig, &account);
++            let base = account.reserved();
++            let mut mount = trial_for(&rig, &mut owner, single);
++            let handle = rig.open_directory(&mut mount);
++            if !single {
++                fill_second(&rig, &mut mount);
++            }
++            page_at(&rig, &mut mount, &handle, 1100);
++            if fault == "refused kind reply" {
++                rig.script.would_block();
++                rig.fs(&[0; 4]);
++            }
++            assert_eq!(mount.directory_kinds(1), Ok(vec![None]));
++            assert_eq!(mount.check(HeldReply::Error), Ok(()));
++            let pairs = if single { 1 } else { 2 };
++            assert_eq!(account.reserved(), base + FRESH + pairs * 240);
++            let pressure = account
++                .reserve(account.ceiling() - account.reserved())
++                .unwrap();
++            AllocationProbe::route_cleanup(fault, pairs, || {
++                mount.settle(SettledReply::NotAccepted);
++            });
++            assert_eq!(account.reserved(), pressure.bytes() + base + FRESH);
++            assert!(!mount.end());
++            assert_eq!(account.reserved(), pressure.bytes() + base);
++        }
+     }
+ }
+ 
+diff --git a/crates/ironafs-fuse/src/driver/direct/tests.rs b/crates/ironafs-fuse/src/driver/direct/tests.rs
+index 745e0e0..7ed40f4 100644
+--- a/crates/ironafs-fuse/src/driver/direct/tests.rs
++++ b/crates/ironafs-fuse/src/driver/direct/tests.rs
+@@ -1981,6 +1981,9 @@ fn direct_loop_writes_terminal_success_and_refusal_from_the_startup_workspace()
+ 
+ #[test]
+ fn direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot() {
++    use ironafs_test_support::allocations::AllocationProbe;
++
++    AllocationProbe::verify();
+     let account = Account::new(PROCESS_BYTES);
+     let mut storage = saturated_direct_storage(&account);
+     let session = &mut storage.session;
+@@ -1994,23 +1997,29 @@ fn direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot() {
+         .reserve(account.ceiling() - account.reserved())
+         .unwrap();
+     let flush = frame(25, 4097, FILE, UID, &[0; 24]);
++    let before = AllocationProbe::count();
+     let (_, Request::Flush { reply, .. }) = session.decode(&flush).unwrap() else {
+         panic!("flush refused");
+     };
+     let written = session.finish_with(reply.ok(), write).unwrap();
++    AllocationProbe::unchanged(before);
+     assert_eq!(written, (16, 0, 4097));
+ 
+     let statfs = frame(17, 4098, FILE, UID, &[]);
++    let before = AllocationProbe::count();
+     let (_, Request::Statfs { reply }) = session.decode(&statfs).unwrap() else {
+         panic!("statfs refused");
+     };
+     let written = session
+         .finish_with(reply.error(Errno::EOPNOTSUPP), write)
+         .unwrap();
++    AllocationProbe::unchanged(before);
+     assert_eq!(written, (16, -95, 4098));
+ 
+     let lookup = frame(1, 4099, FILE, UID, b"one\0");
++    let before = AllocationProbe::count();
+     let refused = session.decode(&lookup);
++    AllocationProbe::unchanged(before);
+     assert!(matches!(
+         refused,
+         Err(DecodeError::Request(error))
+@@ -2018,6 +2027,7 @@ fn direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot() {
+     ));
+ 
+     let malformed_lookup = frame(1, 4100, FILE, UID, b"bad/name\0");
++    let before = AllocationProbe::count();
+     let Err(DecodeError::Request(error)) = session.decode(&malformed_lookup) else {
+         panic!("malformed lookup was admitted");
+     };
+@@ -2028,6 +2038,7 @@ fn direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot() {
+     let written = session
+         .finish_with(error.into_reply().unwrap(), write)
+         .unwrap();
++    AllocationProbe::unchanged(before);
+     assert_eq!(written, (16, -22, 4100));
+     assert_eq!(session.pending(), 4095);
+     assert_eq!(session.occupied_storage(), occupied);
+diff --git a/crates/ironafs-rx-lab/src/mount/adapter/tests/safety.rs b/crates/ironafs-rx-lab/src/mount/adapter/tests/safety.rs
+index 0a78bed..357515a 100644
+--- a/crates/ironafs-rx-lab/src/mount/adapter/tests/safety.rs
++++ b/crates/ironafs-rx-lab/src/mount/adapter/tests/safety.rs
+@@ -4,6 +4,7 @@
+ //! Safety operations of the real serving loop at the byte-account ceiling.
+ 
+ use ironafs_budget::PROCESS_BYTES;
++use ironafs_test_support::allocations::AllocationProbe;
+ 
+ use super::*;
+ use crate::mount::{
+@@ -17,6 +18,7 @@ const DONE: u64 = 12;
+ struct SafetyDevice {
+     script: Script,
+     armed: Arc<AtomicBool>,
++    before: Mutex<Option<usize>>,
+     replies: Mutex<Vec<(u64, i32)>>,
+ }
+ 
+@@ -25,15 +27,26 @@ impl SafetyDevice {
+         Self {
+             script: Script::new(frames),
+             armed,
++            before: Mutex::new(None),
+             replies: Mutex::new(Vec::with_capacity(8)),
+         }
+     }
++
++    fn finish_window(&self) {
++        if let Some(before) = lock(&self.before).take() {
++            AllocationProbe::unchanged(before);
++        }
++    }
+ }
+ 
+ impl Device for SafetyDevice {
+     fn receive(&self, bytes: &mut [u8]) -> io::Result<usize> {
++        self.finish_window();
+         let len = self.script.receive(bytes)?;
+         if len != 0 && word64(bytes, 8) == OBSERVED {
++            if self.armed.load(Ordering::Relaxed) {
++                *lock(&self.before) = Some(AllocationProbe::count());
++            }
+             self.armed.store(true, Ordering::Relaxed);
+         }
+         Ok(len)
+@@ -53,6 +66,7 @@ impl Device for SafetyDevice {
+ }
+ 
+ fn safety_frame(opcode: u32, node: u64, body: &[u8], expected: Option<i32>, cause: StopCause) {
++    AllocationProbe::verify();
+     let account = Account::new(PROCESS_BYTES);
+     let clock = Arc::new(SeededClock::from_seed(4));
+     let closed = AtomicUsize::new(0);
+@@ -101,6 +115,7 @@ fn safety_frame(opcode: u32, node: u64, body: &[u8], expected: Option<i32>, caus
+             .reserve(account.ceiling() - account.reserved())
+             .unwrap();
+         let ended = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
++        device.finish_window();
+         assert_eq!(ended.stopped.cause, cause);
+         assert!(ended.stopped.closing_clean && ended.writes_accepted);
+         assert_eq!(closed.load(Ordering::Relaxed), 1);
+@@ -194,6 +209,7 @@ enum NetworkCase {
+ 
+ #[derive(Default)]
+ struct WireEvidence {
++    before: std::cell::Cell<Option<usize>>,
+     injected: std::cell::Cell<bool>,
+     answered: std::cell::Cell<bool>,
+     queued_at_close: std::cell::Cell<usize>,
+@@ -202,6 +218,13 @@ struct WireEvidence {
+ impl WireEvidence {
+     fn mark_injected(&self) {
+         assert!(!self.injected.replace(true));
++        self.before.set(Some(AllocationProbe::count()));
++    }
++
++    fn finish(&self) {
++        if let Some(before) = self.before.take() {
++            AllocationProbe::unchanged(before);
++        }
+     }
+ }
+ 
+@@ -257,6 +280,11 @@ impl SafetyLink<'_> {
+ 
+ impl Datagram for SafetyLink<'_> {
+     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
++        if self.case == NetworkCase::Ack && self.evidence.answered.get() {
++            // The ACK's send resolution is complete. The next DATA may grow
++            // the ordinary reply buffer.
++            self.evidence.finish();
++        }
+         if self.case == NetworkCase::Shutdown && self.after_data {
+             // The preceding PING queued an ACK. Signal before
+             // the owner can drain it or consume the ordinary fileserver reply.
+@@ -326,6 +354,7 @@ impl Datagram for SafetyLink<'_> {
+ }
+ 
+ fn wire_safety(case: NetworkCase, stop_cause: StopCause, error: i32, answered: bool) {
++    AllocationProbe::verify();
+     let account = Account::new(PROCESS_BYTES);
+     let clock = SeededClock::from_seed(4);
+     let random = SeededRng::new(9);
+@@ -371,6 +400,7 @@ fn wire_safety(case: NetworkCase, stop_cause: StopCause, error: i32, answered: b
+             .reserve(account.ceiling() - account.reserved())
+             .unwrap();
+         let ended = run_idle_prepared(&device, runner, SafetyLink::close, storage).unwrap();
++        evidence.finish();
+         assert!(evidence.injected.get(), "{case:?}");
+         assert_eq!(evidence.answered.get(), answered, "{case:?}");
+         assert_eq!(ended.stopped.cause, stop_cause, "{case:?}");
+@@ -417,11 +447,18 @@ fn shutdown_with_queued_reply_at_ceiling() {
+ struct ExitDevice<'a> {
+     closed: &'a AtomicUsize,
+     frames: Mutex<VecDeque<io::Result<Vec<u8>>>>,
++    receive_number: AtomicUsize,
++    first_observed: usize,
++    before: Mutex<Option<usize>>,
+     fail_write: bool,
+ }
+ 
+ impl Device for ExitDevice<'_> {
+     fn receive(&self, out: &mut [u8]) -> io::Result<usize> {
++        if self.receive_number.fetch_add(1, Ordering::Relaxed) == self.first_observed {
++            let mut before = lock(&self.before);
++            *before = Some(AllocationProbe::count());
++        }
+         let Some(bytes) = lock(&self.frames).pop_front().transpose()? else {
+             return Ok(0);
+         };
+@@ -441,6 +478,7 @@ impl Drop for ExitDevice<'_> {
+     fn drop(&mut self) {
+         use std::io::Write as _;
+ 
++        AllocationProbe::unchanged(lock(&self.before).unwrap());
+         assert_eq!(self.closed.load(Ordering::Relaxed), 1);
+         writeln!(io::stdout().lock(), "device dropped").unwrap();
+     }
+@@ -466,8 +504,13 @@ fn guarded_exit_child() {
+     let device = ExitDevice {
+         closed: &closed,
+         frames: Mutex::new(frames),
++        receive_number: AtomicUsize::new(0),
++        first_observed: usize::from(ending != "init"),
++        before: Mutex::new(None),
+         fail_write: ending == "write",
+     };
++    drop(lock(&device.frames));
++    AllocationProbe::verify();
+     let account = Account::new(PROCESS_BYTES);
+     let clock = SeededClock::from_seed(4);
+     let random = SeededRng::new(9);
+diff --git a/crates/ironafs-rx-lab/src/mount/helper.rs b/crates/ironafs-rx-lab/src/mount/helper.rs
+index 7ff4cf9..34d92dc 100644
+--- a/crates/ironafs-rx-lab/src/mount/helper.rs
++++ b/crates/ironafs-rx-lab/src/mount/helper.rs
+@@ -269,6 +269,7 @@ pub(super) fn end_process(status: i32) -> ! {
+ mod tests {
+     use super::*;
+     use crate::mount::tests::{CapturedChild, bounded_output, test_command};
++    use ironafs_test_support::allocations::AllocationProbe;
+ 
+     fn guard_without_watcher(signals: &Signals) -> GuardedDevice<'_, std::fs::File> {
+         GuardedDevice {
+@@ -281,6 +282,7 @@ mod tests {
+ 
+     #[test]
+     fn arm_burst_does_not_wait_for_helper() {
++        AllocationProbe::verify();
+         let account = Account::new(ironafs_budget::PROCESS_BYTES);
+         let watchdog = WatchdogStorage::new(&account).unwrap();
+         let capacity = watchdog.signals.capacity();
+@@ -292,10 +294,12 @@ mod tests {
+         drop(signals.changed.wait_timeout(signals.lock(), Duration::ZERO));
+         signals.lock().watcher = WatcherState::Running;
+         let device = guard_without_watcher(signals);
++        let before = AllocationProbe::count();
+         for _ in 0..4096 {
+             device.arm();
+             device.signal(Signal::Rest);
+         }
++        AllocationProbe::unchanged(before);
+         {
+             let state = signals.lock();
+             assert_eq!(state.arms, 4096);
+diff --git a/crates/ironafs-rx-lab/src/mount/stop/tests.rs b/crates/ironafs-rx-lab/src/mount/stop/tests.rs
+index e402f1f..499add7 100644
+--- a/crates/ironafs-rx-lab/src/mount/stop/tests.rs
++++ b/crates/ironafs-rx-lab/src/mount/stop/tests.rs
+@@ -18,6 +18,9 @@ use super::*;
+ #[test]
+ fn stop_watch_charge_includes_counts_and_padding() {
+     use ironafs_budget::Account;
++    use ironafs_test_support::allocations::AllocationProbe;
++
++    AllocationProbe::verify();
+ 
+     // Derive the header, payload and padding with C layout.
+     // A separate measurement observes the shared allocation itself.
+@@ -32,6 +35,14 @@ fn stop_watch_charge_includes_counts_and_padding() {
+     let charge = reserve_watch(&account).unwrap();
+     assert_eq!(charge.bytes(), bytes);
+     assert_eq!(account.reserved(), bytes);
++    let before = AllocationProbe::count();
++    let before_bytes = AllocationProbe::requested_bytes();
++    let watch = std::hint::black_box(Arc::new(StopWatch::new()));
++    let requests = AllocationProbe::count() - before;
++    let requested = AllocationProbe::requested_bytes() - before_bytes;
++    assert_eq!(requests, 1);
++    assert!(charge.bytes() >= requested);
++    drop(watch);
+     drop(charge);
+     assert_eq!(account.reserved(), 0);
+ }
+diff --git a/crates/ironafs-rx/tests/it/machine/receive.rs b/crates/ironafs-rx/tests/it/machine/receive.rs
+index 0423190..75ab5ef 100644
+--- a/crates/ironafs-rx/tests/it/machine/receive.rs
++++ b/crates/ironafs-rx/tests/it/machine/receive.rs
+@@ -9,6 +9,7 @@ use ironafs_budget::{Account, PROCESS_BYTES};
+ use ironafs_rx::SecurityLevel;
+ use ironafs_rx::machine::{DrainRequired, Failure, IDENTITIES, READ_BATCH};
+ use ironafs_rx::packet::{DropReason, Frame};
++use ironafs_test_support::allocations::AllocationProbe;
+ 
+ use super::*;
+ 
+@@ -397,6 +398,7 @@ fn full_read_batch_leaves_time_and_acks_bounded_until_drain_ends() {
+ 
+ #[test]
+ fn fills_and_drains_ack_queue_at_account_ceiling() {
++    AllocationProbe::verify();
+     let account = Account::new(PROCESS_BYTES);
+     let mut script = Script {
+         machine: Machine::new().with_safety(&account).unwrap(),
+@@ -435,6 +437,7 @@ fn fills_and_drains_ack_queue_at_account_ceiling() {
+         .unwrap();
+     let mut bytes = [0; PACKET_MAX];
+     let mut no_notice = |notice| panic!("unexpected notice: {notice:?}");
++    let before = AllocationProbe::count();
+     script.at(101, Input::Tick);
+     for _ in 0..READ_BATCH + IDENTITIES {
+         let send = script
+@@ -452,6 +455,7 @@ fn fills_and_drains_ack_queue_at_account_ceiling() {
+             .next_send(&mut bytes, &mut no_notice)
+             .is_none()
+     );
++    AllocationProbe::unchanged(before);
+     assert_eq!(script.notices, []);
+     assert_eq!(account.reserved(), account.ceiling());
+     drop(script);
+diff --git a/crates/ironafs-test-support/src/lib.rs b/crates/ironafs-test-support/src/lib.rs
+index 9164521..a54a0a5 100644
+--- a/crates/ironafs-test-support/src/lib.rs
++++ b/crates/ironafs-test-support/src/lib.rs
+@@ -67,6 +67,7 @@
+ //!
+ //! This crate is a dev-dependency only: no shipped crate depends on it.
+ 
++pub mod allocations;
+ mod capture;
+ mod clock;
+ mod flag;
+diff --git a/crates/ironafs-test-support/src/allocations.rs b/crates/ironafs-test-support/src/allocations.rs
+new file mode 100644
+index 0000000..d57a044
+--- /dev/null
++++ b/crates/ironafs-test-support/src/allocations.rs
+@@ -0,0 +1,132 @@
++// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//! Allocation snapshots for isolated tests linked with the sanitizer malloc hook.
++//!
++//! Apply this patch only to a separate copy for the measurement run.
++//! The ordinary tests and CI run on the unpatched sources.
++//! A green ordinary run gives no allocation evidence. Run the following from
++//! the workspace root on arm64 macOS with the pinned Rust toolchain and Python 3.
++//! Run the observed tests serially because the counter is process-wide.
++//!
++//! ```sh
++//! set -eu
++//! export CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=4
++//! mkdir -p target
++//! export CARGO_TARGET_DIR="$(mktemp -d "$PWD/target/alloc-observer.XXXXXX")"
++//! export RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zsanitizer=address
++//! cargo rustc -p ironafs-test-support --lib
++//! symbol=$(nm "$CARGO_TARGET_DIR/debug/libironafs_test_support.rlib" 2>/dev/null |
++//!   awk '/ T .*allocation_observed/ {print $3}')
++//! test -n "$symbol"
++//! export IRONAFS_REQUIRE_ALLOC_OBSERVER=1
++//!
++//! observe() {
++//!   crate=$1
++//!   filter=$2
++//!   shift 2
++//!   json="$CARGO_TARGET_DIR/$crate.json"
++//!   cargo rustc -p "$crate" "$@" --profile test --message-format=json -- \
++//!     -C "link-arg=-Wl,-alias,${symbol},___sanitizer_malloc_hook,-exported_symbol,___sanitizer_malloc_hook" \
++//!     > "$json"
++//!   binary=$(python3 -c 'import json,sys
++//! print(next(row["executable"] for row in map(json.loads, sys.stdin)
++//!            if row.get("executable") and row["profile"]["test"]))' < "$json")
++//!   "$binary" "$filter" --test-threads=1 --nocapture
++//! }
++//!
++//! observe ironafs-rx-lab mount::adapter::tests::safety --lib
++//! observe ironafs-rx-lab mount::helper::tests::arm_burst_does_not_wait_for_helper --lib
++//! observe ironafs-rx-lab mount::stop::tests::stop_watch_charge_includes_counts_and_padding --lib
++//! observe ironafs-rx machine::receive::fills_and_drains_ack_queue_at_account_ceiling --test it
++//! observe ironafs-fuse direct_ingress_admits_local_replies_and_malformed_lookup_in_the_last_slot --lib
++//! observe ironafs-client lab_refusal_after_an_indeterminate_send_preserves_possible_handoff --lib
++//! observe ironafs-cache routes::tests::expiry_keeps_storage_until_selection --lib
++//! observe ironafs-cache routes::tests::finished_request_cannot_lend_its_borrow_to_the_next_request --lib
++//! observe ironafs-cache routes::tests::cancelling_a_staged_route_keeps_the_borrowed_pairs --lib
++//! observe ironafs-client mount::crossings::routes::no_room_held_on_local_refusal_failed_start_or_stopped_drop --test it
++//! observe ironafs-client mount::crossings::routes::deferred_kind_loss_survives_until_replacement_write --test it
++//! ```
++
++use std::{
++    hint::black_box,
++    sync::atomic::{AtomicUsize, Ordering},
++};
++
++static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
++static REQUESTED_BYTES: AtomicUsize = AtomicUsize::new(0);
++
++/// Counts an allocation reported by the sanitizer. The linker aliases
++/// this symbol to its malloc hook in the observed test binary.
++pub extern "C" fn allocation_observed(_: *const u8, bytes: usize) {
++    REQUESTED_BYTES.fetch_add(bytes, Ordering::Relaxed);
++    ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
++}
++
++/// The counter for an isolated test process. Setting
++/// `IRONAFS_REQUIRE_ALLOC_OBSERVER` makes an inactive hook fail the test.
++#[derive(Clone, Copy, Debug)]
++pub struct AllocationProbe;
++
++impl AllocationProbe {
++    /// Takes a snapshot and keeps the hook symbol linked.
++    #[must_use]
++    pub fn count() -> usize {
++        black_box(allocation_observed as extern "C" fn(*const u8, usize));
++        ALLOCATIONS.load(Ordering::Relaxed)
++    }
++
++    /// Total bytes requested in allocations observed by the hook.
++    #[must_use]
++    pub fn requested_bytes() -> usize {
++        REQUESTED_BYTES.load(Ordering::Relaxed)
++    }
++
++    /// In an observed run, verifies that a known heap allocation reaches the hook.
++    ///
++    /// # Panics
++    ///
++    /// Panics if the observer was required and did not see exactly one allocation.
++    pub fn verify() {
++        if std::env::var_os("IRONAFS_REQUIRE_ALLOC_OBSERVER").is_some() {
++            let before = Self::count();
++            black_box(Vec::<u8>::with_capacity(1));
++            assert_eq!(Self::count() - before, 1, "allocator hook is inactive");
++        }
++    }
++
++    /// Asserts that nothing allocated after a previously sampled count.
++    ///
++    /// # Panics
++    ///
++    /// Panics when the hook counted an allocation within the measured interval.
++    #[track_caller]
++    pub fn unchanged(before: usize) {
++        assert_eq!(Self::count() - before, 0, "allocation on the safety path");
++    }
++
++    /// Measures one route cleanup with the given number of retained pairs.
++    ///
++    /// # Panics
++    ///
++    /// Panics if the cleanup allocates.
++    #[track_caller]
++    pub fn route_cleanup<T>(window: &str, pairs: usize, cleanup: impl FnOnce() -> T) -> T {
++        let before = Self::count();
++        let result = cleanup();
++        Self::assert_route_cleanup(before, window, pairs);
++        result
++    }
++
++    /// Reports and checks a route cleanup measured from an explicit snapshot.
++    ///
++    /// # Panics
++    ///
++    /// Panics if the cleanup allocates.
++    #[track_caller]
++    pub fn assert_route_cleanup(before: usize, window: &str, pairs: usize) {
++        let allocations = Self::count() - before;
++        println!("route cleanup {window}, pairs={pairs}, allocations={allocations}");
++        assert_eq!(allocations, 0, "allocation during {window}, pairs={pairs}");
++    }
++}

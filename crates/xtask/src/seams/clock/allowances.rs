@@ -265,6 +265,7 @@ fn record_lift(
 }
 
 fn mentions_lifting_word(tokens: &[Token]) -> bool {
+    // `clippy` also catches qualified groups such as `clippy::default`.
     tokens.iter().any(|token| {
         ident(Some(token)).is_some_and(|word| {
             matches!(
@@ -374,6 +375,10 @@ fn classify_lint_arg(arg: &[Token], is_expect: bool, via_cfg_attr: bool, out: &m
         }),
         ["clippy", "style"] => out.push(Lift::Group {
             name: "clippy::style",
+            via_cfg_attr,
+        }),
+        ["clippy", "default"] => out.push(Lift::Group {
+            name: "clippy::default",
             via_cfg_attr,
         }),
         ["clippy", "all"] => out.push(Lift::Group {
