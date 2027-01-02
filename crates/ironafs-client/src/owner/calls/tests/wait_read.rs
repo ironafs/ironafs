@@ -1543,3 +1543,113 @@ fn lost_replies_and_receipt_then_silence_end_without_a_replacement_call() {
         ]
     );
 }
+
+#[test]
+fn sponsored_data_crossing_rto_drains_its_ack_before_the_abort() {
+    let site = Site::new();
+    let clock = ScriptClock::new(&site.clock);
+    let (mut owner, _) = resend_call(&site, &clock);
+    let request = &owner.io.socket.0[0];
+    let mut data = reply_to(request, b"a");
+    data[21] = 2; // Nonfinal DATA that requests an immediate ACK.
+    let mut abort = reply_to(request, &(-9_i32).to_be_bytes());
+    abort[12..16].fill(0);
+    abort[20] = 4;
+    abort[21] = 0;
+    for bytes in [data, abort] {
+        owner.io.reads.push_back(Io::Accepted((
+            Received {
+                len: bytes.len(),
+                cut: false,
+                local: LOCAL,
+                peer: Peer(FILE.into()),
+            },
+            bytes,
+        )));
+    }
+    clock.push_sample(SampleStep::Advance(Duration::from_millis(998)));
+    clock.push_sample(SampleStep::Advance(Duration::ZERO));
+    clock.push_sample(SampleStep::Advance(Duration::from_millis(2)));
+    assert!(!owner.turn());
+    assert_eq!(owner.io.reads.len(), 1, "return before consuming the ABORT");
+    assert_eq!(clock.samples(), 3);
+    owner.turn();
+    assert!(owner.io.reads.is_empty());
+    assert_eq!(owner.io.socket.0.len(), 2);
+    assert_eq!(owner.io.socket.0[1][20], 2);
+    assert_eq!(owner.io.socket.0[1][44], 1);
+    assert!(matches!(
+        owner.take().unwrap(),
+        Err(crate::CallError::Rpc(ironafs_rx::RpcError::Aborted {
+            code: -9,
+            ..
+        }))
+    ));
+    assert_eq!(owner.outgoing_counts().request_retransmits, 0);
+}
+
+#[test]
+fn required_storage_refusals_preserve_handoff_and_do_not_mark_the_peer() {
+    use ironafs_budget::{Account, PROCESS_BYTES};
+    use ironafs_proto::Procedure;
+    use ironafs_rx::{NoReplyCause, RpcError};
+
+    for sent in [false, true] {
+        let site = Site::new();
+        let account = Account::new(PROCESS_BYTES);
+        let mut owner = site
+            .owner_with(WaitSocket::new(false))
+            .with_safety(&account)
+            .unwrap();
+        let connection = owner
+            .open(
+                Server::File,
+                Peer(FILE.into()),
+                ironafs_rx::ServiceId(1),
+                &ironafs_rx::NullClass,
+            )
+            .unwrap();
+        let call = site.read(connection, Server::File, Duration::from_secs(5));
+        let room = if sent { call.bytes.len() } else { 0 };
+        let before = owner.count;
+        let _pressure = account
+            .reserve(account.ceiling() - account.reserved() - room)
+            .unwrap();
+        owner
+            .begin_call(
+                crate::Call {
+                    reply_cap: 16,
+                    ..call
+                },
+                Some(Procedure::FetchStatus),
+                None,
+            )
+            .unwrap();
+        owner.turn();
+        if sent {
+            let reply = reply_to(&owner.io.socket.0[0], b"too much room");
+            owner.io.reads.push_back(Io::Accepted((
+                Received {
+                    len: reply.len(),
+                    cut: false,
+                    local: LOCAL,
+                    peer: Peer(FILE.into()),
+                },
+                reply,
+            )));
+            owner.turn();
+        }
+        let error = if sent {
+            RpcError::NoReply(NoReplyCause::Resource)
+        } else {
+            RpcError::NotSent(NotSentCause::Resource)
+        };
+        assert_eq!(
+            owner.take().unwrap().unwrap_err(),
+            crate::CallError::Rpc(error)
+        );
+        assert_eq!(owner.count, before);
+        assert_ne!(owner.machine.is_open(connection), sent);
+        assert_eq!(owner.io.socket.0.len(), usize::from(sent));
+    }
+}

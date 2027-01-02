@@ -210,25 +210,39 @@ crossing lookup.
 
 | Ceiling | Modeled peak for sized items | What completes | What is refused |
 |---|---:|---|---|
-| 32 MiB | 31,753,185 B | A 1 MiB read or listing, including a 768-name listing, with full non-chain tables and 8,192 chain slots under this load | The next chain-table growth under that load |
+| 32 MiB | 31,949,793 B | A 1 MiB read or listing, including a 768-name listing, with full non-chain tables and 8,192 chain slots under this load | The next chain-table growth under that load |
 | 128 MiB | 55,880,537 B | Full modeled lab table caps and one maximal request | Ordinary growth past a local cap or the remaining bytes |
 | 1 GiB | 55,880,537 B | The same lab work | The same local caps |
 
+The 32 MiB row starts at 31,359,921 B before the added state. Add
+48 B inline and 96 B per slot across 2,048 old and 4,096 replacement
+slots: `31,359,921 + 48 + 96 × 6,144 = 31,949,793` B, leaving
+1,604,639 B free. At the larger ceilings the peak overlaps chain
+replacement with the settled Rx table, giving
+`55,487,273 + 48 + 96 × 4,096 = 55,880,537` B.
+
 The [lab route trial](cache.md#55a-kept-volume-routes) adds 480 B for two
 slots and 240 B for one candidate (first mount §6, A10a), up to 720 B more
-for a sized peak of 55,881,257 B. The 2,440,344 B fresh allowance
-includes 2,101,248 B for Rx. The old prefix and all gaps together fit in
-one 1,050,624 B reply, and a replacement fits in a second. The request
-occupies that room before receipt, and is released before allocating
-the reply. Show that the full allowance fits, then hold the other
-339,096 B in the fresh request receipt. Fund Rx allocations from the
-available share as they occur, and leave the full Rx share available
-when staging or keeping an optional route. Measure decoder, transport
-and reply storage too.
+for a sized peak of 55,881,257 B (`55,880,537 + 480 + 240`).
+The fresh workspace depends on the operation:
+
+| Workspace | Total | Available for Rx | Held through settlement |
+|---|---:|---:|---:|
+| Crossing range read with nonzero requested length | 2,271,248 B | 528,384 B (two 264,192 B chunk replies) | 1,742,864 B, including up to 1,048,576 B for assembly |
+| Listing and other crossing operations | 2,440,344 B | 2,101,248 B (two 1,050,624 B replies) | 339,096 B |
+
+The old prefix and all gaps fit within one reply cap. A replacement fits
+in the other. The request occupies that room before receipt and is
+released before reply allocation. Check the full amount before holding
+the non-Rx receipt, and check that the corresponding Rx share still fits
+when staging or keeping an optional route. The range read needs its
+workspace before assembly. Measure decoder, transport and reply storage
+too.
 
 [ADR 0022](../adr/0022-kept-directory-names.md) uses the
 [249 KiB allowance](cache.md#52-caps), plus one 240-byte route slot
-and one 240-byte candidate, for a sized peak of 56,135,993 B.
+and one 240-byte candidate, for a sized peak of 56,135,993 B
+(`55,880,537 + 249 × 1,024 + 240 + 240`).
 The allowance covers two image slots, the whole-fetch buffer and
 staging index, and fixed proof and metadata. The swap follows
 [cache §5.6.1](cache.md#561-state-and-room). Kind calls share the

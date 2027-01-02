@@ -1128,13 +1128,13 @@ encoding is the simulator's specification's.
    }
 
    pub enum NotSentCause {
-       Deadline, Cancelled, Admission, Closed, ClockFailed,
+       Deadline, Cancelled, Admission, Resource, Closed, ClockFailed,
        Security(SecurityFailure), ProtocolViolation, SocketGap,
    }
 
    pub enum NoReplyCause {
        Deadline, Cancelled, PeerLost, NetworkChanged, Closed, ClockFailed,
-       ReplyTooLarge, Security(SecurityFailure), ProtocolViolation,
+       ReplyTooLarge, Resource, Security(SecurityFailure), ProtocolViolation,
    }
    ```
 
@@ -1146,7 +1146,11 @@ encoding is the simulator's specification's.
    - A local encoder refusal is `NotSent(ProtocolViolation)` or
      `NoReply(ProtocolViolation)` according to whether any packet may
      have been sent.
-   - There is no retryable "busy" result. An admission refusal is
+   - An eligible read's local storage refusal is `NotSent(Resource)`
+     before possible hand-off and `NoReply(Resource)` afterward. The
+     mount gives `Busy`. Retire the abandoned handed call's link. The
+     refusal records no kind failure or server suspicion.
+   - The peer supplies no retryable "busy" result. An admission refusal is
      `NotSent(Admission)` (point 8). A peer's Rx BUSY is not evidence
      that the call was rejected; how an unprotected BUSY may act is the
      Rx specification's and ADR 0006's, and the call then ends by the
@@ -1156,7 +1160,8 @@ encoding is the simulator's specification's.
      veto (first mount 5.10, point 6).
    - `ironafs-client` maps these per RPC to the contract's errors (C46,
      point 1): for a fetch, `NoReply` is "timed out" or "unreachable",
-     except `NoReply(ReplyTooLarge)`, which is never retried as either: the
+     except the local resource failure and `NoReply(ReplyTooLarge)`.
+     The oversized reply is never retried as either: the
      peer answered, and a retry meets the same cap. It fails a
      required fetch at once with its own event, and the server is not
      marked unreachable; which contract error it becomes is the contract

@@ -541,10 +541,83 @@ fn live_table_funds_old_and_replacement_capacity_before_opening() {
     assert_eq!(machine.live.capacity(), 1);
     assert_eq!(machine.pairs.len(), 1);
     drop(pressure);
+
+    // Live capacity grows before the last identity table can refuse.
+    machine.open_limits = Some([IDENTITIES, IDENTITIES, 1]);
+    assert_eq!(
+        machine.open(second, &mut draw_second),
+        Err(OpenError::Allocation)
+    );
+    assert_eq!(machine.live.capacity(), 2);
+    assert_eq!(machine.live.len(), 1);
+    assert_eq!(machine.handles.len(), 1);
+    assert_eq!(machine.pairs.len(), 1);
+    assert_eq!(account.reserved(), safety + 2 * slot);
+    machine.open_limits = None;
     machine.open(second, &mut draw_second).unwrap();
     assert_eq!(account.reserved(), safety + 2 * slot);
     machine.close(HANDLE, &mut |_| {});
     assert_eq!(account.reserved(), safety + 2 * slot);
     drop(machine);
     assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn terminal_resend_cutoff_preserves_call_and_queued_ack() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let (mut machine, args) = open_for_args(Machine::new().with_safety(&account).unwrap());
+    machine
+        .start(Some(NOW), args, true, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    let _ = hand_off(&mut machine);
+    let now = Stamp {
+        boot: BootInstant::from_nanos(1_000_000_000),
+        awake: AwakeInstant::from_nanos(1_000_000_000),
+        ..NOW
+    };
+    machine
+        .step(Some(now), Input::Tick, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    let mut output = [0; PACKET_MAX];
+    let resend = machine
+        .next_send(&mut output, &mut |_| panic!("unexpected notice"))
+        .unwrap();
+    assert!(resend.retransmission);
+    let conn = machine.live.get_mut(&4).unwrap();
+    conn.queue_ack(
+        OutgoingAck::PingResponse { serial: 2 },
+        false,
+        &mut machine.acks,
+    )
+    .unwrap();
+    let queued_ack = machine.acks.front().unwrap().bytes;
+    let held = account.reserved();
+
+    let mut notices = Vec::new();
+    assert!(machine.sent(
+        resend.id,
+        SendResult::RequestResend(ResendResult::Cutoff),
+        &mut |notice| notices.push(notice)
+    ));
+    assert_eq!(notices, []);
+    assert!(machine.action.is_none());
+    assert_eq!(machine.counts.request_retransmits, 1);
+    assert_eq!(machine.resend_state(HANDLE), Some(ResendState::Ready));
+    assert_eq!(
+        &*machine
+            .live
+            .get(&4)
+            .unwrap()
+            .call
+            .as_ref()
+            .unwrap()
+            .request
+            .as_ref()
+            .unwrap()
+            .bytes,
+        b"x"
+    );
+    assert_eq!(machine.acks.len(), 1);
+    assert_eq!(machine.acks.front().unwrap().bytes, queued_ack);
+    assert_eq!(account.reserved(), held);
 }

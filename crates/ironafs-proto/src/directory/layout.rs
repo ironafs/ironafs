@@ -39,7 +39,7 @@ pub(super) const NAME_OFFSET: usize = 12;
 /// The maximum number of pages the decoder accepts.
 pub(super) const PAGES_MAX: usize = 25;
 /// The maximum object size in octets.
-pub(super) const OBJECT_MAX: usize = PAGES_MAX * PAGE_SIZE;
+pub(crate) const OBJECT_MAX: usize = PAGES_MAX * PAGE_SIZE;
 /// The maximum number of records in an admitted object.
 pub(super) const RECORDS_MAX: usize = PAGES_MAX * RECORDS_PER_PAGE;
 /// The maximum name length before its terminator.

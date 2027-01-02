@@ -372,11 +372,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     }
                     if cutoff.is_none() {
                         post = self.clock.sample().ok();
+                        (
+                            ResendResult::Attempted(post.map(|stamp| stamp.awake)),
+                            post.is_none(),
+                        )
+                    } else {
+                        (ResendResult::Cutoff, false)
                     }
-                    (
-                        ResendResult::Attempted(post.map(|stamp| stamp.awake)),
-                        cutoff.is_none() && post.is_none(),
-                    )
                 }
                 Some(CheckedSend::Refused(SendRefusal::Cutoff(reason))) => {
                     cutoff = Some(reason);
@@ -1078,13 +1080,11 @@ impl<'a, D: Datagram> Owner<'a, D> {
         } else {
             None
         };
-        // A read can itself tick away a due timer. Preserve that boundary
-        // so its ACK or retry runs before another receive.
-        let due = drained.is_none() && post.is_some_and(|now| self.timer_due(now));
         let read = match received {
             Io::WouldBlock => return Ok(Io::WouldBlock),
             Io::Error(kind) => {
                 self.hint(kind);
+                let due = drained.is_none() && post.is_some_and(|now| self.timer_due(now));
                 return if due {
                     Err(NotSentCause::Deadline)
                 } else {
@@ -1095,6 +1095,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         };
         let bytes = bytes.get(..read.len).unwrap_or(&bytes);
         let sampled = post.map_or_else(|| self.clock.sample(), Ok);
+        // Routing can clear a due resend when it keeps reply data.
+        let due =
+            drained.is_none() && pre.is_some() && sampled.is_ok_and(|now| self.timer_due(now));
         let packet = sampled.ok().map(|now| (now, Packet::new(bytes, read.cut)));
         let exhausted = self.before_drop(packet.as_ref().map(|(_, packet)| packet));
         if post.is_none() {

@@ -306,6 +306,8 @@ pub enum ResendResult {
     Refused,
     /// One socket attempt, regardless of result. A missing sample is a clock fault.
     Attempted(Option<AwakeInstant>),
+    /// The socket was asked and the owner will now invoke a known cutoff.
+    Cutoff,
 }
 
 /// The result of a prepared action.

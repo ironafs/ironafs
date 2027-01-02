@@ -2013,9 +2013,10 @@ packets, fragments, repeats and callbacks separately. Under
 eligible 20 s read call has at most 5 logical request DATA 1 sends: 1
 first send (under its own rules) plus up to 4 single-attempt owner
 resends (7,220 logical octets; 4 resend attempts = 5,776 octets; at most
-6 owner attempts without first-send `WouldBlock`). Because calls in one
-mount request are serial and each resend waits at least 1 awake second
-inside the shared 20 s deadline, one mount request adds at most 19 owner
+6 owner attempts without first-send `WouldBlock` and 9 including its
+retries). Because calls in one mount request are serial and each resend
+waits at least 1 awake second inside the shared 20 s deadline, one mount
+request adds at most 19 owner
 resend attempts (26 logical request DATA sends for a 7-call 1 MiB read,
 188 for a 169-call depth-32 read, and 234 for a 215-call depth-32 page
 with kinds). Across a 90 s lab sending mark, at most 89 owner resend

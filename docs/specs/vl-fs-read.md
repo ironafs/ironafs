@@ -1575,6 +1575,7 @@ the regular-file per-call data cap of 262,144, A5 gives room for
    | `Offline` | 5.4, point 11, and section 13, Q1, row 4 | `offline` |
    | `RequestInvalid` | 5.5, point 2 | the generic failure (Q11); a fault in IronAFS, counted and logged |
    | `Aborted` with a code | the Rx outcome; 5.9 classifies it | per 5.9 |
+   | `NotSent(Resource)` or `NoReply(Resource)` | a local storage refusal in an eligible call, before or after possible hand-off respectively. Retire the link of an abandoned handed call, without recording kind failure or server suspicion | `Busy` at the mount |
    | every other settled outcome | the driver's cause (#71, its 5.4, point 2); [rx.md](rx.md), section 7 gives the machine's outcomes, including `ReplyTooLarge` for a reply above the call's Rx reply limit (5.2) | `stale` for `NotSent(SocketGap)`, `timed out` for `NotSent(Deadline)`, `NoReply(Deadline)` and `NoReply(PeerLost)`; `unreachable` for `NotSent(Unreachable)`; `interrupted` for `Cancelled`; for `Closed`, the result C16 gives a fenced request; `Protocol` for `NoReply(ReplyTooLarge)` ([vfs-contract.md](vfs-contract.md), 5.12, point 7); the generic failure for the rest |
 
 2. **The reads that fail without a call** `[OWN]` return `BadLength`

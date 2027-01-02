@@ -2119,7 +2119,7 @@ fn resend_cutoff_after_a_socket_attempt_does_not_sample_again() {
         let clock = ScriptClock::new(&site.clock);
         let mut owner = owner(&site, MARK);
         owner.clock = &clock;
-        begin_eligible(&mut owner);
+        let connection = begin_eligible(&mut owner);
         owner.turn();
         site.advance(Duration::from_secs(1));
         clock.reset_counts();
@@ -2149,9 +2149,12 @@ fn resend_cutoff_after_a_socket_attempt_does_not_sample_again() {
         assert_eq!(owner.io.attempted.len(), 2);
         assert_eq!(owner.io.refused, usize::from(interrupt));
         assert_eq!(owner.outgoing_counts().request_retransmits, 1);
-        clock.samples()
+        (clock.samples(), owner.machine.resend_state(connection))
     });
-    assert_eq!(samples, [5, 7]);
+    assert_eq!(
+        samples,
+        [(5, Some(ResendState::Ready)), (7, Some(ResendState::Ready))]
+    );
 }
 
 #[test]
@@ -2348,6 +2351,82 @@ fn serial_resends_fit_the_shared_request_and_lab_mark_bounds() {
             )
             .unwrap(),
             window - 1,
+        );
+    }
+}
+
+#[test]
+fn blocked_first_sends_and_resends_share_the_request_attempt_bound() {
+    use ironafs_rx::packet::{Header, OutgoingAck, encode_ack};
+
+    for (window, attempts, copies) in [(20, 9, 4), (60, 13, 8), (120, 19, 14)] {
+        let site = Site::new();
+        let mut owner = owner_with_end(
+            &site,
+            BootInstant::from_nanos(125_000_000_000),
+            BootInstant::from_nanos(130_000_000_000),
+        );
+        let conn = owner
+            .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
+            .unwrap();
+        owner
+            .begin(site.read(conn, Server::File, Duration::from_secs(window)))
+            .unwrap();
+        crate::owner::tests::select_resend(&mut owner, b"read", Duration::from_secs(60));
+        for result in [
+            Io::WouldBlock,
+            Io::WouldBlock,
+            Io::WouldBlock,
+            Io::Error(ErrorKind::Other),
+        ] {
+            owner.io.outcomes.push_back(Attempt {
+                result,
+                after: Change::None,
+                after_sample: Change::None,
+            });
+        }
+        for second in 0..=window {
+            if matches!(second, 50 | 100) {
+                let head = Header::decode(owner.io.attempted[3].first_chunk().unwrap()).unwrap();
+                let mut ack = [0; PACKET_MAX];
+                let len = encode_ack(
+                    SendHeader {
+                        epoch: head.epoch,
+                        connection: head.connection,
+                        call: head.call,
+                        serial: 1,
+                        service: head.service,
+                    },
+                    OutgoingAck::Delay { first_packet: 1 },
+                    &mut ack,
+                )
+                .unwrap();
+                ack[21] &= !1;
+                owner.io.input.push_back((
+                    Received {
+                        len,
+                        cut: false,
+                        local: owner.local,
+                        peer: Peer(FILE.into()),
+                    },
+                    ack[..len].to_vec(),
+                ));
+            }
+            owner.turn();
+            if second == 3 {
+                assert_eq!(
+                    owner.io.attempted.len(),
+                    3,
+                    "still waiting after the third block"
+                );
+            }
+            site.advance(Duration::from_secs(1));
+        }
+        assert_eq!(owner.io.attempted.len(), attempts, "{window} s");
+        assert_eq!(owner.outgoing_counts().request_retransmits, copies);
+        assert_eq!(
+            owner.take().unwrap().unwrap_err(),
+            rpc(NotSentCause::Deadline, true)
         );
     }
 }

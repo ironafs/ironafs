@@ -688,6 +688,12 @@ impl<'a> Machine<'a> {
     }
 
     fn request_resent(&mut self, handle: ConnId, result: ResendResult, sink: &mut Sink<'_, 'a>) {
+        if !matches!(result, ResendResult::Refused) {
+            self.counts.request_retransmits = self.counts.request_retransmits.saturating_add(1);
+        }
+        if matches!(result, ResendResult::Cutoff) {
+            return;
+        }
         let Some(request) = self
             .handles
             .get(&handle)
@@ -699,7 +705,6 @@ impl<'a> Machine<'a> {
         };
         request.ready = false;
         if let ResendResult::Attempted(post) = result {
-            self.counts.request_retransmits = self.counts.request_retransmits.saturating_add(1);
             if let Some(now) = post {
                 request.back_off(now);
             } else {

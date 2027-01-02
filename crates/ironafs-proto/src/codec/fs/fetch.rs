@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use crate::directory::layout::valid_object_length;
+use crate::directory::layout::{OBJECT_MAX, valid_object_length};
 
 use super::{
     DataVersion, Error, ErrorKind, FileId, LinkKind, ObjectKind, Procedure, REQUEST_CAP,
@@ -27,7 +27,11 @@ const REPLY_OVERHEAD: u64 = 2_048;
 /// The largest transport reply cap of any data-fetch call.
 pub const REPLY_MAX: u64 = 1_050_624;
 
-const _: () = assert!(CHUNK_MAX + REPLY_OVERHEAD == REPLY_MAX);
+const _: () = {
+    assert!(CHUNK_MAX + REPLY_OVERHEAD == REPLY_MAX);
+    assert!(OBJECT_MAX as u64 + REPLY_OVERHEAD <= FileAssembly::RANGE_REPLY_MAX);
+    assert!(LINK_MAX + REPLY_OVERHEAD <= FileAssembly::RANGE_REPLY_MAX);
+};
 const _: () = assert!(PREFIX_SIZE + TAIL_SIZE == 128);
 
 /// A checked request and the bounds its anonymous reply must meet.
@@ -453,6 +457,9 @@ struct Progress {
 impl<'a> FileAssembly<'a> {
     /// The maximum regular-file length for assembly into a whole-file buffer.
     pub const WHOLE_FILE_MAX: u64 = 4_194_304;
+
+    /// Largest transport reply cap for one piece of an assembled range.
+    pub const RANGE_REPLY_MAX: u64 = CHUNK as u64 + REPLY_OVERHEAD;
 
     /// Returns the checked destination size before the caller allocates it.
     ///

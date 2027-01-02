@@ -2305,8 +2305,8 @@ test: owner::listing::crossing::proof::tests::trial::bound_reload_stops_even_whi
 
 guard: the fresh charge precedes staging
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: a.reserve(FRESH).ok()
-change: a.reserve(FRESH-1).ok()
+anchor: a.reserve(fresh).ok()
+change: a.reserve(fresh - 1).ok()
 package: ironafs-client
 test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
 
@@ -2739,8 +2739,8 @@ test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_wi
 
 guard: a refused fresh receipt must bypass even with a warm slot
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: if let Some(mut room) = self.account.and_then(|a| a.reserve(FRESH).ok()) {
-change: if let Some(mut room) = self.account.and_then(|a| a.reserve(FRESH).or_else(|_| a.reserve(RX_PART)).ok()) {
+anchor: if let Some(mut room) = self.account.and_then(|a| a.reserve(fresh).ok()) {
+change: if let Some(mut room) = self.account.and_then(|a| a.reserve(fresh).or_else(|_| a.reserve(rx_part(reading))).ok()) {
 package: ironafs-client
 test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
 
@@ -4156,8 +4156,8 @@ test: machine::resend::refusal_disarms_without_settling_and_attempts_wait_for_ti
 
 guard: only a request resend attempt increments the counter
 file: crates/ironafs-rx/src/machine.rs
-anchor: if let ResendResult::Attempted(post) = result {
-change: if let Some(post) = match result { ResendResult::Attempted(post) => Some(post), ResendResult::Refused => Some(Some(AwakeInstant::from_nanos(0))) } {
+anchor: if !matches!(result, ResendResult::Refused) {
+change: if !matches!(result, ResendResult::Refused) || matches!(result, ResendResult::Refused) {
 package: ironafs-rx
 test: machine::resend::refusal_disarms_without_settling_and_attempts_wait_for_tick
 
@@ -4637,7 +4637,7 @@ test: machine::funded::closing_one_gap_returns_only_its_share_of_the_live_receip
 
 guard: the fresh workspace leaves Rx's modeled share available to Rx
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: room.release(RX_PART)
+anchor: room.release(rx_part(reading))
 change: room.release(0)
 package: ironafs-client
 test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
@@ -5781,3 +5781,73 @@ anchor: fill.comparison_lost |= image.status.comparable(fill.plan);
 change: fill.comparison_lost |= image.status.comparable(fill.plan) && core::hint::black_box(false);
 package: ironafs-cache
 test: directory::tests::combined::a_lower_status_removes_the_comparison_for_an_in_flight_fill
+
+guard: a terminal resend disposition leaves live calls and queued ACKs to cutoff
+file: crates/ironafs-rx/src/machine.rs
+anchor: if matches!(result, ResendResult::Cutoff) {
+change: if matches!(result, ResendResult::Cutoff) { self.expire(None, sink);
+package: ironafs-rx
+test: machine::tests::terminal_resend_cutoff_preserves_call_and_queued_ack
+
+guard: a known cutoff after a socket attempt is passed to Rx without expiry
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: (ResendResult::Cutoff, false)
+change: (ResendResult::Attempted(None), false)
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_cutoff_after_a_socket_attempt_does_not_sample_again
+
+guard: the stamp on accepted data preserves a due resend boundary through routing
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: pre.is_some() && sampled.is_ok_and(|now| self.timer_due(now))
+change: post.is_some_and(|now| self.timer_due(now))
+package: ironafs-client
+test: owner::calls::tests::wait_read::sponsored_data_crossing_rto_drains_its_ack_before_the_abort
+
+guard: a range receipt returns only two chunk replies while retaining the assembly
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if range { READ_RX_PART } else { RX_PART }
+change: let _ = range; RX_PART
+package: ironafs-client
+test: mount::crossings::routes::full_range_at_fresh_pressure_keeps_room_through_settlement
+
+guard: a range read needs its fresh receipt even when a route is warm
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: else if reading {
+change: else if core::hint::black_box(false) {
+package: ironafs-client
+test: mount::crossings::routes::full_range_at_fresh_pressure_keeps_room_through_settlement
+
+guard: a consumed mount-text reply leaves room for the second route
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: drop(result);
+change: let _held_reply = result;
+package: ironafs-client
+test: mount::crossings::routes::binding_hit_second_miss_then_two_hits_and_replay
+
+guard: an identity-table refusal cannot drop the retained live-table receipt
+file: crates/ironafs-rx/src/machine.rs
+anchor: if live_room.is_err()
+change: if self.pairs.len() == pairs_limit { self.live_charge = None; } if live_room.is_err()
+package: ironafs-rx
+test: machine::tests::live_table_funds_old_and_replacement_capacity_before_opening
+
+guard: a required call reports local Resource when its request cannot be kept
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: Failure::Resource => NotSentCause::Resource,
+change: Failure::Resource => NotSentCause::Admission,
+package: ironafs-client
+test: owner::calls::tests::wait_read::required_storage_refusals_preserve_handoff_and_do_not_mark_the_peer
+
+guard: a handed required call's local Resource remains a NoReply resource cause
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: NotSentCause::Resource => NoReplyCause::Resource,
+change: NotSentCause::Resource => NoReplyCause::ProtocolViolation,
+package: ironafs-client
+test: owner::calls::tests::wait_read::required_storage_refusals_preserve_handoff_and_do_not_mark_the_peer
+
+guard: blocked first sends spend the waits used in the total attempt bound
+file: crates/ironafs-rx/src/machine.rs
+anchor: RequestResult::Blocked(Some(now)) => {
+change: RequestResult::Blocked(Some(now)) => { let now = AwakeInstant::from_nanos(now.as_nanos().saturating_sub(1_000_000_000));
+package: ironafs-client
+test: owner::transport::tests::send_limit::blocked_first_sends_and_resends_share_the_request_attempt_bound

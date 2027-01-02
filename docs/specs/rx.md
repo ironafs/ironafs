@@ -1311,10 +1311,10 @@ wire fact, since it governs only what IronAFS sends.
 
     **Single-packet read request DATA 1 retransmission** `[OWN]`.
     The direct owner in the lab listing and both mount programs opts
-    in at call start for VL 527 and 533 and file service 132, 65536
-    and 65537. The raw starts default to ineligible. A server that lost call state
-    could run a call twice, so state-changing calls need their own
-    decision. The wider RPC owner
+    in at call start exclusively for VL 527 and 533 and file service
+    132, 65536 and 65537. The raw starts default to ineligible. A server
+    that lost call state could run a call twice, so state-changing
+    calls need their own decision. The wider RPC owner
     ([seams 5.4](seams-and-scheduling.md#54-the-rpc-interface)) does
     not retransmit until its own rule is written.
 
@@ -2630,14 +2630,25 @@ Every value read from a packet is untrusted (coding standards rule 2).
     octets). Per 20 s call: at most 5 logical sends = 1 first send + 4
     resend attempts at 1, 3, 7 and 15 s (7,220 logical octets; 4
     resend attempts = 5,776 octets; ≤ 6 attempts without first-send
-    `WouldBlock`, 8,664 octets). Per 60 s silent call: ≤ 9 logical
+    `WouldBlock`, 8,664 octets; ≤ 9 including such retries, 12,996
+    octets). Per 60 s silent call: ≤ 9 logical
     sends (8 resend attempts through 55 s = 11,552 octets; 12,996
     logical; ≤ 10 attempts without first-send `WouldBlock`, 14,440
-    octets). Per 120 s call with enough accepted hearing to keep T
+    octets; ≤ 13 including those retries, 18,772 octets). Per 120 s
+    call with enough accepted hearing to keep T
     from expiring (such as answered PINGs on a path that sends them):
     ≤ 15 logical sends (14 resend attempts through 115 s = 20,216
     octets; 21,660 logical; ≤ 16 attempts without first-send
-    `WouldBlock`, 23,104 octets). Across serial calls sharing 20 s:
+    `WouldBlock`, 23,104 octets; ≤ 19 including such retries, 27,436
+    octets). For the total, each blocked first send is one attempt.
+    The direct owner uses timer steps, with delays of 1, 1, 2, 4, 8,
+    then 10 s after successive blocks. Resends after possible hand-off
+    wait 1, 2, 4, 8, then 10 s. Both stages share the original deadline.
+    Taking the smallest successive waits across both schedules gives
+    the lower bound 1, 1, 1, 2, 2, 4, 4, 8, 8, then 10 s per further
+    attempt. At most 7, 11 and 17 of these waits fit strictly before
+    20, 60 and 120 s. Add the first hand-off attempt and its one possible
+    same-hold error repeat. Across serial calls sharing 20 s:
     ≤ 19 resend attempts (27,436 octets); across a 90 s lab mark:
     ≤ 89 (128,516 octets).
     The incoming reply quotas in 5.10, point 11 apply to the separate

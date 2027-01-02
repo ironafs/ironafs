@@ -7,14 +7,17 @@ use ironafs_cache::routes::{
     Address, Entry, IdentityCheck, IdentityRefusal, LiveRoute, Replies, RequestMode, RouteError,
     RouteKey, RouteSerial, RouteValues, Routes, SiteIdentity,
 };
-use ironafs_proto::{Procedure, VolumeId, vl::Site};
+use ironafs_proto::{
+    Procedure, VolumeId, fs,
+    vl::{GetAddrs, Lookup, Site},
+};
 use ironafs_rx::NotSentCause;
 use ironafs_time::{BootDeadline, Stamp};
 use ironafs_vfs::VfsError;
 
 use super::{
-    EntryContext, EntryValues, Ledger, ListingError, Location, LocationEvidence, Owner,
-    PublishError, Server, Ticket, VolumeSlot, volume_root,
+    CrossingOperation, EntryContext, EntryValues, Ledger, ListingError, Location, LocationEvidence,
+    Owner, PublishError, Server, Ticket, VolumeSlot, volume_root,
 };
 use crate::{Context, Datagram, MountConfig, OwnerStop};
 
@@ -23,7 +26,21 @@ const FRESH: usize = 2_440_344;
 // Old prefix plus gaps fit in one reply cap, and a replacement fits in a second.
 // The request receipt leaves before the first reply allocation.
 pub(super) const RX_PART: usize = 2 * 1_050_624;
-const _: () = assert!(RX_PART as u64 == 2 * ironafs_proto::fs::REPLY_MAX);
+const FRESH_READ: usize = 2_271_248;
+const READ_RX_PART: usize = 2 * 264_192;
+const _: () = {
+    assert!(RX_PART as u64 == 2 * fs::REPLY_MAX);
+    assert!(READ_RX_PART as u64 == 2 * fs::FileAssembly::RANGE_REPLY_MAX);
+    assert!((FRESH_READ - READ_RX_PART) as u64 >= super::super::MAX_READ_RANGE);
+    assert!(READ_RX_PART >= ironafs_rx::packet::PAYLOAD_MAX);
+    assert!(READ_RX_PART as u64 >= 2 * Lookup::REPLY_CAP as u64);
+    assert!(READ_RX_PART as u64 >= 2 * GetAddrs::REPLY_CAP as u64);
+    assert!(READ_RX_PART as u64 >= 2 * fs::FetchStatus::REPLY_CAP as u64);
+};
+
+const fn rx_part(range: bool) -> usize {
+    if range { READ_RX_PART } else { RX_PART }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Pick {
@@ -89,6 +106,7 @@ pub(in crate::owner) struct Trial<'a> {
     choices: Choices,
     end: Option<BootDeadline>,
     pub(in crate::owner) veto: Option<ironafs_rx::machine::CallId>,
+    range_workspace: bool,
     closed: bool,
 }
 
@@ -205,6 +223,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
             keys: [*binding, second].map(|name| RouteKey { scope, name }),
             store: None,
             deadline: None,
+            range_workspace: false,
             choices: [None; 2],
             pending: None,
             serial: None,
@@ -230,6 +249,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub(super) fn begin_routes(
         &mut self,
         deadline: ironafs_time::Deadline,
+        operation: CrossingOperation,
     ) -> Result<(), ListingError> {
         if self
             .trial
@@ -243,14 +263,19 @@ impl<'a, D: Datagram> Owner<'a, D> {
             && let Some(store) = &mut trial.store
         {
             with_store!(store, |store| store.reap(&live));
-            if let Some(mut room) = self.account.and_then(|a| a.reserve(FRESH).ok()) {
-                room.release(RX_PART)
+            let reading = matches!(operation, CrossingOperation::Read { length: 1.., .. });
+            let fresh = if reading { FRESH_READ } else { FRESH };
+            if let Some(mut room) = self.account.and_then(|a| a.reserve(fresh).ok()) {
+                room.release(rx_part(reading))
                     .map_err(|_| ListingError::Allocation)?;
                 let end = deadline.boot_at().ok_or(ListingError::VolumeMismatch)?;
                 store
                     .begin_request(room, RequestMode::Serving)
                     .map_err(|_| ListingError::VolumeMismatch)?;
                 trial.deadline = Some(end);
+                trial.range_workspace = reading;
+            } else if reading {
+                return Err(ListingError::Allocation);
             }
         }
         Ok(())
@@ -481,7 +506,7 @@ impl<D: Datagram> Owner<'_, D> {
             let store = trial.store.as_mut().ok_or(ListingError::VolumeMismatch)?;
             if let Some(_rx) = self
                 .account
-                .and_then(|account| account.reserve(RX_PART).ok())
+                .and_then(|account| account.reserve(rx_part(trial.range_workspace)).ok())
             {
                 let _ = store.stage().map_err(refused)?;
             }
@@ -586,7 +611,7 @@ impl<D: Datagram> Owner<'_, D> {
         let store = trial.store.as_mut().ok_or(ListingError::VolumeMismatch)?;
         let rx = self
             .account
-            .and_then(|account| account.reserve(RX_PART).ok());
+            .and_then(|account| account.reserve(rx_part(trial.range_workspace)).ok());
         match with_store!(store, |store| {
             let mut request = store.request().map_err(refused)?;
             if rx.is_none() {
