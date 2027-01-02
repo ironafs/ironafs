@@ -31,6 +31,10 @@ pub(super) fn directory_revalidation(fixture: &TrialFixture, call: u32, status: 
     revalidation(fixture, call, status, data);
 }
 
+pub(super) fn queue_revalidation(fixture: &TrialFixture, call: u32) {
+    directory_revalidation(fixture, call, parent_status(fixture, 21, [8; 2]), true);
+}
+
 #[test]
 fn kn1_kn4_f41_f45_local_pages_keep_the_cookie_pin_and_delivered_prefix() {
     for event in [
@@ -297,12 +301,7 @@ fn kn2_kn5_f22_f23_f40_revalidation_keeps_observation_order_and_endings() {
         let terminal = mount.end();
         assert_eq!(terminal, matches!(event, "lost" | "ended lost"));
         if event == "same" {
-            revalidation(
-                &fixture,
-                8,
-                parent_status(&fixture, 21, [8; 2]),
-                Some(fixture::data_body(&bytes, &data_status)),
-            );
+            queue_revalidation(&fixture, 8);
             let eof = page_at(&mut mount, 10, &cap, Cookie(65_539)).unwrap();
             assert!(eof.entries().is_empty());
             settle(&mut mount, SettledReply::Accepted { entries: 0 });
@@ -470,11 +469,7 @@ fn kn2_local_continuation_claim_checks_each_dependency_without_tickets() {
                 Err(VfsError::Stale)
             }
             "wrong serial" => {
-                let other = mount
-                    .test_owner()
-                    .test_with_combined_store(|_, routes, _, _, _| routes.test_other_serial())
-                    .unwrap();
-                assert!(mount.test_owner().test_replace_start_serial(Some(other)));
+                page::replace_start_serial(&mut mount);
                 Err(VfsError::Stale)
             }
             "wrong file" => {

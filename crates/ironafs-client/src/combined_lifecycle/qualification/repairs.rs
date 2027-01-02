@@ -272,8 +272,7 @@ fn combined_startup_claim_checks_cancellation_before_socket_evidence() {
         queue_start(&fixture.io, &fixture.frames, 1, &fixture.frames.replies[2]);
         let time = fixture.time.clone();
         fixture.io.after_queued_reads(move || {
-            time.samples([Some(Duration::ZERO); 2]);
-            time.scripted([Sample::Fire(gap, flag)]);
+            on_sample(&time, 2, Sample::Fire(gap, flag));
         });
         assert_eq!(
             start(&fixture, &mut owner, &NAMES[..1], 1000, &random, cancel).unwrap_err(),
@@ -336,10 +335,7 @@ fn claim_cancellation_precedes_socket_freshness() {
         } else {
             assert_eq!(lookup(&mut mount, 3, name).unwrap_err(), VfsError::NotFound);
         }
-        fixture.time.samples([Some(Duration::ZERO); 4]);
-        fixture
-            .time
-            .scripted([Sample::Fire(Duration::from_secs(1), cancelled)]);
+        on_sample(&fixture.time, 4, Sample::Fire(Duration::from_secs(1), cancelled));
         assert_eq!(mount.check(HeldReply::Answer), Err(VfsError::Interrupted));
         mount.settle(SettledReply::NotAccepted);
     }
@@ -370,7 +366,7 @@ fn fresh_names_are_guarded_after_their_only_decode() {
                 }
                 decodes.set(decodes.get() + 1);
                 if crossed {
-                    clock.scripted([Sample::Fire(Duration::ZERO, cancel.clone())]);
+                    fire_on_sample(&clock, 0, cancel.clone());
                 }
             },
             || lookup(&mut mount, 2, b"absent"),

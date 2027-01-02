@@ -433,14 +433,14 @@ fn directory_open(rig: &Rig, mount: &mut Runner<'_, '_>, node: NodeId) -> Handle
     rig.open_prepared_directory(mount, node)
 }
 
-fn accept_cookie(
+#[track_caller]
+fn accepted_page(
     rig: &Rig,
     mount: &mut Runner<'_, '_>,
     handle: &HandleCap,
     node: NodeId,
-) -> Cookie {
+) -> Listing {
     let page = listing(rig.page(mount, handle, node, Cookie::START));
-    let cookie = page.entries().last().unwrap().next;
     finish(
         mount,
         HeldReply::Answer,
@@ -448,7 +448,20 @@ fn accept_cookie(
             entries: page.entries().len(),
         },
     );
-    cookie
+    page
+}
+
+fn accept_cookie(
+    rig: &Rig,
+    mount: &mut Runner<'_, '_>,
+    handle: &HandleCap,
+    node: NodeId,
+) -> Cookie {
+    accepted_page(rig, mount, handle, node)
+        .entries()
+        .last()
+        .unwrap()
+        .next
 }
 
 #[track_caller]
@@ -458,18 +471,11 @@ fn accept_page_with_component(
     handle: &HandleCap,
     node: NodeId,
 ) {
-    let page = listing(rig.page(mount, handle, node, Cookie::START));
+    let page = accepted_page(rig, mount, handle, node);
     assert!(
         page.entries()
             .iter()
             .any(|entry| entry.name.as_bytes() == COMPONENT)
-    );
-    finish(
-        mount,
-        HeldReply::Answer,
-        SettledReply::Accepted {
-            entries: page.entries().len(),
-        },
     );
 }
 
@@ -880,14 +886,7 @@ fn reached_entry_difference(idle: bool) {
     queue_edge(&rig, &second);
     rig.fs(&status);
     rig.fs(&contents);
-    let page = listing(rig.page(&mut mount, &sibling, node, Cookie::START));
-    finish(
-        &mut mount,
-        HeldReply::Answer,
-        SettledReply::Accepted {
-            entries: page.entries().len(),
-        },
-    );
+    accepted_page(&rig, &mut mount, &sibling, node);
     assert_eq!(mount.release(HandleKind::Directory, node, &sibling), Ok(()));
     drop(mount);
     assert_eq!(owner.suspect_count(), u64::from(idle));

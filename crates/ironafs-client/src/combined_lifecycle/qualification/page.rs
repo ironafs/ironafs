@@ -206,6 +206,14 @@ fn kn1_kn4_f5_f7_f40_f45_kept_starts_settle_only_the_original_prefix() {
     }
 }
 
+pub(super) fn replace_start_serial(mount: &mut MountRunner<'_, '_, Script>) {
+    let other = mount
+        .test_owner()
+        .test_with_combined_store(|_, routes, _, _, _| routes.test_other_serial())
+        .unwrap();
+    assert!(mount.test_owner().test_replace_start_serial(Some(other)));
+}
+
 #[test]
 fn kn2_kn3_f5_f6_ticketless_claim_checks_each_live_fact_and_ends() {
     for fact in [
@@ -353,11 +361,7 @@ fn kn2_kn3_f5_f6_ticketless_claim_checks_each_live_fact_and_ends() {
                 Err(VfsError::Stale)
             }
             "serial" => {
-                let other = mount
-                    .test_owner()
-                    .test_with_combined_store(|_, routes, _, _, _| routes.test_other_serial())
-                    .unwrap();
-                assert!(mount.test_owner().test_replace_start_serial(Some(other)));
+                replace_start_serial(&mut mount);
                 Err(VfsError::Stale)
             }
             "wrong file" => {
@@ -441,8 +445,7 @@ fn kn2_kn4_f40_start_retries_once_after_build_without_reusing_the_mark() {
             crate::combined_model::model_promise,
             fill::offers(handed, 1, 21, Duration::from_secs(5)),
         );
-        let status = parent_status(&fixture, 21, [8; 2]);
-        continuation::directory_revalidation(&fixture, 6, status, true);
+        continuation::queue_revalidation(&fixture, 6);
         let clock = fixture.time.clone();
         let page = crate::mount_tables::MountTables::during_page_build(
             move || {
@@ -640,8 +643,7 @@ fn kn1_kn2_kn3_start_misses_before_reading_without_socket_or_either_proof() {
         } else {
             fixture.time.advance(Duration::from_millis(250));
         }
-        let status = parent_status(&fixture, 21, [8; 2]);
-        continuation::directory_revalidation(&fixture, 6, status, true);
+        continuation::queue_revalidation(&fixture, 6);
         start(&mut mount, 4, &cap).unwrap();
         assert_eq!(&procedures(&fixture)[9..], [132, 65537], "{cause}");
         assert_eq!(mount.test_owner().suspect_count(), 0);

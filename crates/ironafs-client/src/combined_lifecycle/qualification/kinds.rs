@@ -7,7 +7,7 @@ use ironafs_proto::fs::InlineBulkStatus;
 use ironafs_vfs::{Cookie, NodeKind};
 
 use super::*;
-use continuation::directory_revalidation;
+use continuation::queue_revalidation;
 use fill::{parent_status, queue_parent};
 use fixture::{STATUS_START, one_reply, requests_on_wire};
 use page::{offered_open, page_at, pinned, seed_page, seeded, start};
@@ -134,10 +134,6 @@ fn fits_kinds_under_required_and_optional_page_ends() {
         assert!(!mount.end());
         assert_eq!(pinned(&mut mount, &cap), !expires, "{mode}");
     }
-}
-
-fn queue_revalidation(fixture: &TrialFixture, call: u32) {
-    directory_revalidation(fixture, call, parent_status(fixture, 21, [8; 2]), true);
 }
 
 #[test]
@@ -303,7 +299,7 @@ fn kind_silence_and_malformed_replies_hold_the_link_until_settlement() {
                     Duration::from_millis(1_750)
                 );
                 fixture.io.after_next_send(move || {
-                    clock.samples([Some(Duration::ZERO), Some(Duration::ZERO), Some(span)]);
+                    advance_on_sample(&clock, 2, span);
                 });
             }
             "cancel" => fixture.io.after_next_send(move || cancel.fire()),
@@ -313,7 +309,7 @@ fn kind_silence_and_malformed_replies_hold_the_link_until_settlement() {
                 fixture.io.after_next_send(move || {
                     io.read(fixture::suspect());
                     io.during_next_read(move || {
-                        clock.samples([Some(Duration::ZERO), Some(Duration::from_secs(1))]);
+                        advance_on_sample(&clock, 1, Duration::from_secs(1));
                     });
                 });
             }
@@ -375,15 +371,11 @@ fn kind_silence_and_malformed_replies_hold_the_link_until_settlement() {
         assert_eq!(&procedures(&fixture)[before..], [InlineBulkStatus::OPCODE]);
         match event {
             "release" => {
-                let instant = fixture.time.sample().unwrap().boot;
-                fixture.time.samples([Some(Duration::from_nanos(1)); 3]);
+                let before = script_counted_samples(&fixture.time);
                 mount
                     .release(HandleKind::Directory, mount.root(), &cap)
                     .unwrap();
-                assert_eq!(
-                    fixture.time.sample().unwrap().boot,
-                    instant.checked_add(Duration::from_nanos(1)).unwrap()
-                );
+                assert_sample_elapsed(&fixture.time, before, 1);
                 fixture.time.clear();
                 assert!(mount.test_owner().test_kind_state().2);
                 assert!(!pinned(&mut mount, &cap));

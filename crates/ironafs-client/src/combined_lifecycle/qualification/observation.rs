@@ -5,7 +5,7 @@
 
 use ironafs_cache::directory::ObservationUse;
 use ironafs_proto::Operation;
-use ironafs_vfs::{AccessMask, ByteRange};
+use ironafs_vfs::AccessMask;
 
 use super::*;
 use fixture::{STATUS_START, data_body, status_body};
@@ -273,11 +273,7 @@ fn node_and_handle_reads_observe_their_own_status_and_data() {
             settle(&mut mount, SettledReply::Accepted { entries: 0 });
             file_replies(&fixture, 9, &[&status, &data]);
             assert!(matches!(
-                handle_answer(&mut mount, 5, |_| MountRequest::Read {
-                    handle: &handle,
-                    node,
-                    range: ByteRange::new(0, 4).unwrap(),
-                }),
+                open::read_file(&mut mount, 5, &handle, node, 4),
                 Ok(Reply::Data(_))
             ));
             Operation::Read

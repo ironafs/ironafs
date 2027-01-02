@@ -58,6 +58,20 @@ pub(super) fn open_file(
     Ok(handle)
 }
 
+pub(super) fn read_file(
+    mount: &mut MountRunner<'_, '_, Script>,
+    id: u64,
+    handle: &HandleCap,
+    node: ironafs_vfs::NodeId,
+    length: u64,
+) -> Result<Reply, VfsError> {
+    handle_answer(mount, id, |_| MountRequest::Read {
+        handle,
+        node,
+        range: ironafs_vfs::ByteRange::new(0, length).unwrap(),
+    })
+}
+
 #[test]
 fn releasing_one_directory_open_preserves_its_live_siblings() {
     let fixture = TrialFixture::new();
@@ -467,10 +481,7 @@ fn a_built_fresh_page_is_guarded_before_returning() {
     let outcome = during_directory_decodes(
         move |event| {
             if event == DirectoryEvent::Decoded {
-                clock.scripted([
-                    Sample::Advance(Duration::ZERO),
-                    Sample::Fire(Duration::ZERO, cancel.clone()),
-                ]);
+                fire_on_sample(&clock, 1, cancel.clone());
             }
         },
         || page::start(&mut mount, 3, &cap),

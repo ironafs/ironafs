@@ -290,9 +290,10 @@ fn file_open_and_read_each_fetch_their_own_status_and_data() {
             queue_plain_location(&fixture, 7);
         }
         script.queue(&[&file, &data_body(b"x", &file)]);
-        assert!(matches!(handle_answer(&mut mount, script.next(), |_| MountRequest::Read {
-            handle: &handle, node, range: ironafs_vfs::ByteRange::new(0, 1).unwrap(),
-        }), Ok(Reply::Data(_))));
+        assert!(matches!(
+            open::read_file(&mut mount, script.next(), &handle, node, 1),
+            Ok(Reply::Data(_))
+        ));
         settle(&mut mount, SettledReply::Accepted { entries: 0 });
         assert_eq!(&procedures(&fixture)[before..], expected);
     }
@@ -376,9 +377,10 @@ fn identical_lab_directory_bytes_keep_nothing_without_the_private_promise() {
         let handle = open::open_file(&mut mount, script.next(), node).unwrap();
         settle(&mut mount, SettledReply::Accepted { entries: 0 });
         script.queue(&[&child, &file_data]);
-        assert!(matches!(handle_answer(&mut mount, script.next(), |_| MountRequest::Read {
-            handle: &handle, node, range: ironafs_vfs::ByteRange::new(0, 1).unwrap(),
-        }), Ok(Reply::Data(_))));
+        assert!(matches!(
+            open::read_file(&mut mount, script.next(), &handle, node, 1),
+            Ok(Reply::Data(_))
+        ));
         settle(&mut mount, SettledReply::Accepted { entries: 0 });
 
         let bulk = InlineBulkStatus::OPCODE;
