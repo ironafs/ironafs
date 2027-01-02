@@ -8,6 +8,8 @@ use ironafs_proto::{DataVersion, Decision, FileId, Operation};
 use ironafs_time::{BootDeadline, BootInstant};
 use ironafs_vfs::{BindingId, ContextId, CredentialGeneration};
 
+use crate::routes::{LiveRoute, RetainedRoute, RouteScope, RouteSerial};
+
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -44,11 +46,28 @@ pub struct CacheCell {
 }
 
 impl CacheKey {
+    /// Encodes the full protection profile for a combined-directory key.
+    #[must_use]
+    pub const fn protection_code(class: u8, level: u8, suite: u32) -> u64 {
+        let [a, b, c, d] = suite.to_be_bytes();
+        u64::from_be_bytes([0, 0, class, level, a, b, c, d])
+    }
+
     fn cell_scope(self) -> CacheCell {
         CacheCell {
             cell: self.cell,
             protocol: self.protocol,
             configuration: self.configuration,
+        }
+    }
+
+    pub(crate) fn route_scope(self) -> RouteScope {
+        RouteScope {
+            context: self.context,
+            credential: self.credential,
+            binding: self.binding,
+            cell: self.cell_scope(),
+            security: self.security,
         }
     }
 
@@ -128,6 +147,30 @@ pub struct Observation {
     pub permit_end: BootDeadline,
 }
 
+impl Observation {
+    pub(crate) fn live_end(
+        self,
+        live: &LiveFence,
+        now: BootInstant,
+        cap: Duration,
+        file: bool,
+    ) -> Option<BootDeadline> {
+        let end = self
+            .permit_end
+            .min(BootDeadline::after(self.first_sent, cap)?);
+        (self.first_sent <= now
+            && !end.has_passed(now)
+            && self.ticket.owner == live.owner
+            && self.ticket.endpoint == live.endpoint
+            && if file {
+                self.ticket.link == live.file && self.fence == live.fence
+            } else {
+                self.ticket.link == live.location
+            })
+        .then_some(end)
+    }
+}
+
 /// A grant from the caller's own checked status and its qualified promise.
 /// The owner evaluates the right for this operation and binds the
 /// incarnation, version and lifetime to that same reply.
@@ -166,6 +209,23 @@ pub struct ProofInput {
     pub run_end: Option<BootDeadline>,
 }
 
+/// File observations from this request for a proof using a kept pair.
+#[derive(Clone, Copy, Debug)]
+pub struct FileProofInput {
+    /// The reader and object of the proof.
+    pub key: CacheKey,
+    /// The operation allowed by the checked grant.
+    pub operation: Operation,
+    /// The checked open or planning grant.
+    pub status: GrantEvidence,
+    /// The agreeing data grant for an image.
+    pub data: Option<GrantEvidence>,
+    /// The end of the run's authority, if it has one.
+    pub run_end: Option<BootDeadline>,
+    /// The cap on each first-send observation.
+    pub first_send_cap: Duration,
+}
+
 /// Live owner state used to check every retained proof for this route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiveFence {
@@ -179,6 +239,8 @@ pub struct LiveFence {
     pub location: LinkIdentity,
     /// Live file link with its current permit and peer.
     pub file: LinkIdentity,
+    /// Current check of the borrowed slot, if this evidence depends on it.
+    pub route: Option<RetainedRoute>,
 }
 
 /// An immutable positive grant with all its first-send observations.
@@ -188,6 +250,7 @@ pub struct RetainedProof {
     operation: Operation,
     input: ProofInput,
     expires: BootDeadline,
+    route: Option<RouteSerial>,
 }
 
 impl RetainedProof {
@@ -237,7 +300,49 @@ impl RetainedProof {
             operation,
             input,
             expires,
+            route: None,
         })
+    }
+
+    pub(crate) fn bind_route(self, serial: RouteSerial) -> Self {
+        Self {
+            route: Some(serial),
+            ..self
+        }
+    }
+
+    /// Earliest end of a proof and its checked route. Call after matching.
+    pub(crate) fn live_bound(&self, current: &LiveFence) -> BootDeadline {
+        current
+            .route
+            .filter(|route| Some(route.serial) == self.route)
+            .map_or(self.expires, |route| self.expires.min(route.end()))
+    }
+
+    /// Checks whether this open can still hold the checked location record.
+    pub(crate) fn keeps_location(&self, live: &LiveRoute, holder: Option<RouteSerial>) -> bool {
+        let Some(((now, location), file)) = live.sample.zip(live.location).zip(live.file) else {
+            return false;
+        };
+        self.fence() == live.fence
+            && !self.expires.has_passed(now.boot)
+            && !location.expires.has_passed(now.boot)
+            && !file.link.expires.has_passed(now.boot)
+            && self.route.is_none_or(|serial| holder == Some(serial))
+            && self.live_links(&LiveFence {
+                fence: live.fence,
+                owner: live.owner,
+                endpoint: live.endpoint,
+                location: location.identity,
+                file: file.link.identity,
+                route: None,
+            })
+    }
+
+    /// The exact borrowed slot, when this proof depends on one.
+    #[must_use]
+    pub const fn route_serial(&self) -> Option<RouteSerial> {
+        self.route
     }
 
     /// The proof's unchanged expiry.
@@ -267,6 +372,10 @@ impl RetainedProof {
         })
     }
 
+    pub(crate) const fn operation(&self) -> Operation {
+        self.operation
+    }
+
     pub(crate) const fn has_data(&self) -> bool {
         self.input.data.is_some()
     }
@@ -287,16 +396,25 @@ impl RetainedProof {
         current: &LiveFence,
         now: BootInstant,
     ) -> bool {
+        self.key == key
+            && self.operation == operation
+            && self.fence() == current.fence
+            && self.route.is_none_or(|serial| {
+                current
+                    .route
+                    .is_some_and(|route| route.matches(serial, current.fence, now))
+            })
+            && !self.expires.has_passed(now)
+            && self.live_links(current)
+    }
+
+    pub(crate) fn live_links(&self, current: &LiveFence) -> bool {
         let live_ticket = |ticket: TicketIdentity, link| {
             ticket.owner == current.owner
                 && ticket.endpoint == current.endpoint
                 && ticket.link == link
         };
-        self.key == key
-            && self.operation == operation
-            && self.fence() == current.fence
-            && !self.expires.has_passed(now)
-            && live_ticket(self.input.entry.ticket, current.location)
+        live_ticket(self.input.entry.ticket, current.location)
             && live_ticket(self.input.address.ticket, current.location)
             && live_ticket(self.input.status.observation.ticket, current.file)
             && self

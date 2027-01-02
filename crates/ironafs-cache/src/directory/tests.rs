@@ -4,12 +4,19 @@
 //! The trial's cache decisions with synthetic, checked evidence.
 
 use super::*;
-use crate::proof::tests::{CAP, current_fence, evidence, key, seconds, with_data};
+use crate::proof::{
+    ProofInput,
+    tests::{CAP, bind_evidence, current_fence, evidence, key, seconds, with_data},
+};
+use alloc::vec::Vec;
 use core::time::Duration;
 use ironafs_proto::ErrorKind;
 use ironafs_proto::fs::{FetchPlan, StatusRecord};
 use ironafs_test_support::Source;
 use ironafs_vfs::{BindingId, ContextId, CredentialGeneration};
+
+mod combined;
+pub(crate) use combined::install_lookup;
 
 const HANDLE: HandleId = HandleId(1);
 const WORDS: [u32; LOCATION_WORDS] = [7; LOCATION_WORDS];
@@ -40,34 +47,17 @@ fn proof_at(
     image: bool,
     cap: Duration,
 ) -> RetainedProof {
+    let mut input = directory_evidence(status, image);
+    let elapsed = live.now.checked_duration_since(seconds(4)).unwrap();
+    bind_evidence(&mut input, &live.current, elapsed);
+    RetainedProof::new(live.key, Operation::ReadDirectory, input, cap, live.now).unwrap()
+}
+
+fn directory_evidence(status: DirectoryStatus, image: bool) -> ProofInput {
     let mut input = evidence();
     input.status.incarnation = status.incarnation;
     input.status.version = status.version;
-    let elapsed = live.now.checked_duration_since(seconds(4)).unwrap();
-    if image {
-        input = with_data(input);
-    }
-    input.entry.ticket.link = live.current.location;
-    input.address.ticket.link = live.current.location;
-    input.status.observation.ticket.link = live.current.file;
-    if let Some(data) = &mut input.data {
-        data.observation.ticket.link = live.current.file;
-    }
-    for observation in [
-        Some(&mut input.entry),
-        Some(&mut input.address),
-        Some(&mut input.status.observation),
-        input.data.as_mut().map(|data| &mut data.observation),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        observation.fence = live.current.fence;
-        observation.first_sent = observation.first_sent.checked_add(elapsed).unwrap();
-        observation.ticket.owner = live.current.owner;
-        observation.ticket.endpoint = live.current.endpoint;
-    }
-    RetainedProof::new(live.key, Operation::ReadDirectory, input, cap, live.now).unwrap()
+    if image { with_data(input) } else { input }
 }
 
 fn live(key: CacheKey) -> LiveProofs {
@@ -1985,4 +1975,143 @@ fn reclaim_expired_preserves_a_pinned_image() {
     store.end_snapshot(HANDLE);
     store.reclaim_expired(current.now);
     assert_eq!(account.reserved(), reserved - IMAGE_BYTES);
+}
+
+#[test]
+fn combined_replaces_full_key_before_taking_a_free_slot() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = store(&account);
+    let mut first = status(key(), 1);
+    first.key.security = CacheKey::protection_code(1, 2, 3);
+    install(&mut store, HANDLE, first, 1);
+    store.end_snapshot(HANDLE);
+
+    assert_eq!(
+        store.fill_slot(first, &live(first.key), true, &[], None),
+        Some(0)
+    );
+    let changed = DirectoryStatus {
+        version: DataVersion(2),
+        extent: 3,
+        ..first
+    };
+    assert_eq!(
+        store.fill_slot(changed, &live(first.key), true, &[], None),
+        Some(0)
+    );
+
+    let mut variants = Vec::new();
+    let mut different = |change: fn(&mut DirectoryStatus)| {
+        let mut other = first;
+        change(&mut other);
+        variants.push(other);
+    };
+    different(|other| other.key.context = ContextId(9));
+    different(|other| other.key.credential = CredentialGeneration(9));
+    different(|other| other.key.binding = BindingId(9));
+    different(|other| other.key.cell = 9);
+    different(|other| other.key.protocol = 9);
+    different(|other| other.key.security = CacheKey::protection_code(9, 2, 3));
+    different(|other| other.key.security = CacheKey::protection_code(1, 9, 3));
+    different(|other| other.key.security = CacheKey::protection_code(1, 2, 9));
+    different(|other| other.key.file.volume.0 = 9);
+    different(|other| other.key.file.vnode = Vnode(9));
+    different(|other| other.key.file.uniquifier = Uniquifier(10));
+    different(|other| other.incarnation = 9);
+    for octet in 0..16 {
+        let mut other = first;
+        other.key.configuration[octet] ^= 1;
+        variants.push(other);
+    }
+    for other in variants {
+        assert_eq!(
+            store.fill_slot(other, &live(other.key), true, &[], None),
+            Some(1),
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
+fn combined_refuses_to_replace_a_protected_matching_slot() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = store(&account);
+    let first = status(key(), 1);
+    install(&mut store, HANDLE, first, 1);
+    let current = live(first.key);
+
+    assert_eq!(store.fill_slot(first, &current, true, &[], None), None);
+    store.end_snapshot(HANDLE);
+    assert!(store.begin_reuse(HANDLE, &current));
+    assert_eq!(store.fill_slot(first, &current, true, &[], None), None);
+}
+
+#[test]
+fn combined_prefers_defeated_or_expired_then_the_oldest_eligible_slot() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = store(&account);
+    let first = status(key(), 1);
+    install(&mut store, HANDLE, first, 1);
+    store.end_snapshot(HANDLE);
+
+    let mut other = first;
+    other.key.file.vnode = Vnode(99);
+    assert_eq!(
+        store.fill_slot(other, &live(other.key), true, &[], None),
+        Some(1)
+    );
+
+    // Use a second copy of the key for the separate store's existing
+    // fill path, then vary its metadata to exercise the combined choice.
+    let current = live(first.key);
+    assert!(store.begin_fill(HANDLE, &current));
+    assert_eq!(
+        stage_at(&mut store, first, 1, &current, Duration::from_secs(10)),
+        ObservationUse::Proceed
+    );
+    assert!(store.check_start(&current));
+    assert!(store.settle_start(true));
+    store.end_snapshot(HANDLE);
+    let second = store.images[1].as_mut().unwrap();
+    second.status.key.file.vnode = Vnode(98);
+    second.proof = proof_at(
+        second.status,
+        &live(second.status.key),
+        true,
+        Duration::from_secs(10),
+    );
+
+    assert!(store.begin_reuse(HANDLE, &current));
+    assert!(store.check_start(&current));
+    assert!(store.settle_start(true));
+    store.end_snapshot(HANDLE);
+
+    let mut current = live(other.key);
+    current.now = BootInstant::from_nanos(10_999_999_999);
+    assert_eq!(store.fill_slot(other, &current, true, &[], None), Some(0));
+    current.now = seconds(11);
+    assert_eq!(store.fill_slot(other, &current, true, &[], None), Some(1));
+    current.now = seconds(11).checked_add(Duration::from_nanos(1)).unwrap();
+    assert_eq!(store.fill_slot(other, &current, true, &[], None), Some(1));
+
+    store.images[0].as_mut().unwrap().defeated = true;
+    assert_eq!(store.fill_slot(other, &current, true, &[], None), Some(0));
+}
+
+#[test]
+fn combined_refuses_a_new_key_when_every_slot_is_protected() {
+    let account = Account::new(TRIAL_BYTES);
+    let mut store = store(&account);
+    let first = status(key(), 1);
+    install(&mut store, HANDLE, first, 1);
+    install(&mut store, HandleId(2), first, 1);
+    assert_eq!(store.pin(HANDLE).unwrap().slot, 0);
+    assert_eq!(store.pin(HandleId(2)).unwrap().slot, 1);
+
+    let mut other = first;
+    other.key.file.vnode = Vnode(99);
+    assert_eq!(
+        store.fill_slot(other, &live(other.key), true, &[], None),
+        None
+    );
 }
