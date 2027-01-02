@@ -325,7 +325,7 @@ impl Datagram for Rough<'_> {
         };
         assert_eq!(peer.0, (host, port).into());
         assert!(!self.seen.borrow().clock_lost, "sent without a sure clock");
-        let request = (bytes[20], bytes[21]) == (1, 5);
+        let request = matches!((bytes[20], bytes[21]), (1, 5 | 7));
         let margin = if request { MARGIN } else { Duration::ZERO };
         let now = self.clock.boot().unwrap();
         let elapsed = now.checked_duration_since(self.start).unwrap();
@@ -348,7 +348,7 @@ impl Datagram for Rough<'_> {
             Some(SendBlocks) => return Io::WouldBlock,
             _ => {}
         }
-        if request && self.model.is_status(bytes) {
+        if (bytes[20], bytes[21]) == (1, 5) && self.model.is_status(bytes) {
             self.seen.borrow_mut().crossed = false;
         }
         if trouble.is_none() {
@@ -524,7 +524,7 @@ fn a_second_file_piece_can_arrive_twice_late_or_never() {
         (None, "output"),
         (Some(Twice), "output"),
         (Some(Late(15)), "output"),
-        (Some(Lost), "silence"),
+        (Some(Lost), "output"),
         (Some(Suspend(120_000)), "deadline"),
         (Some(Reset(true)), "stale"),
     ] {

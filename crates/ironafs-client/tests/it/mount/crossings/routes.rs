@@ -344,10 +344,10 @@ fn repeat_rechecks_route_margin() {
 fn old_starts_keep_their_traces() {
     use ironafs_time::ClockKind::{Awake, Boot};
     for (two, mode, samples, room, clock) in [
-        (false, "plain", 92, 0, Awake),
-        (true, "plain", 125, 0, Awake),
-        (false, "silent", 147, 1_719_296, Boot),
-        (true, "silent", 198, 1_719_296, Boot),
+        (false, "plain", 103, 0, Awake),
+        (true, "plain", 139, 0, Awake),
+        (false, "silent", 158, 1_719_296, Boot),
+        (true, "silent", 212, 1_719_296, Boot),
         (false, "idle", 189, 1_620_992, Boot),
         (true, "idle", 249, 1_620_992, Boot),
     ] {
@@ -464,29 +464,39 @@ fn kinds_reserve_a_second_of_the_borrow() {
 #[test]
 fn receipt_stage_slot_and_bypass_are_independent() {
     for single in [true, false] {
-        for extra in [0, 240, 480] {
-            let rig = Rig::new();
-            let account = Account::new(ROOM);
-            let mut owner = owner(&rig, &account);
-            let mut mount = trial_for(&rig, &mut owner, single);
-            let base = account.reserved();
-            let pressure = account.reserve(ROOM - base - FRESH - extra).unwrap();
-            fill(&rig, &mut mount);
-            let before = rig.calls().len();
-            drop(pressure);
-            let slot = if extra == 480 { 240 } else { 0 };
-            assert_eq!(account.reserved(), base + slot);
-            let pressure = account.reserve(ROOM - base - slot - FRESH + 1).unwrap();
-            fill(&rig, &mut mount);
-            assert_eq!(&rig.calls()[before..], [527, 533, 132]);
-            drop(pressure);
-            assert_eq!(account.reserved(), base + slot);
-            if slot != 0 {
-                warm(&rig);
-                attributes(&rig, &mut mount).outcome.unwrap();
-                assert_eq!(&rig.calls()[before + 3..], [132]);
-            }
-        }
+        let rig = Rig::new();
+        let account = Account::new(ROOM);
+        let mut owner = owner(&rig, &account);
+        let mut mount = trial_for(&rig, &mut owner, single);
+        let base = account.reserved();
+        let reply = rig.frames.replies[0].len() * 2;
+
+        // The fresh envelope still fits, but a request funded separately
+        // from it cannot start at the ceiling.
+        let pressure = account.reserve(ROOM - base - FRESH).unwrap();
+        let before = rig.calls().len();
+        refused(attributes(&rig, &mut mount), VfsError::Protocol);
+        assert_eq!(rig.calls().len(), before);
+        assert_eq!(account.reserved(), ROOM);
+        finish(&mut mount, HeldReply::Answer, ACCEPTED);
+        drop(pressure);
+
+        // A candidate and slot fit alongside the independently funded Rx
+        // buffers. With one byte less than the fresh envelope, bypass still
+        // qualifies on the wire without using the kept slot.
+        let pressure = account.reserve(ROOM - base - FRESH - 480 - reply).unwrap();
+        fill(&rig, &mut mount);
+        drop(pressure);
+        assert_eq!(account.reserved(), base + 240);
+        let before = rig.calls().len();
+        let pressure = account.reserve(ROOM - base - 240 - FRESH + 1).unwrap();
+        fill(&rig, &mut mount);
+        assert_eq!(&rig.calls()[before..], [527, 533, 132]);
+        drop(pressure);
+        assert_eq!(account.reserved(), base + 240);
+        warm(&rig);
+        attributes(&rig, &mut mount).outcome.unwrap();
+        assert_eq!(&rig.calls()[before + 3..], [132]);
     }
 }
 

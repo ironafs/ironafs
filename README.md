@@ -203,6 +203,8 @@ The client crates, under `crates/`, and what each holds now:
   operations that change a volume are not there yet.
 - `ironafs-rx`: Rx's packet codec, the outgoing calls and the answers to a
   server's own calls, both without authentication, and the `Rpc` interface.
+  The lab listing and mount owners enable single-packet request resends for
+  their five typed reads.
 - `ironafs-net`: the UDP sockets under Rx, IPv4 only so far.
 - `ironafs-proto`: the requests and replies for finding a volume and reading
   from a file server, and the directory format.

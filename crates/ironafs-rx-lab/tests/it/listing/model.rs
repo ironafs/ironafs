@@ -40,6 +40,22 @@ pub(super) enum Reply {
     Silent,
 }
 
+struct Replied {
+    key: SendHeader,
+    packets: Vec<Vec<u8>>,
+}
+
+impl Replied {
+    fn matches(&self, head: Header) -> bool {
+        (
+            self.key.epoch,
+            self.key.connection,
+            self.key.call,
+            self.key.service,
+        ) == (head.epoch, head.connection, head.call, head.service)
+    }
+}
+
 pub(super) struct Model {
     requests: Vec<Vec<u8>>,
     replies: Vec<Vec<u8>>,
@@ -50,6 +66,7 @@ pub(super) struct Model {
     pub(super) uuid: Option<[u8; 16]>,
     status: Option<SendHeader>,
     acks: VecDeque<(Vec<u8>, Vec<Vec<u8>>)>,
+    latest: Option<Replied>,
 }
 
 impl Model {
@@ -73,6 +90,7 @@ impl Model {
             uuid: None,
             status: None,
             acks: VecDeque::new(),
+            latest: None,
         }
     }
 
@@ -250,7 +268,10 @@ impl Model {
             return Vec::new();
         }
         assert_eq!((header.packet_type, header.sequence), (1, 1));
-        assert_eq!(header.flags, 5);
+        assert!(matches!(header.flags, 5 | 7));
+        if let Some(call) = self.latest.as_ref().filter(|call| call.matches(header)) {
+            return call.packets.clone();
+        }
         let step = self
             .requests
             .iter()
@@ -270,6 +291,24 @@ impl Model {
             },
             service: header.service,
         };
+        let packets = self.dispatch(step, key);
+        self.keep_reply(key, &packets);
+        packets
+    }
+
+    fn keep_reply(&mut self, key: SendHeader, packets: &[Vec<u8>]) {
+        let packets = packets
+            .iter()
+            .filter(|bytes| {
+                let head = Header::decode(bytes.first_chunk().unwrap()).unwrap();
+                !head.from_initiator()
+            })
+            .cloned()
+            .collect();
+        self.latest = Some(Replied { key, packets });
+    }
+
+    fn dispatch(&mut self, step: usize, key: SendHeader) -> Vec<Vec<u8>> {
         if let Some((at, outcome)) = self.interruption
             && step == at
         {
@@ -326,11 +365,13 @@ impl Model {
             2 => {
                 assert_eq!(body, payload(OWN, "213 answer"));
                 let status = self.status.take().unwrap();
-                if self.outcome == Reply::FirstContact {
+                let packets = if self.outcome == Reply::FirstContact {
                     self.recorded_reply(status, 2)
                 } else {
                     reply(status, &self.replies[2]).unwrap()
-                }
+                };
+                self.keep_reply(status, &packets);
+                packets
             }
             _ => panic!("unexpected callback answer"),
         };

@@ -4525,3 +4525,75 @@ anchor: let cutoff = time().err();
 change: let cutoff = None;
 package: ironafs-rx-lab
 test: link::tests::checked_link_guards_a_request_copy_before_and_after_the_socket
+
+# Typed direct-owner request resends and interrupted socket diagnostics.
+
+guard: a socket error on the interrupted copy's guarded repeat counts a second hint
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: Some(CheckedSend::Attempted { result, cutoff }) => {
+change: Some(CheckedSend::Attempted { cutoff, result: _ }) => { let result: Io<()> = Io::WouldBlock;
+package: ironafs-client
+test: owner::transport::tests::send_limit::interrupted_resend_counts_each_socket_error_as_a_hint
+
+guard: the listing can resend a lost typed GetEntryByName
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: Procedure::GetEntryByName
+change: Procedure::GetAddrs
+package: ironafs-rx-lab
+test: listing::tests::listing_recovers_a_lost_location_request_and_seeded_no_loss_makes_no_copy
+
+guard: the listing can resend a lost typed GetAddrs
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: | Procedure::GetAddrs
+change: /* disabled */
+package: ironafs-rx-lab
+test: listing::tests::listing_recovers_a_lost_location_request_and_seeded_no_loss_makes_no_copy
+
+guard: mount lookup and stat can resend a lost typed FetchStatus
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: | Procedure::FetchStatus
+change: /* disabled */
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::mount_recovers_a_lost_lookup_request
+
+guard: mount read and page can resend a lost typed FetchData64
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: | Procedure::FetchData64
+change: /* disabled */
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::mount_recovers_a_lost_read_request
+
+guard: typed InlineBulkStatus funds its request even though the kind deadline precludes a copy
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: | Procedure::InlineBulkStatus
+change: /* disabled */
+package: ironafs-rx-lab
+test: mount::adapter::tests::f76_f80_f87_nested_model_pages_measure_calls_and_recover_after_one_silence
+
+guard: the kind deadline precludes a request copy even when the request was lost
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: let own_end = now.boot.checked_add(SECOND)?;
+change: let own_end = now.boot.checked_add(SECOND.saturating_mul(2))?;
+package: ironafs-rx-lab
+test: mount::adapter::tests::f76_f80_f87_nested_model_pages_measure_calls_and_recover_after_one_silence
+
+guard: raw begin does not make any opcode eligible
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.begin_call(call, None, None).map(|_| ())
+change: self.begin_call(call, Some(Procedure::FetchStatus), None).map(|_| ())
+package: ironafs-client
+test: owner::calls::tests::wait_read::raw_begin_and_fetch_cannot_select_resends_by_opcode
+
+guard: raw fetch does not make any opcode eligible
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: self.fetch_with_link(call, None, ListingFence::Legacy(&[]), |_| true)
+change: self.fetch_with_link(call, Some(Procedure::FetchStatus), ListingFence::Legacy(&[]), |_| true)
+package: ironafs-client
+test: owner::calls::tests::wait_read::raw_begin_and_fetch_cannot_select_resends_by_opcode
+
+guard: a lost reply in the listing can recover before peer expiry
+file: crates/ironafs-rx/src/machine/call.rs
+anchor: request.seconds = RTO_INITIAL;
+change: request.seconds = RTO_MAX.saturating_mul(8);
+package: ironafs-rx-lab
+test: listing::troubles::a_second_file_piece_can_arrive_twice_late_or_never

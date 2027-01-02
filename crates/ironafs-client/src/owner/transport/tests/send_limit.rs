@@ -1703,6 +1703,7 @@ fn destination_refusal_after_late_attempt_keeps_the_ticket_and_cause() {
             owner
                 .begin_call(
                     site.read(fs, Server::File, Duration::from_millis(950)),
+                    None,
                     optional_kind.then_some(crate::owner::kinds::KindHandOff {
                         half: Duration::from_millis(100),
                         fence: (owner.count, owner.period),
@@ -1971,6 +1972,32 @@ fn resend_block_and_error_each_spend_one_attempt_from_post_sample() {
         owner.turn();
         assert_eq!(owner.io.attempted.len(), 3);
         assert_eq!(owner.outgoing_counts().request_retransmits, 2);
+    }
+}
+
+#[test]
+fn interrupted_resend_counts_each_socket_error_as_a_hint() {
+    for (repeat, hints) in [(Io::Error(ErrorKind::Other), 2), (Io::WouldBlock, 1)] {
+        let site = Site::new();
+        let mut owner = owner(&site, MARK);
+        begin_eligible(&mut owner);
+        owner.turn();
+        for result in [Io::Error(ErrorKind::Interrupted), repeat] {
+            owner.io.outcomes.push_back(Attempt {
+                result,
+                after: Change::None,
+                after_sample: Change::None,
+            });
+        }
+        site.advance(Duration::from_secs(1));
+        owner.turn();
+        assert_eq!(owner.io.attempted.len(), 3);
+        assert_eq!(owner.hints, hints);
+        assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+        assert_eq!(
+            owner.machine.due().1,
+            Some(AwakeInstant::from_nanos(3_000_000_000))
+        );
     }
 }
 

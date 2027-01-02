@@ -61,6 +61,7 @@ fn f74_refused_callback_answer_defers_a_handed_kind_protocol_failure() {
     owner
         .begin_call(
             site.read(connection, Server::File, Duration::from_secs(1)),
+            None,
             Some(crate::owner::kinds::KindHandOff {
                 half: Duration::from_millis(500),
                 fence: (owner.count, owner.period),

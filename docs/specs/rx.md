@@ -1310,9 +1310,9 @@ wire fact, since it governs only what IronAFS sends.
       retransmission remains open (Q26).
 
     **Single-packet read request DATA 1 retransmission** `[OWN]`.
-    Opt-in at call start (default ineligible) on the direct owner of
-    the two first-read builds only, exclusively for VL 527 and 533 and
-    file service 132, 65536 and 65537. A server that lost call state
+    The direct owner in the lab listing and both mount programs opts
+    in at call start for VL 527 and 533 and file service 132, 65536
+    and 65537. The raw starts default to ineligible. A server that lost call state
     could run a call twice, so state-changing calls need their own
     decision. The wider RPC owner
     ([seams 5.4](seams-and-scheduling.md#54-the-rpc-interface)) does

@@ -357,7 +357,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
                             && cutoff.is_none()
                         {
                             cutoff = match self.checked_outgoing(action, bytes) {
-                                Some(CheckedSend::Attempted { cutoff, .. }) => cutoff,
+                                Some(CheckedSend::Attempted { result, cutoff }) => {
+                                    if let Io::Error(kind) = result {
+                                        self.hint(kind);
+                                    }
+                                    cutoff
+                                }
                                 Some(CheckedSend::Refused(SendRefusal::Cutoff(reason))) => {
                                     Some(reason)
                                 }

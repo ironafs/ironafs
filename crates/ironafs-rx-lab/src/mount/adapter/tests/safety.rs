@@ -3,7 +3,7 @@
 
 //! Safety operations of the real serving loop at the byte-account ceiling.
 
-use ironafs_budget::PROCESS_BYTES;
+use ironafs_budget::{PROCESS_BYTES, Reservation};
 
 use super::*;
 use crate::mount::{
@@ -13,6 +13,38 @@ use crate::mount::{
 
 const OBSERVED: u64 = 11;
 const DONE: u64 = 12;
+
+struct Ceiling<'a> {
+    account: &'a Account,
+    ordinary: std::cell::RefCell<Option<Reservation<'a>>>,
+}
+
+impl<'a> Ceiling<'a> {
+    fn new(account: &'a Account) -> Self {
+        Self {
+            account,
+            ordinary: std::cell::RefCell::new(None),
+        }
+    }
+
+    fn fill(&self) {
+        let mut ordinary = self.ordinary.borrow_mut();
+        assert!(ordinary.is_none());
+        *ordinary = Some(
+            self.account
+                .reserve(self.account.ceiling() - self.account.reserved())
+                .unwrap(),
+        );
+        assert_eq!(self.account.reserved(), self.account.ceiling());
+    }
+
+    fn ordinary_bytes(&self) -> usize {
+        self.ordinary
+            .borrow()
+            .as_ref()
+            .map_or(0, Reservation::bytes)
+    }
+}
 
 struct SafetyDevice {
     script: Script,
@@ -54,6 +86,7 @@ impl Device for SafetyDevice {
 
 fn safety_frame(opcode: u32, node: u64, body: &[u8], expected: Option<i32>, cause: StopCause) {
     let account = Account::new(PROCESS_BYTES);
+    let ceiling = Ceiling::new(&account);
     let clock = Arc::new(SeededClock::from_seed(4));
     let closed = AtomicUsize::new(0);
     let stop = Arc::new(Flag::default());
@@ -96,10 +129,18 @@ fn safety_frame(opcode: u32, node: u64, body: &[u8], expected: Option<i32>, caus
             .with_idle_service(stop)
             .unwrap();
         let (mut owner, storage) = prepare(owner, &account).unwrap();
-        let runner = start(&mut owner, model_config(UID), None, &random).unwrap();
-        let ordinary = account
-            .reserve(account.ceiling() - account.reserved())
-            .unwrap();
+        let filled = std::cell::Cell::new(false);
+        let fill_before_safety = |event| {
+            if matches!(event, Submission::Settled(_))
+                && lock(&device.replies).last() == Some(&(10, 0))
+                && !filled.replace(true)
+            {
+                ceiling.fill();
+            }
+        };
+        let mut runner = start(&mut owner, model_config(UID), None, &random).unwrap();
+        runner.observe.0 = Some(&fill_before_safety);
+
         let ended = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
         assert_eq!(ended.stopped.cause, cause);
         assert!(ended.stopped.closing_clean && ended.writes_accepted);
@@ -124,10 +165,11 @@ fn safety_frame(opcode: u32, node: u64, body: &[u8], expected: Option<i32>, caus
             assert_eq!(lock(&device.script.frames).len(), 1);
         }
         drop(owner);
-        assert_eq!(account.reserved(), ordinary.bytes());
+        assert_eq!(account.reserved(), ceiling.ordinary_bytes());
         Ok(())
     })
     .unwrap();
+    drop(ceiling);
     assert_eq!(account.reserved(), 0);
     assert_eq!(account.faults(), 0);
 }
@@ -205,18 +247,19 @@ impl WireEvidence {
     }
 }
 
-struct SafetyLink<'a> {
+struct SafetyLink<'a, 'account> {
     model: ModelLink,
     case: NetworkCase,
     armed: Arc<AtomicBool>,
     cancel: Arc<Flag>,
     stop: Arc<Flag>,
     evidence: &'a WireEvidence,
+    ceiling: &'a Ceiling<'account>,
     fetch: Option<SendHeader>,
     after_data: bool,
 }
 
-impl SafetyLink<'_> {
+impl SafetyLink<'_, '_> {
     fn close(&mut self) {
         self.evidence
             .queued_at_close
@@ -255,8 +298,12 @@ impl SafetyLink<'_> {
     }
 }
 
-impl Datagram for SafetyLink<'_> {
+impl Datagram for SafetyLink<'_, '_> {
     fn receive(&mut self, bytes: &mut [u8]) -> Io<Received> {
+        if self.case == NetworkCase::Ack && self.evidence.answered.get() {
+            // The ACK ran at the ceiling. Let the subsequent DATA be funded.
+            self.ceiling.ordinary.borrow_mut().take();
+        }
         if self.case == NetworkCase::Shutdown && self.after_data {
             // The preceding PING queued an ACK. Signal before
             // the owner can drain it or consume the ordinary fileserver reply.
@@ -280,11 +327,13 @@ impl Datagram for SafetyLink<'_> {
                     self.fetch = None;
                     let packet = self.packet(fetch, bytes);
                     self.after_data |= self.case == NetworkCase::Ack;
+                    self.ceiling.fill();
                     self.evidence.mark_injected();
                     return packet;
                 }
                 NetworkCase::Cancel => {
                     self.fetch = None;
+                    self.ceiling.fill();
                     self.evidence.mark_injected();
                     self.cancel.fire();
                 }
@@ -292,6 +341,7 @@ impl Datagram for SafetyLink<'_> {
                     self.fetch = None;
                     assert!(self.model.queued_packets().len() > 0);
                     let packet = self.packet(fetch, bytes);
+                    self.ceiling.fill();
                     self.evidence.mark_injected();
                     self.after_data = true;
                     return packet;
@@ -333,6 +383,7 @@ fn wire_safety(case: NetworkCase, stop_cause: StopCause, error: i32, answered: b
     let stop = Arc::new(Flag::default());
     let cancel = Arc::new(Flag::default());
     let evidence = WireEvidence::default();
+    let ceiling = Ceiling::new(&account);
     let armed = Arc::new(AtomicBool::new(false));
     let device = SafetyDevice::new(
         [
@@ -350,6 +401,7 @@ fn wire_safety(case: NetworkCase, stop_cause: StopCause, error: i32, answered: b
         cancel: cancel.clone(),
         stop: stop.clone(),
         evidence: &evidence,
+        ceiling: &ceiling,
         fetch: None,
         after_data: false,
     };
@@ -367,9 +419,7 @@ fn wire_safety(case: NetworkCase, stop_cause: StopCause, error: i32, answered: b
             cancel,
         )
         .unwrap();
-        let ordinary = account
-            .reserve(account.ceiling() - account.reserved())
-            .unwrap();
+
         let ended = run_idle_prepared(&device, runner, SafetyLink::close, storage).unwrap();
         assert!(evidence.injected.get(), "{case:?}");
         assert_eq!(evidence.answered.get(), answered, "{case:?}");
@@ -382,10 +432,11 @@ fn wire_safety(case: NetworkCase, stop_cause: StopCause, error: i32, answered: b
             assert!(evidence.queued_at_close.get() > 0);
         }
         drop(owner);
-        assert_eq!(account.reserved(), ordinary.bytes());
+        assert_eq!(account.reserved(), ceiling.ordinary_bytes());
         Ok(())
     })
     .unwrap();
+    drop(ceiling);
     assert_eq!(account.reserved(), 0);
 }
 
@@ -489,22 +540,22 @@ fn guarded_exit_child() {
         if mode == "idle" {
             let owner = owner.with_idle_service(Arc::new(Flag::default())).unwrap();
             let (mut owner, storage) = prepare(owner, &account).unwrap();
-            let _ordinary = account
-                .reserve(account.ceiling() - account.reserved())
-                .unwrap();
             serve_idle(device, interval, &watchdog, |device| {
                 let runner = start(&mut owner, model_config(UID), None, &random)
                     .map_err(ServeError::Setup)?;
+                let _ordinary = account
+                    .reserve(account.ceiling() - account.reserved())
+                    .unwrap();
                 Ok(run_idle_prepared(device, runner, IdleLink::close, storage)?)
             });
         }
         let (mut owner, storage) = prepare(owner, &account).unwrap();
-        let _ordinary = account
-            .reserve(account.ceiling() - account.reserved())
-            .unwrap();
         serve_prepared(device, interval, &watchdog, Serving::Blocking, |device| {
             let runner =
                 start(&mut owner, model_config(UID), None, &random).map_err(ServeError::Setup)?;
+            let _ordinary = account
+                .reserve(account.ceiling() - account.reserved())
+                .unwrap();
             let ended = run_blocking_prepared(device, runner, IdleLink::close, storage)?;
             assert_eq!(closed.load(Ordering::Relaxed), 1);
             assert_eq!(owner.closing_clean(), ending != "closing-failed");

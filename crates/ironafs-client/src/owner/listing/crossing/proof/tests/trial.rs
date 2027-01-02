@@ -142,7 +142,7 @@ fn status(
         );
     }
     let outcome = prepare_status(owner, time, frames, VOLUME);
-    assert_eq!(outcome.answer.is_err(), foreign);
+    assert_eq!(outcome.answer.is_err(), foreign, "{:?}", outcome.answer);
     (outcome.check.unwrap(), outcome.answer)
 }
 
@@ -185,7 +185,10 @@ fn location_fence_before_address_after_admit_and_on_refused_address() {
             if startup {
                 owner.trial.as_mut().unwrap().store = None;
             }
-            let _pressure = bypass.then(|| account.reserve(ROOM - account.reserved()).unwrap());
+            let _pressure = bypass.then(|| {
+                let reply = frames.replies[0].len() * 2;
+                account.reserve(ROOM - account.reserved() - reply).unwrap()
+            });
             let (check, answer) = status(owner, time, frames, 3, foreign);
             let now = time.sample().unwrap();
             for ticket in &check.tickets[..2] {
@@ -1259,6 +1262,7 @@ fn single_checks_parent_before_spending_another_call_id() {
         queue_body(&owner.io, 3, endpoint(2), b"done");
         let result = owner.fetch_with_link(
             script::call(file, check.deadline, None),
+            None,
             crate::owner::calls::ListingFence::RetryChecked(&check.tickets),
             |_| true,
         );

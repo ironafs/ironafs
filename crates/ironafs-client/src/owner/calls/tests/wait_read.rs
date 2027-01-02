@@ -1280,3 +1280,107 @@ fn sponsored_receive_yields_when_rto_elapses_during_the_socket_call() {
     assert_eq!(owner.outgoing_counts().request_retransmits, 1);
     assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"ok");
 }
+
+#[test]
+fn typed_call_keeps_only_its_request_until_the_first_reply() {
+    use ironafs_budget::Account;
+    use ironafs_proto::{Procedure, fs::FetchStatus};
+
+    let fid = FileId {
+        volume: VolumeId(19),
+        vnode: Vnode(4),
+        uniquifier: Uniquifier(12),
+    };
+    let request = FetchStatus::new(fid).unwrap().encode().unwrap();
+    let mut ordinary = Vec::new();
+    for typed in [false, true] {
+        let site = Site::new();
+        let clock = ScriptClock::new(&site.clock);
+        let account = Account::new(ironafs_budget::PROCESS_BYTES);
+        let mut owner = site
+            .owner_with(WaitSocket::new(true))
+            .with_safety(&account)
+            .unwrap();
+        owner.clock = &clock;
+        let conn = owner
+            .open(
+                Server::File,
+                Peer(FILE.into()),
+                ironafs_rx::ServiceId(1),
+                &ironafs_rx::NullClass,
+            )
+            .unwrap();
+        let fixed = account.reserved();
+        let call = crate::Call {
+            bytes: &request,
+            request_cap: request.len(),
+            ..site.read(conn, Server::File, Duration::from_secs(20))
+        };
+        if typed {
+            owner
+                .begin_call(call, Some(Procedure::FetchStatus), None)
+                .unwrap();
+        } else {
+            owner.begin(call).unwrap();
+        }
+        clock.reset_counts();
+        assert!(owner.turn());
+        assert_eq!(clock.samples(), if typed { 5 } else { 3 });
+        assert_eq!(
+            account.reserved() - fixed,
+            if typed { request.len() } else { 0 }
+        );
+        assert_eq!(request.len(), 16);
+        site.advance(Duration::from_millis(50));
+        assert_eq!(account.reserved() - fixed, if typed { 16 } else { 0 });
+
+        clock.reset_counts();
+        finish_page_read(&mut owner);
+        assert_eq!(clock.samples(), if typed { 5 } else { 4 });
+        assert_eq!(clock.waits(), 0);
+        assert_eq!(account.reserved(), fixed);
+        assert_eq!(owner.outgoing_counts().request_retransmits, 0);
+        if typed {
+            assert_eq!(owner.io.socket.0, ordinary);
+        } else {
+            ordinary = owner.io.socket.0.clone();
+        }
+    }
+}
+
+#[test]
+fn raw_begin_and_fetch_cannot_select_resends_by_opcode() {
+    let site = Site::new();
+    let bytes = 132_u32.to_be_bytes();
+    for fetch in [false, true] {
+        let mut owner = site.owner();
+        let conn = crate::owner::tests::open(&mut owner, Server::File);
+        let call = crate::Call {
+            bytes: &bytes,
+            ..site.read(conn, Server::File, Duration::from_secs(2))
+        };
+        if fetch {
+            assert!(matches!(
+                owner.fetch(call),
+                Err(crate::CallError::Rpc(ironafs_rx::RpcError::NoReply(
+                    ironafs_rx::NoReplyCause::Deadline
+                )))
+            ));
+        } else {
+            owner.begin(call).unwrap();
+            owner.turn();
+            site.advance(Duration::from_secs(1));
+            owner.turn();
+            site.advance(Duration::from_secs(1));
+            owner.turn();
+            assert!(matches!(
+                owner.take().unwrap(),
+                Err(crate::CallError::Rpc(ironafs_rx::RpcError::NoReply(
+                    ironafs_rx::NoReplyCause::Deadline
+                )))
+            ));
+        }
+        assert_eq!(owner.io.0.len(), 1);
+        assert_eq!(owner.outgoing_counts().request_retransmits, 0);
+    }
+}

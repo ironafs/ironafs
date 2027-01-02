@@ -168,6 +168,7 @@ fn queue_batch(owner: &mut Owner<'_, impl Datagram>, call: Call<'_>) {
     owner
         .begin_call(
             call,
+            None,
             Some(KindHandOff {
                 half: Duration::from_millis(500),
                 fence: (owner.count, owner.period),

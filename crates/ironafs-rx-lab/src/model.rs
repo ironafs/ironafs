@@ -29,6 +29,8 @@ use crate::LINK_ENDPOINT;
 mod kernel;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) mod trace;
 mod tree;
 
 /// Name of the model's binding volume.

@@ -5,7 +5,7 @@
 
 use core::{fmt, net::SocketAddrV4, time::Duration};
 
-use ironafs_proto::VolumeId;
+use ironafs_proto::{Procedure, VolumeId};
 use ironafs_rx::{
     ConnId, NoReplyCause, NotSentCause, Peer, Reply, RpcError, ServiceId,
     machine::{
@@ -215,6 +215,7 @@ pub(super) struct Active<'a> {
     pub(super) link: Connection<'a>,
     pub(super) id: CallId,
     bytes: Vec<u8>,
+    resend: bool,
     request_cap: usize,
     reply_cap: usize,
     pub(super) deadline: Deadline,
@@ -270,12 +271,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     _ => RpcError::NotSent(NotSentCause::Admission),
                 })?;
         }
-        self.begin_call(call, None).map(|_| ())
+        self.begin_call(call, None, None).map(|_| ())
     }
 
     pub(super) fn begin_call(
         &mut self,
         call: Call<'_>,
+        procedure: Option<Procedure>,
         kind_hand_off: Option<KindHandOff>,
     ) -> Result<Connection<'a>, RpcError> {
         if kind_hand_off.is_none() {
@@ -318,6 +320,16 @@ impl<'a, D: Datagram> Owner<'a, D> {
             link,
             id,
             bytes,
+            resend: matches!(
+                procedure,
+                Some(
+                    Procedure::GetEntryByName
+                        | Procedure::GetAddrs
+                        | Procedure::FetchStatus
+                        | Procedure::FetchData64
+                        | Procedure::InlineBulkStatus
+                )
+            ),
             request_cap: call.request_cap,
             reply_cap: call.reply_cap,
             deadline: call.deadline,
@@ -370,7 +382,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
             timeout: None,
             keepalive: false,
         };
-        let _ = self.machine.step(now, Input::Start(start), &mut |event| {
+        let input = if active.resend {
+            Input::StartWithRequestResend(start)
+        } else {
+            Input::Start(start)
+        };
+        let _ = self.machine.step(now, input, &mut |event| {
             if let ironafs_rx::machine::Notice::Call(id, result) = event {
                 notice = Some((id, result));
             }
@@ -539,7 +556,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     _ => CallError::Stale,
                 })?;
         }
-        self.fetch_with_link(call, ListingFence::Legacy(&[]), |_| true)
+        self.fetch_with_link(call, None, ListingFence::Legacy(&[]), |_| true)
             .map(|(reply, _)| reply)
     }
 
@@ -547,10 +564,13 @@ impl<'a, D: Datagram> Owner<'a, D> {
     pub(super) fn fetch_with_link(
         &mut self,
         call: Call<'_>,
+        procedure: Option<Procedure>,
         fence: ListingFence<'_>,
         mut fits: impl FnMut(&[u8]) -> bool,
     ) -> Result<(ResultReply<'a>, Connection<'a>), CallError> {
-        let link = self.begin_call(call, None).map_err(CallError::Rpc)?;
+        let link = self
+            .begin_call(call, procedure, None)
+            .map_err(CallError::Rpc)?;
         self.drive_call(fence.earlier(), |owner| owner.take_with(fence, &mut fits))
             .map(|reply| (reply, link))
     }

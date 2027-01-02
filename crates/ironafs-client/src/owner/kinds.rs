@@ -7,7 +7,7 @@ use core::time::Duration;
 use std::collections::VecDeque;
 
 use ironafs_budget::{Account, Allocation, ReserveError};
-use ironafs_proto::{FileId, ObjectKind, fs::InlineBulkStatus};
+use ironafs_proto::{FileId, ObjectKind, Procedure, fs::InlineBulkStatus};
 use ironafs_rx::{
     NoReplyCause, NotSentCause, Peer, RpcError,
     machine::{CallId, Failure, Outcome},
@@ -293,7 +293,8 @@ impl<'a, D: Datagram> Owner<'a, D> {
             half: window.half,
             fence: (self.count, self.period),
         };
-        if let Err(error) = self.begin_call(call, Some(hand_off)) {
+        if let Err(error) = self.begin_call(call, Some(Procedure::InlineBulkStatus), Some(hand_off))
+        {
             return match error {
                 RpcError::NotSent(cause @ (NotSentCause::Closed | NotSentCause::SocketGap)) => {
                     Batch::Local(cause)

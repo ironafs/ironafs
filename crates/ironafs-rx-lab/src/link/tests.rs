@@ -359,7 +359,7 @@ fn map_mount_wait_translates_errors_and_refuses_unexpected_network() {
 fn checked_link_guards_a_request_copy_before_and_after_the_socket() {
     use crate::model::packet;
     use ironafs_rx::{ServiceId, packet::SendHeader};
-    use std::net::UdpSocket;
+    use std::{net::UdpSocket, time::Duration};
 
     let ip = Ipv4Addr::LOCALHOST;
     let receiver = UdpSocket::bind((ip, 0)).unwrap();
@@ -430,8 +430,13 @@ fn checked_link_guards_a_request_copy_before_and_after_the_socket() {
         },
     );
     assert_eq!(samples, 2);
+    receiver.set_nonblocking(false).unwrap();
+    receiver
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
     let len = receiver.recv(&mut buffer).unwrap();
     assert_eq!(&buffer[..len], copy);
+    receiver.set_nonblocking(true).unwrap();
     assert_eq!(
         receiver.recv(&mut buffer).unwrap_err().kind(),
         ErrorKind::WouldBlock
