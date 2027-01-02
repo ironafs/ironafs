@@ -40,7 +40,7 @@ use super::{
 };
 
 mod entry;
-pub use entry::run_mount_program;
+pub use entry::{run_combined_program, run_mount_program, run_routes_program};
 mod timed;
 
 #[cfg(all(test, target_env = "gnu"))]

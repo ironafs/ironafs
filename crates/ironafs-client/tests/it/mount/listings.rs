@@ -4,7 +4,6 @@
 //! Listing and acknowledgment semantics across real directory reads.
 
 use super::*;
-use ironafs_test_support::wire::read_fixture;
 use ironafs_time::{Registration, Waker, Watch, WatchFull};
 use std::sync::Mutex;
 
@@ -334,9 +333,7 @@ fn later_page_is_compared() {
         SettledReply::Accepted { entries: 3 },
     );
     let (new_status, new_data) = rig.directory(22);
-    let fixture_root =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-proto/tests/fixtures");
-    let fewer = read_fixture(&fixture_root, "directory/directory-17-octet-name.page.hex");
+    let fewer = crate::vl_fs::capture("directory/directory-17-octet-name.page.hex");
     let different_count = data_body(&fewer, &status);
     for cookie in [first.entries()[0].next, first.entries()[2].next] {
         for (status, body) in [(&new_status, &new_data), (&status, &different_count)] {

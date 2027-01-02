@@ -1384,7 +1384,7 @@ test: routes::tests::boot_expiry_counts_sleep
 
 guard: an owner or scope change stops the store
 file: crates/ironafs-cache/src/routes.rs
-anchor: if live.scope != self.routes.scope || live.owner != self.routes.owner {
+anchor: if !self.routes.same_owner(live) {
 change: if false {
 package: ironafs-cache
 test: routes::tests::wrong_first_owner_stops_the_store
@@ -1587,8 +1587,8 @@ test: routes::tests::differences_compare_known_values_even_with_missing_evidence
 
 guard: an entry identity refusal releases staging without losing the hand-off
 file: crates/ironafs-cache/src/routes.rs
-anchor: if matches!(result, Err(RouteError::Identity(_))) {
-change: if false && matches!(result, Err(RouteError::Identity(_))) {
+anchor: if matches!(result, Err(RouteError::Identity(_))) || self.active.combined && result.is_err()
+change: if self.active.combined && result.is_err()
 package: ironafs-cache
 test: routes::tests::qualification::entry_refusal_releases_staging_and_keeps_the_claim_ticket
 
@@ -1665,7 +1665,7 @@ test: funded::tests::refuses_excess_even_with_room_to_charge_it
 guard: the storage is freed before its receipt is released
 file: crates/ironafs-cache/src/funded.rs
 anchor: #[derive(Debug)]
-change: #[derive(Debug)] pub(crate) struct Funded<'a, T> { _charge: Allocation<'a>, pub(crate) storage: Vec<T> } #[cfg(any())] #[derive(Debug)]
+change: #[derive(Debug)] pub(crate) struct Funded<'a, T> { charge: Allocation<'a>, pub(crate) storage: Vec<T> } #[cfg(any())] #[derive(Debug)]
 package: ironafs-cache
 test: funded::tests::a_held_capacity_charge_outlives_its_elements
 
@@ -1706,7 +1706,7 @@ test: owner::transport::tests::send_limit::uncertain_and_accepted_same_hold_repe
 
 guard: kept route evidence checks hand-off-time network
 file: crates/ironafs-client/src/owner/transport.rs
-anchor: ticket.record_first_send(stamp, self.network);
+anchor: ticket.record_first_send(stamp, network);
 change: ticket.record_first_send(stamp, 0);
 package: ironafs-client
 test: owner::transport::tests::send_limit::blocked_request_latches_first_send_only_on_accepted_retry
@@ -2163,8 +2163,8 @@ test: owner::listing::crossing::proof::tests::claim_requires_the_exact_kind_or_l
 
 guard: the replayed holder must still be a directory
 file: crates/ironafs-client/src/owner/listing/crossing.rs
-anchor: if replay && status.status.kind() != ObjectKind::Directory {
-change: if replay && status.status.kind() == ObjectKind::Link {
+anchor: if (replay || revalidation) && status.status.kind() != ObjectKind::Directory {
+change: if replay && status.status.kind() == ObjectKind::Link || revalidation && status.status.kind() != ObjectKind::Directory {
 package: ironafs-client
 test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_search
 
@@ -2291,8 +2291,8 @@ test: owner::listing::crossing::proof::tests::trial::bound_reload_stops_even_whi
 
 guard: retain the ordinary start path without trial checks or samples
 file: crates/ironafs-client/src/mount.rs
-anchor: let root = Self::start_root(
-change: if !owner.has_trial() { owner.bind_routes(&config, &["vol.only1","vol.only2"], (1,1))?; } let root = Self::start_root(
+anchor: let root = Self::start_root::<COMBINED>(
+change: if !owner.has_trial() { owner.bind_routes::<false>(&config, &["vol.only1","vol.only2"], (1,1))?; } let root = Self::start_root::<COMBINED>(
 package: ironafs-client
 test: mount::crossings::routes::old_starts_keep_their_traces
 
@@ -2305,8 +2305,8 @@ test: owner::listing::crossing::proof::tests::trial::bound_reload_stops_even_whi
 
 guard: the fresh charge precedes staging
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: a.reserve(FRESH).ok()
-change: a.reserve(FRESH-1).ok()
+anchor: self.account.map(|account| account.reserve(FRESH))
+change: self.account.map(|account| account.reserve(FRESH - 1))
 package: ironafs-client
 test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
 
@@ -2319,15 +2319,15 @@ test: mount::crossings::routes::cold_then_borrow_then_drop_before_end
 
 guard: startup installs an empty store and serving begins on the first qualification
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: .begin_request(room, RequestMode::Serving)
-change: .begin_request(room, RequestMode::Startup)
+anchor: .begin_request(room, RequestMode::Serving, &live)
+change: .begin_request(room, RequestMode::Startup, &live)
 package: ironafs-client
 test: mount::crossings::routes::cold_then_borrow_then_drop_before_end
 
 guard: finish every begun request at request end
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: drop(store.finish_request());
-change: let _ = store;
+anchor: with_store!(store, |store| store.finish_request())
+change: None
 package: ironafs-client
 test: mount::crossings::routes::cold_then_borrow_then_drop_before_end
 
@@ -2375,7 +2375,7 @@ test: mount::crossings::routes::repeat_rechecks_route_margin
 
 guard: the first send reaches the store before the entry reply
 file: crates/ironafs-client/src/owner/transport.rs
-anchor: && trial.sent(&ticket).is_err()
+anchor: && trial.sent(&ticket, location).is_err()
 change: && false
 package: ironafs-client
 test: mount::crossings::routes::cold_then_borrow_then_drop_before_end
@@ -2417,7 +2417,7 @@ test: owner::listing::crossing::proof::tests::trial::location_fence_before_addre
 
 guard: claim binds each ticket to the original first send
 file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
-anchor: !self.trial || observation.ticket.same_send(ticket)
+anchor: !self.uses_routes() || observation.ticket.same_send(ticket)
 change: true
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
@@ -2438,7 +2438,7 @@ test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_th
 
 guard: reserve the final second of a borrowed route before kind calls
 file: crates/ironafs-client/src/owner/kinds.rs
-anchor: kind_interval(request, now, self.margin, self.route_end())
+anchor: kind_interval(request, now, self.margin, self.kind_route_end())
 change: kind_interval(request, now, self.margin, None)
 package: ironafs-client
 test: mount::crossings::routes::kinds_reserve_a_second_of_the_borrow
@@ -2619,9 +2619,9 @@ package: ironafs-client
 test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
 
 guard: count a fresh difference once
-file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: if finished {
-change: ledger.finished |= finished; if false && finished {
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if !retired && (finished || context.changed(evidence)) {
+change: if !retired && !finished && context.changed(evidence) {
 package: ironafs-client
 test: mount::crossings::routes::open_difference_finishes_one_handle_and_keeps_the_pair
 
@@ -2634,8 +2634,8 @@ test: owner::listing::crossing::proof::tests::trial::location_fence_before_addre
 
 guard: route expiry must not trigger the process cutoff
 file: crates/ironafs-client/src/owner/transport.rs
-anchor: if self.guard_routes(now).is_err()
-change: if self.guard_routes(now).is_err() {self.stop(crate::SendCutoff::Mark);} if self.guard_routes(now).is_err()
+anchor: if guarded.is_err()
+change: if guarded.is_err() { self.stop(crate::SendCutoff::Mark); } if guarded.is_err()
 package: ironafs-client
 test: mount::crossings::routes::expiry_on_handoff_or_wait_cancels_and_retires
 
@@ -2655,7 +2655,7 @@ test: owner::listing::crossing::proof::tests::trial::first_attempt_has_the_same_
 
 guard: suppress hints for a different volume
 file: crates/ironafs-client/src/owner/kinds.rs
-anchor: ids.iter().any(|id| Some(id.volume) != ticket.volume)
+anchor: ids.iter().any(|id| Some(id.volume) != volume)
 change: false
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::verify_destination_before_status_or_fetch
@@ -2726,21 +2726,21 @@ test: mount::crossings::routes::deferred_kind_loss_survives_until_replacement_wr
 guard: do not take a receipt before the first nonlocal qualification
 file: crates/ironafs-client/src/owner.rs
 anchor: self.finish_ingress_sample(stamp)?;
-change: self.finish_ingress_sample(stamp)?; if let Some(store) = self.trial.as_mut().and_then(|t| t.store.as_mut()) && let Some(r) = self.account.and_then(|a| a.reserve(2_440_344).ok()) {let _ = store.begin_request(r,ironafs_cache::routes::RequestMode::Serving);}
+change: self.finish_ingress_sample(stamp)?; if let Ok(live) = self.route_facts(|_| Some(stamp)) && let Some(store) = self.trial.as_mut().and_then(|t| t.store.as_mut()) && let Some(r) = self.account.and_then(|a| a.reserve(2_440_344).ok()) {let _ = store.begin_request(r,ironafs_cache::routes::RequestMode::Serving, &live);}
 package: ironafs-client
 test: mount::crossings::routes::no_room_held_on_local_refusal_failed_start_or_stopped_drop
 
 guard: a count change still defeats a file ticket on a hit
 file: crates/ironafs-client/src/owner/calls.rs
-anchor: .is_some_and(|fence| fence != (self.count, self.period))
-change: .is_some_and(|fence| fence.1 != self.period)
+anchor: fence != (self.count, self.period)
+change: fence.1 != self.period
 package: ironafs-client
 test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_without_retiring_bare_pairs
 
 guard: a refused fresh receipt must bypass even with a warm slot
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: if let Some(room) = self.account.and_then(|a| a.reserve(FRESH).ok()) {
-change: if let Some(room) = self.account.and_then(|a| a.reserve(FRESH).or_else(|_| a.reserve(1)).ok()) {
+anchor: self.account.map(|account| account.reserve(FRESH))
+change: self.account.map(|account| account.reserve(FRESH).or_else(|_| account.reserve(1)))
 package: ironafs-client
 test: mount::crossings::routes::receipt_stage_slot_and_bypass_are_independent
 
@@ -2776,8 +2776,8 @@ test: owner::listing::crossing::proof::tests::trial::crossed_repeat_retires_the_
 
 guard: a failed admission must leave no checked address
 file: crates/ironafs-client/src/owner/listing/crossing.rs
-anchor: self.admit_route(
-change: if let Some((ledger, _)) = &mut live { ledger.checked = true; } self.admit_route(
+anchor: let opens = live
+change: if let Some((ledger, _)) = &mut live { ledger.checked = true; } let opens = live
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::file_admission_failure_discards_unpaired_address_and_stage
 
@@ -2867,15 +2867,15 @@ test: owner::listing::crossing::proof::tests::trial::live_borrow_requires_both_c
 
 guard: recheck the earlier location tickets before taking on-time hints
 file: crates/ironafs-client/src/owner/kinds.rs
-anchor: self.has_trial() && self.check_earlier(tickets, now, true).is_err()
-change: false && self.check_earlier(tickets, now, true).is_err()
+anchor: && self.check_earlier(tickets, now, true).is_err()
+change: && false && self.check_earlier(tickets, now, true).is_err()
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::on_time_kinds_recheck_the_fresh_location_prefix
 
 guard: a pending user cancellation precedes the borrow veto
 file: crates/ironafs-client/src/owner/transport.rs
 anchor: if !self.has_trial() {
-change: if let Some(c) = self.active.as_ref().filter(|c| c.cancel.is_set()) {let _ = self.route_guard(c.id, now, Duration::ZERO);} if !self.has_trial() {
+change: if let Some(c) = self.active.as_ref().filter(|c| c.cancel.is_set()) {let _ = self.route_guard(c.id, now, Duration::ZERO, true);} if !self.has_trial() {
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::user_cancel_precedes_expired_route
 
@@ -2888,8 +2888,8 @@ test: owner::listing::crossing::proof::tests::trial::uncertain_entry_uses_the_fi
 
 guard: verify the retained pending 527 on a fresh refusal
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: context.qualify(proof.entry).is_err() && {
-change: false && {
+anchor: if decision.is_err() && {
+change: if false && {
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::replay_needs_the_pending_refusal_or_original_borrow
 
@@ -2951,7 +2951,7 @@ test: owner::listing::crossing::proof::tests::trial::installation_requires_the_s
 
 guard: close the store against later service
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: store.close();
+anchor: with_store!(store, |store| store.close());
 change: let _ = store;
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::closed_store_refuses_another_request
@@ -2974,8 +2974,8 @@ test: mount::crossings::routes::geometry_and_reader_precede_io
 
 guard: bind the configured name first
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: if binding.as_bytes() != config.volume {
-change: if false {
+anchor: if binding.as_bytes() != config.volume
+change: if false
 package: ironafs-client
 test: mount::crossings::routes::geometry_and_reader_precede_io
 
@@ -2995,8 +2995,8 @@ test: mount::crossings::routes::single::configured_name_keeps_spaces_and_colons
 
 guard: keep a single trial on the ledger for startup and service
 file: crates/ironafs-client/src/mount.rs
-anchor: Self::start_mount(owner, config, Some(second), mint, random, cancel)?;
-change: Self::start_mount(owner, config, (!second.is_empty()).then_some(second), mint, random, cancel)?;
+anchor: Self::start_mount::<COMBINED>(owner, config, Some(second), mint, random, cancel)?;
+change: Self::start_mount::<COMBINED>(owner, config, (!second.is_empty()).then_some(second), mint, random, cancel)?;
 package: ironafs-client
 test: mount::crossings::routes::single::configured_name_keeps_spaces_and_colons
 
@@ -3016,8 +3016,8 @@ test: owner::listing::crossing::proof::tests::trial::failed_preparation_still_cl
 
 guard: claim single startup before deciding the root kind
 file: crates/ironafs-client/src/owner/listing/crossing.rs
-anchor: self.claim_crossing(request, &tickets)?;
-change: if single { root_directory(root, false)?; } self.claim_crossing(request, &tickets)?;
+anchor: self.claim_crossing::<COMBINED>(request, &tickets)?;
+change: if single { root_directory(root, false)?; } self.claim_crossing::<COMBINED>(request, &tickets)?;
 package: ironafs-client
 test: mount::crossings::routes::single::startup_claim_precedes_kind
 
@@ -3030,7 +3030,7 @@ test: mount::crossings::routes::single::startup_claim_precedes_kind
 
 guard: discard the trial binding when startup fails
 file: crates/ironafs-client/src/mount.rs
-anchor: .inspect_err(|_| owner.unbind_routes())?;
+anchor: .inspect_err(|_| close_failed_trial::<COMBINED, D>(owner))?;
 change: .inspect_err(|_| ())?;
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::failed_preparation_still_claims_the_deadline_and_unbinds
@@ -3135,15 +3135,15 @@ test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and
 
 guard: apply single size order to a directory holder
 file: crates/ironafs-client/src/owner/listing.rs
-anchor: crossing::directory_plan(record, ledger.replaying_edge(), ledger.single())?
-change: crossing::directory_plan(record, ledger.replaying_edge(), false)?
+anchor: ledger.single(),
+change: false,
 package: ironafs-client
 test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
 
 guard: replay the single directory holder size refusal
 file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
-anchor: directory_plan(holder.record, replay, self.ledger.single())?
-change: directory_plan(holder.record, replay, false)?
+anchor: self.ledger.single(),
+change: false,
 package: ironafs-client
 test: mount::crossings::routes::single::size_before_kind_is_replayed_on_file_and_directory_paths
 
@@ -3184,8 +3184,8 @@ test: mount::crossings::routes::single::crossed_status_needs_a_decodable_reply_a
 
 guard: retain a single OPEN attribute error for the last check
 file: crates/ironafs-client/src/mount/operations.rs
-anchor: if local_failure || matches!(outcome, Err(VfsError::Busy)) {
-change: if local_failure || matches!(outcome, Err(VfsError::Busy | VfsError::Protocol)) {
+anchor: (_, Err(VfsError::Busy)) | (None, Err(_)) => Generic,
+change: (_, Err(VfsError::Busy | VfsError::Protocol)) | (None, Err(_)) => Generic,
 package: ironafs-client
 test: mount::crossings::routes::single::invalid_time_still_holds_the_open_proof_through_claim
 
@@ -3249,8 +3249,8 @@ test: owner::listing::crossing::proof::tests::trial::idle_crossed_fetch_data_ret
 
 guard: network veto during a kind call keeps the file link through the write
 file: crates/ironafs-client/src/owner/kinds.rs
-anchor: if settlement.is_err() {
-change: if settlement.is_err() || self.route_vetoed(call.id) {
+anchor: if settlement.is_err() && !self.combined_trial() {
+change: if settlement.is_err() && !self.combined_trial() || self.route_vetoed(call.id) {
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::kind_network_veto_waits_for_write
 
@@ -3455,7 +3455,7 @@ test: mount::crossings::routes::replay::kept_routes_replay_holder_text_root_and_
 guard: fresh route proof cannot be attached to an older file ticket
 file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
 anchor: observation.ticket.binds(ticket)
-change: (self.trial || observation.ticket.binds(ticket))
+change: (self.uses_routes() || observation.ticket.binds(ticket))
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::proof_consumes_only_its_own_choices_and_first_sends
 
@@ -3468,8 +3468,8 @@ test: mount::crossings::routes::identity::second_name_hit_finishes_only_the_open
 
 guard: a file call failure cannot be taken as location link failure
 file: crates/ironafs-client/src/owner/calls.rs
-anchor: let verdict = self.verdict(&call, &outcome, fence.earlier());
-change: if call.link.kind == Server::File && matches!(&outcome, Outcome::Aborted(..) | Outcome::Failed(..)) { if let Some(location) = self.location_connection { let _ = self.retire(location); } } let verdict = self.verdict(&call, &outcome, fence.earlier());
+anchor: let verdict = self.verdict(&call, &outcome, fence.earlier(), compares);
+change: if call.link.kind == Server::File && matches!(&outcome, Outcome::Aborted(..) | Outcome::Failed(..)) { if let Some(location) = self.location_connection { let _ = self.retire(location); } } let verdict = self.verdict(&call, &outcome, fence.earlier(), compares);
 package: ironafs-client
 test: mount::crossings::routes::retirement::file_failure_keeps_pair_only_on_matched_abort
 
@@ -3503,8 +3503,8 @@ test: mount::crossings::routes::fences::final_drain_fences_status_and_listing_wi
 
 guard: a borrowed listing also checks the period half of its file fence
 file: crates/ironafs-client/src/owner/calls.rs
-anchor: .is_some_and(|fence| fence != (self.count, self.period))
-change: .is_some_and(|fence| fence.0 != self.count)
+anchor: fence != (self.count, self.period)
+change: fence.0 != self.count
 package: ironafs-client
 test: owner::listing::crossing::proof::tests::trial::borrowed_listing_period_is_checked_at_claim
 
@@ -3630,8 +3630,8 @@ test: mount::adapter::tests::sockets::f97h_destroy_closes_the_socket_before_the_
 
 guard: VR1 the adapter actually installs the kept-route store
 file: crates/ironafs-client/src/mount.rs
-anchor: runner.owner.install_routes()?;
-change: if names.is_empty() { runner.owner.install_routes()?; }
+anchor: let root = runner.tables.node(runner.root())?;
+change: if !names.is_empty() { return Ok(runner); } let root = runner.tables.node(runner.root())?;
 package: ironafs-rx-lab
 test: mount::adapter::tests::trial::trial_routes_cold_and_repeat_requests_by_name
 
@@ -4581,8 +4581,8 @@ test: machine::tests::used_machine_refuses_account_attachment
 
 guard: terminal silence never starts a second logical call
 file: crates/ironafs-client/src/owner/calls.rs
-anchor: let bad_discard = verdict.is_err()
-change: if matches!(outcome, Outcome::Failed(Failure::Timeout, _)) && !call.retried && let Ok(id) = self.next_id() { call.id = CallId(id); call.retried = true; call.handed = false; self.start(call); return None; } let bad_discard = verdict.is_err()
+anchor: let bad_discard = !matches!(verdict, Ok(None))
+change: if matches!(outcome, Outcome::Failed(Failure::Timeout, _)) && !call.retried && let Ok(id) = self.next_id() { call.id = CallId(id); call.retried = true; call.handed = false; self.start(call); return None; } let bad_discard = !matches!(verdict, Ok(None))
 package: ironafs-client
 test: owner::calls::tests::wait_read::lost_replies_and_receipt_then_silence_end_without_a_replacement_call
 
@@ -4774,8 +4774,8 @@ test: directory::tests::combined_replaces_full_key_before_taking_a_free_slot
 
 guard: a staged fill leaves the installed buffers alone
 file: crates/ironafs-cache/src/directory/combined.rs
-anchor: staging.storage.extend_from_slice(reply.index);
-change: staging.storage.extend_from_slice(reply.index); if let Some(old) = self.state.images.get_mut(slot).and_then(Option::as_mut) { old.bytes.storage.fill(0); }
+anchor: self.keep_fill(fill, slot, reply.length, &proof, other.as_ref())
+change: if let Some(old) = self.state.images.get_mut(slot).and_then(Option::as_mut) { old.bytes.storage.fill(0); } self.keep_fill(fill, slot, reply.length, &proof, other.as_ref())
 package: ironafs-cache
 test: directory::tests::combined::settlement_swaps_the_candidate_and_displaced_buffers
 
@@ -4816,8 +4816,8 @@ test: directory::tests::combined::settlement_swaps_the_candidate_and_displaced_b
 
 guard: an unaccepted fill leaves the installation order unchanged
 file: crates/ironafs-cache/src/directory/combined.rs
-anchor: staging.storage.extend_from_slice(reply.index);
-change: staging.storage.extend_from_slice(reply.index); self.state.age += 1;
+anchor: self.keep_fill(fill, slot, reply.length, &proof, other.as_ref())
+change: self.state.age += 1; self.keep_fill(fill, slot, reply.length, &proof, other.as_ref())
 package: ironafs-cache
 test: directory::tests::combined::settlement_swaps_the_candidate_and_displaced_buffers
 
@@ -4916,36 +4916,36 @@ test: directory::tests::combined::unavailable_lookup_proof_prevents_index_access
 
 guard: a prefix index cannot prove absence
 file: crates/ironafs-cache/src/directory/combined.rs
-anchor: || reply.index.len() != entry_count
-change: || reply.index.len() > entry_count
+anchor: reply.index.iter().copied().map(Some),
+change: reply.index.iter().copied().map(Some).chain(core::iter::repeat_n(reply.index.first().copied(), entry_count.saturating_sub(reply.index.len()))),
 package: ironafs-cache
 test: directory::tests::combined::a_prefix_index_cannot_make_a_name_answer
 
 guard: a positive name gives the child volume
 file: crates/ironafs-cache/src/directory/combined.rs
-anchor: volume: live.key.file.volume,
-change: volume: ironafs_proto::VolumeId(0),
+anchor: .entry(&image.bytes.storage, image.status.key.file.volume)
+change: .entry(&image.bytes.storage, ironafs_proto::VolumeId(0))
 package: ironafs-cache
 test: directory::tests::combined::kept_names_give_exact_identity_or_proven_absence
 
 guard: a positive name gives the child vnode
 file: crates/ironafs-cache/src/directory/combined.rs
-anchor: vnode: record.vnode,
-change: vnode: live.key.file.vnode,
+anchor: return Ok(Some(candidate.id));
+change: return Ok(Some(FileId { vnode: image.status.key.file.vnode, ..candidate.id }));
 package: ironafs-cache
 test: directory::tests::combined::kept_names_give_exact_identity_or_proven_absence
 
 guard: a positive name gives the child uniquifier
 file: crates/ironafs-cache/src/directory/combined.rs
-anchor: uniquifier: record.uniquifier,
-change: uniquifier: live.key.file.uniquifier,
+anchor: return Ok(Some(candidate.id));
+change: return Ok(Some(FileId { uniquifier: image.status.key.file.uniquifier, ..candidate.id }));
 package: ironafs-cache
 test: directory::tests::combined::kept_names_give_exact_identity_or_proven_absence
 
 guard: absence claim matches the exact selected component
 file: crates/ironafs-cache/src/directory/combined.rs
-anchor: held.bytes.get(..held.length) == Some(name.as_bytes())
-change: held.bytes.get(..held.length).is_some() && !name.as_bytes().is_empty()
+anchor: held.bytes.get(..held.length) == Some(name)
+change: held.bytes.get(..held.length).is_some() && !name.is_empty()
 package: ironafs-cache
 test: directory::tests::combined::kept_names_give_exact_identity_or_proven_absence
 
@@ -5046,15 +5046,15 @@ test: routes::tests::combined::combined_kept_dependency_uses_the_entry_handoff_f
 
 guard: the combined borrow verifies its exact retained serial
 file: crates/ironafs-cache/src/routes.rs
-anchor: place.pair().is_some_and(|pair| pair.serial == serial)
-change: place.pair().is_some()
+anchor: && serial.is_none_or(|serial| pair.serial == serial)
+change: && true
 package: ironafs-cache
 test: routes::tests::combined::combined_dependency_keeps_its_earliest_end_and_exact_serial
 
 guard: a checked route token keeps the earlier request bound
 file: crates/ironafs-cache/src/routes.rs
-anchor: end: self.active.end.ok_or(VfsError::Stale)?,
-change: end: place.pair().ok_or(VfsError::Stale)?.end,
+anchor: end: place.bounded_pair(live, self.active.end)?,
+change: end: place.bounded_pair(live, None)?,
 package: ironafs-cache
 test: routes::tests::combined::new_route_work_respects_an_earlier_request_bound
 
@@ -5075,7 +5075,7 @@ test: routes::tests::combined::a_later_request_builds_and_installs_a_proof_with_
 guard: binding a route retains the earliest end
 file: crates/ironafs-cache/src/routes.rs
 anchor: permit_end: route.end(),
-change: permit_end: location.expires,
+change: permit_end: live.location.map_or(route.end(), |location| location.expires),
 package: ironafs-cache
 test: routes::tests::combined::a_later_request_builds_and_installs_a_proof_with_the_original_pair
 
@@ -5318,8 +5318,8 @@ test: directory::tests::combined::a_combined_cap_above_thirty_seconds_is_refused
 
 guard: the data reply must grant each staged operation
 file: crates/ironafs-cache/src/directory/combined.rs
-anchor: || reply.checked.decision(other_operation) != Decision::Granted
-change: || reply.checked.decision(operation) != Decision::Granted
+anchor: && Self::other_granted(reply.checked, operation, other.operation())
+change: && reply.checked.decision(operation) == Decision::Granted
 package: ironafs-cache
 test: directory::tests::combined::a_data_reply_cannot_install_an_independent_grant_it_refuses
 
@@ -5400,14 +5400,14 @@ test: directory::tests::combined::a_fresh_child_status_defeats_its_own_kept_gran
 
 guard: binding a retained proof checks the file scope
 file: crates/ironafs-cache/src/routes.rs
-anchor: if file.key.route_scope() != key.scope
-change: if false
+anchor: || file.route_scope() != key.scope
+change: || false
 package: ironafs-cache
 test: routes::tests::combined::binding_refuses_wrong_scope_volume_and_out_of_order_file_statuses
 
 guard: binding a retained proof checks the file volume
 file: crates/ironafs-cache/src/routes.rs
-anchor: || file.key.file.volume != pair.volume()
+anchor: || file.file.volume != pair.volume()
 change: || false
 package: ironafs-cache
 test: routes::tests::combined::binding_refuses_wrong_scope_volume_and_out_of_order_file_statuses
@@ -5494,7 +5494,7 @@ test: routes::tests::combined::checked_location_difference_retires_the_route_bef
 guard: a checked refusal needs the pair live at claim
 file: crates/ironafs-cache/src/routes.rs
 anchor: if let Some(borrow) = self.borrow.as_mut().filter(|_| end.is_none()) {
-change: let end = if self.ended { end.or(Some(pair.end)) } else { end }; if let Some(borrow) = self.borrow.as_mut().filter(|_| end.is_none()) {
+change: let end = if self.ended { end.or_else(|| self.pair().map(|pair| pair.end)) } else { end }; if let Some(borrow) = self.borrow.as_mut().filter(|_| end.is_none()) {
 package: ironafs-cache
 test: routes::tests::combined::a_retired_refusal_loses_its_proof_at_expiry_or_permit_loss
 
@@ -5602,8 +5602,8 @@ test: routes::tests::combined::the_plain_begin_cannot_supply_a_combined_request
 
 guard: combined selection refuses a plain request
 file: crates/ironafs-cache/src/directory/combined.rs
-anchor: .combined_request()
-change: .request()
+anchor: let mut request = routes.combined_request().map_err(RouteError::Request)?;
+change: let mut request = routes.request().map_err(RouteError::Request)?;
 package: ironafs-cache
 test: routes::tests::combined::the_plain_begin_cannot_supply_a_combined_request
 
@@ -5684,6 +5684,1671 @@ change: fill.comparison_lost |= image.status.comparable(fill.plan) && core::hint
 package: ironafs-cache
 test: directory::tests::combined::a_lower_status_removes_the_comparison_for_an_in_flight_fill
 
+# Silent mount claims and shutdown.
+
+# Checked location words and directory index inputs.
+
+guard: a location reply has exact framing before it supplies words
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: let frame = fixed_reply::<ENTRY_SIZE, ENTRY_CAP>(bytes, ENTRY)?;
+change: let frame = fixed_reply::<ENTRY_SIZE, ENTRY_CAP>(bytes.get(..ENTRY_SIZE).unwrap_or(bytes), ENTRY)?;
+package: ironafs-proto
+test: vl::lookup_checks_entry_extent_name_count_and_selected_id
+
+guard: a location reply checks the returned name before it supplies words
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: check_name(name, self.base)?;
+change: let _ = check_name(name, self.base);
+package: ironafs-proto
+test: vl::lookup_checks_the_whole_name_and_all_active_identities
+
+guard: a location reply refuses an excessive site count
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: .filter(|count| *count <= SITE_MAX)
+change: .map(|count| count.min(SITE_MAX))
+package: ironafs-proto
+test: vl::lookup_checks_entry_extent_name_count_and_selected_id
+
+guard: a location reply checks every used identity before it supplies words
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: let server = uuid_from_reply(row, ENTRY)?;
+change: let server = uuid_from_reply(row, ENTRY).unwrap_or(ServerUuid([0; 16]));
+package: ironafs-proto
+test: vl::lookup_checks_the_whole_name_and_all_active_identities
+
+guard: an offline location reply still refuses an out-of-range selected id
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: if volume.0 > MAX_SELECTED_VOLUME_ID {
+change: if !flags.is_empty() && volume.0 > MAX_SELECTED_VOLUME_ID {
+package: ironafs-proto
+test: vl::lookup_location_words_cover_the_checked_suffix_even_offline
+
+guard: checked location words use network byte order
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: self.location.map(u32::from_be_bytes)
+change: self.location.map(u32::from_le_bytes)
+package: ironafs-proto
+test: vl::lookup_location_words_cover_the_checked_suffix_even_offline
+
+guard: checked location words survive an offline entry
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: self.location.map(u32::from_be_bytes)
+change: if self.entry.is_ok() { self.location.map(u32::from_be_bytes) } else { [0; ENTRY_LOCATION_WORDS] }
+package: ironafs-proto
+test: vl::lookup_location_words_cover_the_checked_suffix_even_offline
+
+guard: checked location words include the last uninterpreted word
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: self.location.map(u32::from_be_bytes)
+change: let mut words = self.location.map(u32::from_be_bytes); words[ENTRY_LOCATION_WORDS - 1] = 0; words
+package: ironafs-proto
+test: vl::lookup_location_words_cover_the_checked_suffix_even_offline
+
+guard: checked location words start with the site count
+file: crates/ironafs-proto/src/codec/vl.rs
+anchor: self.location.map(u32::from_be_bytes)
+change: let mut words = self.location.map(u32::from_be_bytes); words.swap(0, 1); words
+package: ironafs-proto
+test: vl::lookup_location_words_cover_the_checked_suffix_even_offline
+
+guard: indexed directory entries use the original name offset
+file: crates/ironafs-proto/src/directory.rs
+anchor: .zip(name_offset(record).and_then(|offset| u32::try_from(offset).ok()))
+change: .zip(match slot { Record::Start(entry) => u32::try_from(entry.name.start).ok(), _ => None })
+package: ironafs-proto
+test: directory::golden::decode_reads_full_names_through_the_255_octet_cap
+
+guard: indexed directory entries follow their first records in order
+file: crates/ironafs-proto/src/directory.rs
+anchor: .filter(|(_, slot)| matches!(slot, Record::Start(_)))
+change: .rev().filter(|(_, slot)| matches!(slot, Record::Start(_)))
+package: ironafs-proto
+test: directory::golden::decode_reads_full_names_through_the_255_octet_cap
+
+guard: indexed directory entries skip continuation records
+file: crates/ironafs-proto/src/directory.rs
+anchor: .filter(|(_, slot)| matches!(slot, Record::Start(_)))
+change: .filter(|(_, slot)| !matches!(slot, Record::Free))
+package: ironafs-proto
+test: directory::golden::decode_reads_full_names_through_the_255_octet_cap
+
+guard: indexed directory entries skip unlinked records
+file: crates/ironafs-proto/src/directory.rs
+anchor: .filter(|(_, slot)| matches!(slot, Record::Start(_)))
+change: .filter(|(_, slot)| matches!(slot, Record::Start(_) | Record::Free))
+package: ironafs-proto
+test: directory::golden::decode_accepts_empty_page_and_unlinked_records
+
+guard: indexed directory entries include dots
+file: crates/ironafs-proto/src/directory.rs
+anchor: .filter(|(_, slot)| matches!(slot, Record::Start(_)))
+change: .filter(|(_, slot)| self.entry(slot).is_some_and(|entry| !matches!(entry.name, b"." | b"..")))
+package: ironafs-proto
+test: directory::golden::decode_keeps_dots_at_any_record
+
+guard: indexed directory entries visit the final record
+file: crates/ironafs-proto/src/directory.rs
+anchor: .filter(|(_, slot)| matches!(slot, Record::Start(_)))
+change: .filter(|(record, slot)| record + 1 < self.records.len() && matches!(slot, Record::Start(_)))
+package: ironafs-proto
+test: directory::golden::decode_keeps_dots_at_any_record
+
+guard: indexed directory entries preserve the full child identity
+file: crates/ironafs-proto/src/directory.rs
+anchor: .zip(name_offset(record).and_then(|offset| u32::try_from(offset).ok()))
+change: .map(|mut entry| { entry.id.uniquifier = Uniquifier(0); entry }).zip(name_offset(record).and_then(|offset| u32::try_from(offset).ok()))
+package: ironafs-proto
+test: directory::golden::decode_reads_full_names_through_the_255_octet_cap
+
+guard: checked offline route values reject a malformed read/write id
+file: crates/ironafs-cache/src/routes/evidence.rs
+anchor: if read_write.0 >= 1 << 31 {
+change: if false {
+package: ironafs-cache
+test: routes::tests::checked_entry_values_survive_site_offline_and_reject_malformed_ids
+
+guard: checked offline route values preserve the known identities
+file: crates/ironafs-cache/src/routes/evidence.rs
+anchor: entry.map_or_else(Self::default, |entry| {
+change: entry.filter(|entry| entry.entry.is_ok()).map_or_else(Self::default, |entry| {
+package: ironafs-cache
+test: routes::tests::checked_entry_values_survive_site_offline_and_reject_malformed_ids
+
+# Combined streaming directory fill and sample-free teardown.
+
+guard: open observation uses the reply fence even without an offer
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: match self.observe_open(routes, checked, fence) {
+change: match self.observe_open(routes, checked, at.fence) {
+package: ironafs-cache
+test: directory::tests::combined::an_undecided_open_refuses_a_lower_version_unless_t8_retires
+
+guard: open admission requires a status-only offer
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let Some(offer @ (_, _, _, file)) = offer else {
+change: let offer = offer.map(|(key, serial, end, mut file)| { file.data = None; (key, serial, end, file) }); let Some(offer @ (_, _, _, file)) = offer else {
+package: ironafs-cache
+test: routes::tests::combined::open_offer_requires_reply_fence_status_only_and_room_before_binding
+
+guard: open room is checked before binding
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if !self.open_room(status)
+change: if false
+package: ironafs-cache
+test: routes::tests::combined::open_offer_requires_reply_fence_status_only_and_room_before_binding
+
+guard: a live combined handle cannot be admitted twice
+file: crates/ironafs-cache/src/directory.rs
+anchor: .any(|open| open.handle == handle)
+change: .any(|_| false)
+package: ironafs-cache
+test: routes::tests::combined::a_live_handle_is_admitted_only_once
+
+guard: slice comparison uses the reply fence
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let fence = reply.fence;
+change: let fence = reply.live.current.fence;
+package: ironafs-cache
+test: directory::tests::combined::slice_fill_refuses_age_exhaustion_before_claim_and_uses_the_reply_fence
+
+guard: slice staging requires the reply and live fences to agree
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: || fence != live.current.fence
+change: || false
+package: ironafs-cache
+test: directory::tests::combined::a_reply_on_another_fence_cannot_install_with_live_slice_proof
+
+guard: a fill needs a representable installation age before claim
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: || self.state.age.checked_add(1).is_none()
+change: || false
+package: ironafs-cache
+test: directory::tests::combined::slice_fill_refuses_age_exhaustion_before_claim_and_uses_the_reply_fence
+
+guard: streaming compares even without matching fill work
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let result = self.observe_fetch(routes, reply.checked, reply.op, fence, reply.bytes);
+change: let result = if self.work.is_some() { self.observe_fetch(routes, reply.checked, reply.op, fence, reply.bytes) } else { ObservationUse::FreshOnly };
+package: ironafs-cache
+test: routes::tests::combined::a_stream_observes_whole_bytes_even_without_matching_fill_work
+
+guard: streaming stages only the bytes actually observed
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if self.state.fresh.storage.get(..length) != Some(reply.bytes)
+change: if false
+package: ironafs-cache
+test: routes::tests::combined::streaming_offer_checks_its_fence_and_staged_bytes_before_producing
+
+guard: an open offer needs its checked fence
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if fence != at.fence {
+change: if false {
+package: ironafs-cache
+test: routes::tests::combined::open_offer_requires_reply_fence_status_only_and_room_before_binding
+
+guard: a fill takes the work for its requested operation
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: || fill.operation() != operation
+change: || false
+package: ironafs-cache
+test: routes::tests::combined::streaming_offer_checks_its_fence_and_staged_bytes_before_producing
+
+guard: both grants qualify before the streaming producer runs
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: && grant.decision == Decision::Granted
+change: && true
+package: ironafs-cache
+test: routes::tests::combined::streaming_offer_checks_its_fence_and_staged_bytes_before_producing
+
+guard: streamed counts fit the funded index before reading records
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if count > staging.storage.capacity() {
+change: if false {
+package: ironafs-cache
+test: routes::tests::combined::streaming_index_is_checked_in_funded_room_before_borrowing
+
+guard: streaming needs every declared record
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: (0..count).all(|_| {
+change: (0..count.min(1)).all(|_| {
+package: ironafs-cache
+test: routes::tests::combined::streaming_index_is_checked_in_funded_room_before_borrowing
+
+guard: streaming refuses any surplus record
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: }) && index.next().is_none();
+change: });
+package: ironafs-cache
+test: routes::tests::combined::streaming_index_is_checked_in_funded_room_before_borrowing
+
+guard: streaming refuses out of range index records
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: index.next().flatten().filter(|record| record.fits(length))
+change: index.next().flatten()
+package: ironafs-cache
+test: routes::tests::combined::streaming_index_is_checked_in_funded_room_before_borrowing
+
+guard: a partial index is cleared after refusal
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if !complete {
+change: if complete {
+package: ironafs-cache
+test: directory::tests::combined::a_prefix_index_cannot_make_a_name_answer
+
+guard: streaming completes the checked index before binding
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if !make_index().is_some_and
+change: if self.bind_offer(routes, reply.checked, reply.op, at, reply.offer, &mut live).is_none() { return ObservationUse::FreshOnly; } if !make_index().is_some_and
+package: ironafs-cache
+test: routes::tests::combined::streaming_index_is_checked_in_funded_room_before_borrowing
+
+guard: a secondary image grant is from the same whole reply
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: && other.data.map(|grant| grant.observation)
+change: || other.data.map(|grant| grant.observation)
+package: ironafs-cache
+test: routes::tests::combined::streaming_secondary_grants_must_come_from_the_same_replies
+
+guard: a live fill still needs a last check before settlement
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if !accepted || !staged.claimed {
+change: if !accepted {
+package: ironafs-cache
+test: routes::tests::combined::streaming_index_is_checked_in_funded_room_before_borrowing
+
+guard: a staged page has no pin before the accepted write
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: self.state.pin(handle).is_some()
+change: self.state.pin(handle).is_some() || self.work.is_some()
+package: ironafs-cache
+test: directory::tests::combined::staging_a_page_pins_it_only_after_the_accepted_write
+
+guard: releasing a staged handle cancels its fill
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if matches!(&self.work, Some(Work::Fetch(fill) | Work::Staged(Staged { fill, .. })) if fill.handle == Some(handle))
+change: if matches!(&self.work, Some(Work::Fetch(fill)) if fill.handle == Some(handle))
+package: ironafs-cache
+test: directory::tests::combined::releasing_a_handle_discards_its_stage_and_leaves_other_work
+
+guard: sample free end preserves unused raw evidence for maintenance
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let fresh = routes.finish_request();
+change: let fresh = routes.finish_request(); if live.is_none() { self.state.location.clear(); }
+package: ironafs-cache
+test: directory::tests::combined::sample_free_end_clears_work_and_defers_holder_cleanup
+
+guard: end with facts drops unused raw evidence after the request
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if let Some(live) = live {
+change: if let Some(live) = live.filter(|_| false) {
+package: ironafs-cache
+test: directory::tests::combined::releasing_the_last_open_inside_a_request_keeps_the_record_until_end
+
+guard: end without a begin ignores incoming end facts
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: routes.combined_request().ok()?;
+change: let _ = routes.combined_request();
+package: ironafs-cache
+test: directory::tests::combined::sample_free_end_clears_work_and_defers_holder_cleanup
+
+# Retained route preview, binding and refusal witnesses.
+
+guard: a kept name borrows before exposing presence or absence
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: borrow()?;
+change: let _ = borrow;
+package: ironafs-cache
+test: routes::tests::combined::kept_names_borrow_before_exposing_presence_or_absence
+
+guard: a failed name borrow leaves the name unreserved
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: borrow()?;
+change: let _ = borrow();
+package: ironafs-cache
+test: directory::tests::combined::a_failed_name_borrow_leaves_no_reservation
+
+guard: a kept name miss cannot borrow or shorten a prior bound
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: .live_proofs(key, true, Some(route))
+change: .live_proofs(key, { let _ = request.retained_route(route.serial, at, deadline); true }, Some(route))
+package: ironafs-cache
+test: routes::tests::combined::retained_name_misses_leave_the_slot_free_and_the_end_untouched
+
+guard: a kept name requires a route-bound image
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: .filter(|proof| serial.is_none() || proof.route_serial() == serial)
+change: .filter(|_| true)
+package: ironafs-cache
+test: routes::tests::combined::the_kept_name_entry_point_requires_a_route_bound_image
+
+guard: a name selection claim matches the chosen child or absence
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: .is_some_and(|held| held.child == expected)
+change: .is_some()
+package: ironafs-cache
+test: routes::tests::combined::kept_names_borrow_before_exposing_presence_or_absence
+
+guard: a kept Start reserves only after it borrows
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: request.retained_route(serial, at, deadline)?;
+change: let _ = serial;
+package: ironafs-cache
+test: routes::tests::combined::kept_start_and_continuation_only_borrow_for_a_live_page
+
+guard: a local continuation borrows before returning its page
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let held = request.retained_route(route.serial, at, deadline)?;
+change: let held = route;
+package: ironafs-cache
+test: routes::tests::combined::kept_start_and_continuation_only_borrow_for_a_live_page
+
+guard: the borrowed serial excludes an admitted but unborrowed pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: .map(|borrow| borrow.serial)
+change: .map(|borrow| borrow.serial).or(self.active.admitted)
+package: ironafs-cache
+test: routes::tests::combined::the_kept_name_entry_point_requires_a_route_bound_image
+
+guard: a retained preview checks the volume and scope
+file: crates/ironafs-cache/src/routes.rs
+anchor: (key.route_scope() == self.routes.scope && pair.volume() == key.file.volume)
+change: true
+package: ironafs-cache
+test: routes::tests::combined::retained_name_misses_leave_the_slot_free_and_the_end_untouched
+
+guard: a retained preview requires the original 527 fence
+file: crates/ironafs-cache/src/routes.rs
+anchor: .is_some_and(|kept| kept.first_fence == Some(live.fence))
+change: .is_some()
+package: ironafs-cache
+test: routes::tests::combined::retained_name_misses_leave_the_slot_free_and_the_end_untouched
+
+guard: a retained preview refuses work after the request deadline
+file: crates/ironafs-cache/src/routes.rs
+anchor: (!deadline.has_passed(now))
+change: true
+package: ironafs-cache
+test: routes::tests::combined::retained_preview_propagates_request_and_deadline_refusals
+
+guard: a retained preview refuses a defeated request
+file: crates/ironafs-cache/src/routes.rs
+anchor: let defeated = self.active.defeated;
+change: let defeated = false;
+package: ironafs-cache
+test: routes::tests::combined::retained_preview_propagates_request_and_deadline_refusals
+
+guard: only a borrowed pair or a pair admitted by this request may bind
+file: crates/ironafs-cache/src/routes.rs
+anchor: || (self.active.admitted != Some(serial) && place.borrow.is_none())
+change: || false
+package: ironafs-cache
+test: routes::tests::combined::combined_admission_carries_forward_the_first_short_bound
+
+guard: a binding offer matches the exact route name
+file: crates/ironafs-cache/src/routes.rs
+anchor: if self.routes.index(key) != Some(index)
+change: if false
+package: ironafs-cache
+test: routes::tests::combined::binding_refuses_wrong_scope_volume_and_out_of_order_file_statuses
+
+guard: optional binding validates before the borrow
+file: crates/ironafs-cache/src/routes.rs
+anchor: let (proof, route) = self.preview_binding(key, serial, live, deadline, file)?;
+change: let _ = self.retained_route(serial, live, deadline)?; let (proof, route) = self.preview_binding(key, serial, live, deadline, file)?;
+package: ironafs-cache
+test: routes::tests::combined::binding_refuses_wrong_scope_volume_and_out_of_order_file_statuses
+
+guard: a retired borrow must come from retired directory state
+file: crates/ironafs-cache/src/routes.rs
+anchor: if !retired || !self.store.same_owner(live) || !self.store.current_file_period(live) {
+change: if !self.store.same_owner(live) || !self.store.current_file_period(live) {
+package: ironafs-cache
+test: routes::tests::combined::retired_borrow_checks_the_original_fence_and_never_restores_work
+
+guard: an ended bare borrow still requires the live file period
+file: crates/ironafs-cache/src/routes.rs
+anchor: if !retired || !self.store.same_owner(live) || !self.store.current_file_period(live) {
+change: if !retired || !self.store.same_owner(live) {
+package: ironafs-cache
+test: routes::tests::combined::retired_borrow_checks_the_original_fence_and_never_restores_work
+
+guard: a retired retained borrow still requires its original 527 fence
+file: crates/ironafs-cache/src/routes.rs
+anchor: || place.kept.as_ref().and_then(|kept| kept.first_fence) != Some(fence)
+change: || false
+package: ironafs-cache
+test: routes::tests::combined::retired_borrow_checks_the_original_fence_and_never_restores_work
+
+guard: a retired retained borrow cannot use a bare witness
+file: crates/ironafs-cache/src/routes.rs
+anchor: None => active.retained == Some(serial),
+change: None => false,
+package: ironafs-cache
+test: routes::tests::combined::retired_borrow_checks_the_original_fence_and_never_restores_work
+
+guard: an ended borrow retains every shortening
+file: crates/ironafs-cache/src/routes.rs
+anchor: active.end = Some(end);
+change: let _ = end;
+package: ironafs-cache
+test: routes::tests::combined::retired_borrow_preserves_shortening_and_deadline_priority
+
+# Combined directory model assembly and exact test verdict.
+
+guard: source assembly refuses a change to the pinned client root modules
+file: crates/xtask/src/seams/combined_model.rs
+anchor: if !source
+change: if false && !source
+package: xtask
+test: seams::combined_model::tests::source_staging_refuses_drift_in_client_module_declarations
+
+guard: source assembly never replaces a staged input
+file: crates/xtask/src/seams/combined_model.rs
+anchor: File::create_new(to)
+change: File::create(to)
+package: xtask
+test: seams::combined_model::tests::source_copy_rejects_an_occupied_destination
+
+guard: the model root gives client imports the assembled cache identity
+file: crates/xtask/src/seams/combined_model.rs
+anchor: extern crate self as ironafs_cache;
+change: extern crate self as other_cache;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the positive model has no dependency on the normal cache crate
+file: crates/xtask/src/seams/combined_model.rs
+anchor: cache_dependency = Some(line);
+change: normal.insert(name, line.clone()); cache_dependency = Some(line);
+package: xtask
+test: seams::combined_model::tests::the_normal_cache_dependency_is_reserved_for_the_dependent_control
+
+guard: cargo cannot auto-discover the assembled root as a library
+file: crates/xtask/src/seams/combined_model.rs
+anchor: autolib = false
+change: autolib = true
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the assembled root refuses a non-test build
+file: crates/xtask/src/seams/combined_model.rs
+anchor: compile_error!("combined directory model requires cfg(test)");
+change: const _: () = ();
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a normal dependent cannot name the model proof test helper
+file: crates/ironafs-cache/src/proof.rs
+anchor: pub(crate) mod tests;
+change: pub(crate) mod tests; #[cfg(not(test))] pub mod tests { pub fn model_promise(_: core::time::Duration) -> Option<super::QualifiedPromise> { None } }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the registered smoke name must be a listed case
+file: crates/xtask/src/seams/combined_model.rs
+anchor: "combined_model::module_identity",
+change: "combined_model::module_identit",
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the model harness runs each expected name with an exact filter
+file: crates/xtask/src/seams/combined_model.rs
+anchor: invoke(&["--exact", "--format", "terse", name])
+change: invoke(&["--format", "terse", name])
+package: xtask
+test: seams::combined_model::tests::only_named_cases_are_run_with_exact_filters
+
+guard: an empty expected model case list cannot pass
+file: crates/xtask/src/seams/combined_model.rs
+anchor: if expected.is_empty() {
+change: if false {
+package: xtask
+test: seams::combined_model::tests::an_empty_expected_list_is_refused_before_invocation
+
+guard: a missing model case cannot be replaced by a matching substring
+file: crates/xtask/src/seams/combined_model.rs
+anchor: line.strip_suffix(": test") == Some(name)
+change: line.contains(name)
+package: xtask
+test: seams::combined_model::tests::a_missing_name_is_refused_even_when_a_substring_matches
+
+guard: a listed model case must execute once
+file: crates/xtask/src/seams/combined_model.rs
+anchor: if total != Some(1) {
+change: if total.is_none() {
+package: xtask
+test: seams::combined_model::tests::a_named_case_with_zero_matches_is_refused
+
+guard: an ignored model case cannot pass
+file: crates/xtask/src/seams/combined_model.rs
+anchor: if ignored != 0 {
+change: if ignored > 1 {
+package: xtask
+test: seams::combined_model::tests::an_ignored_name_is_refused
+
+guard: a failed model case cannot pass
+file: crates/xtask/src/seams/combined_model.rs
+anchor: if !ran.success || failed != 0 {
+change: if ran.success && failed != 0 {
+package: xtask
+test: seams::combined_model::tests::a_failed_name_is_refused
+
+# Exact mount claim and reservation identities.
+
+guard: a lookup claim names the admitted parent identity
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: tables.identity(parent) == Ok(identity)
+change: tables.identity(parent).is_ok()
+package: ironafs-client
+test: mount::tests::crossing_claim_rechecks_caller_live_open_reference_and_handle
+
+guard: a handle claim still names its admitted kind
+file: crates/ironafs-client/src/mount_tables/handles.rs
+anchor: && self.kind == record.state.kind()
+change: && true
+package: ironafs-client
+test: mount_tables::tests::reservations::a_page_claim_rechecks_the_admitted_snapshot_even_at_the_same_cookie
+
+guard: a page claim still names the admitted snapshot
+file: crates/ironafs-client/src/mount_tables/handles.rs
+anchor: (snapshot == admitted || (self.page_ended || self.continuation_ended) && snapshot.is_none())
+change: true
+package: ironafs-client
+test: mount_tables::tests::reservations::a_page_claim_rechecks_the_admitted_snapshot_even_at_the_same_cookie
+
+guard: an open reply exposes the reserved capability nonce
+file: crates/ironafs-client/src/mount_tables/handles.rs
+anchor: cap.nonce() == self.nonce
+change: true
+package: ironafs-client
+test: mount_tables::tests::reservations::the_open_reply_matches_the_reserved_capability
+
+guard: a lookup reply publishes the reserved node id
+file: crates/ironafs-client/src/mount_tables.rs
+anchor: update.node == entry.node
+change: true
+package: ironafs-client
+test: mount::operations::tests::the_lookup_reply_matches_the_reserved_node
+
+guard: a page reply exposes the reserved number of positions
+file: crates/ironafs-client/src/mount_tables/listing.rs
+anchor: listing.entries().len() == self.offered
+change: true
+package: ironafs-client
+test: mount_tables::tests::reservations::the_page_reply_matches_the_reserved_cookie_positions
+
+guard: a page reply exposes the exact reserved cookie at each position
+file: crates/ironafs-client/src/mount_tables/listing.rs
+anchor: encode_cookie(self.mark, position) == Ok(entry.next)
+change: encode_cookie(self.mark, position).is_ok()
+package: ironafs-client
+test: mount_tables::tests::reservations::the_page_reply_matches_the_reserved_cookie_positions
+
+guard: claiming a reply requires the original reservation
+file: crates/ironafs-client/src/mount_tables.rs
+anchor: if !self.reservation_matches(reservation) {
+change: if false && !self.reservation_matches(reservation) {
+package: ironafs-client
+test: mount::tests::the_reserved_reply_must_survive_claim_and_settlement
+
+guard: settlement cannot commit a substituted reservation
+file: crates/ironafs-client/src/mount_tables.rs
+anchor: if !self.reservation_matches(reply) {
+change: if false {
+package: ironafs-client
+test: mount::tests::the_reserved_reply_must_survive_claim_and_settlement
+
+# Combined trial setup, receipt lifetime and sample reuse.
+
+guard: a combined binding admits only one configured name
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: || COMBINED && (!rest.is_empty() || config.permitted_uid == 0)
+change: || COMBINED && config.permitted_uid == 0
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined startup holds fresh room while choosing optional storage
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let fresh = account.reserve(FRESH).map_err(|error| match error {
+change: let fresh = account.reserve(if account.ceiling().saturating_sub(account.reserved()) < FRESH { FRESH } else { 0 }).map_err(|error| match error {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: fixed combined metadata is charged once by the allocation
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: account, scope, limits, layout, 0,
+change: account, scope, limits, layout, size_of::<CombinedDirectories<'_>>(),
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a combined request with no fresh room refuses before issuing calls
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: _ if combined => return Err(ListingError::Allocation),
+change: _ if false => return Err(ListingError::Allocation),
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined work uses its own route selector and staging path
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: return check_comparison_cancel(cancel)
+change: let _ = cursor; let _ = check_comparison_cancel(cancel)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined end returns the begun request's receipt
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: directories.end_request(routes, live)
+change: None
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: normal combined end supplies fresh holder facts
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: self.live_route().ok()
+change: None
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an unbegun combined request owes no end sample
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: trial.combined() && !trial.closed && trial.deadline.is_some()
+change: trial.combined() && !trial.closed
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an idle combined sample reclaims unused raw evidence
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: directories.reclaim_expired(routes, &live, now.boot);
+change: let _ = (directories, routes, live, now);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined close clears its directory state as well as its routes
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: directories.close(routes);
+change: routes.close();
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined discard leaves a deferred unlink for normal work
+file: crates/ironafs-client/src/mount.rs
+anchor: if !self.owner.combined_trial() {
+change: if true {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined drop leaves a deferred unlink for shutdown
+file: crates/ironafs-client/src/mount.rs
+anchor: if !combined {
+change: if true {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a new combined owner turn settles a deferred unlink
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: self.settle_combined_idle();
+change: let _ = ();
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a combined startup failure closes the owner after unbinding
+file: crates/ironafs-client/src/mount.rs
+anchor: owner.close(crate::Close::Shutdown);
+change: let _ = &owner;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a combined receipt stays held through reply settlement
+file: crates/ironafs-client/src/mount.rs
+anchor: match (core::mem::replace(&mut active.stage, Stage::Settled), reply) {
+change: if self.owner.combined_trial() { self.owner.finish_routes(); } match (core::mem::replace(&mut active.stage, Stage::Settled), reply) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Fresh combined location qualification and checked retirement.
+
+guard: the combined entry keeps the sample before its first possible send
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: ticket.record_first_send(stamp, network);
+change: let stamp = location.and(bracket.post).unwrap_or(stamp); ticket.record_first_send(stamp, network);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined entry keeps its count from before the bracket
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: ticket.record_location_fence(live.fence);
+change: ticket.record_location_fence(ironafs_cache::proof::Fence { count: self.count, ..live.fence });
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined address ticket captures its own hand-off fence
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if let Some(live) = location {
+change: if let Some(live) = location.filter(|_| ticket.planned_from.is_none()) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a fresh entry compares sibling handles before site refusal
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let difference = context.location_difference(entry, &ledger.opens);
+change: let difference = context.location_difference(entry, &[]);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: checked volume retirement immediately ends every open on that volume
+file: crates/ironafs-client/src/mount_tables.rs
+anchor: self.handles.finish_volume(volume, &mut self.chains);
+change: let _ = volume;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: every accepted combined entry supplies its raw words for comparison
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: Some(words),
+change: { let _ = words; None },
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a raw word difference retires even when all decoded identities agree
+file: crates/ironafs-cache/src/location.rs
+anchor: if known_difference || self.words.as_ref().is_some_and(|kept| kept != words) {
+change: if known_difference {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a checked location finding survives its own one count advance
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: self.pre.count.checked_add(1) == Some(count)
+change: self.pre.count == count
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a later break still defeats the checked location finding
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: self.pre.count.checked_add(1) == Some(count)
+change: true
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the checked location finding still has a single guarded prefix
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: [ticket] if ticket.call == call
+change: [ticket] if ticket.call != call
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a checked location finding still has a bounded silent drain at claim
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let drained = self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline));
+change: let drained = if check.ledger.retired.is_some() { Ok(()) } else { self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline)) };
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Combined bare route admission, selection and claim.
+
+guard: combined admission uses the checked raw-record verdict
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: .admit_directory(&replies, &live, deadline, record);
+change: .admit(&replies, &live, deadline); let _ = record;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: optional route staging pressure leaves funded fresh work usable
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let _ = routes.request().map_err(refused)?.stage();
+change: if !routes.request().map_err(refused)?.stage() { return Err(ListingError::Allocation); }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a combined selection at exactly three seconds still borrows
+file: crates/ironafs-cache/src/routes.rs
+anchor: selection_end.remaining(now) < SELECTION_MARGIN
+change: selection_end.remaining(now) <= SELECTION_MARGIN
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: claim checks the recorded combined borrow without reselecting
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: Source::Borrowed(result) if combined => {
+change: Source::Borrowed(result) if false => {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a count advance alone does not remove the combined bare route from selection
+file: crates/ironafs-cache/src/routes.rs
+anchor: if combined != self.active.combined {
+change: if combined != self.active.combined || combined && kept.first_fence != Some(live.fence) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined borrowed refusal checks the exact ended serial
+file: crates/ironafs-cache/src/routes.rs
+anchor: if place.pair().is_none_or(|pair| pair.serial != serial)
+change: if place.pair().is_none_or(|pair| pair.serial == serial)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the deciding borrowed refusal records volume retirement
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: ledger.retired = Some(LocationDifference::Identity(reason));
+change: ledger.retired = None;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an invalid file reply releases the combined route with its link
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: store.retire_link(id.0);
+change: let _ = id;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a checked combined site refusal releases its uninstalled staging charge
+file: crates/ironafs-cache/src/routes.rs
+anchor: || self.active.combined && result.is_err()
+change: || false
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a combined route hit still needs its own file fetch
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: let mut assembly = match read {
+change: if owner.combined_trial() { return self.hold_answer(PublicationEnd::Status, None, Ok((Vec::new(), status.status))); } let mut assembly = match read {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Combined route settlement and comparison.
+
+guard: an owed combined unlink survives unbinding the runner
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: self.deferred_after_unbind = true;
+change: self.deferred_after_unbind = false;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a bare route repeat does not demand socket freshness again
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: fn guard_routes(&mut self, now: Stamp) -> Result<(), PublishError> {
+change: fn guard_routes(&mut self, now: Stamp) -> Result<(), PublishError> { if self.trial.as_ref().is_some_and(|trial| trial.combined() && trial.choices.iter().flatten().any(|choice| matches!(choice.source, Source::Borrowed(_)))) && !self.ready_at(now) { return Err(PublishError::Stale); }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the settled borrowed comparison respects request cancellation
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: return check_comparison_cancel(cancel)
+change: return Ok::<(), ListingError>(())
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the settled fresh comparison respects request cancellation
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: check_comparison_cancel(cancel)?;
+change: let _ = cancel;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a retired borrow latches a shortened end even when already expired
+file: crates/ironafs-cache/src/routes.rs
+anchor: let held = live.bound(held);
+change: let _ = live;
+package: ironafs-cache
+test: routes::tests::combined::retired_borrow_cannot_regain_an_expired_shortening
+
+guard: combined startup distinguishes fresh receipt overflow from a full account
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: ReserveError::Overflow => VfsError::OutOfRange,
+change: ReserveError::Overflow => VfsError::Busy,
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined request begin distinguishes fresh receipt overflow from a full account
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: return Err(ListingError::AllocationOverflow);
+change: return Err(ListingError::Allocation);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a blocked entry handoff keeps the accepted pre-send count in the admitted pair
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: .first_send_with_fence(key, &call, live)?
+change: .first_send_with_fence(key, &call, &LiveRoute { fence: ironafs_cache::proof::Fence { count: live.fence.count + 1, ..live.fence }, ..*live })?
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined comparison captures the sibling file after the first open handle
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: for values in tables.binding_values(volume) {
+change: for values in tables.binding_values(volume).take(1) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined comparison captures the ninth directory handle
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: for values in tables.binding_values(volume) {
+change: for values in tables.binding_values(volume).take(8) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Combined unlink, socket and retirement controls.
+
+guard: combined idle settlement clears the unbound marker
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.deferred_after_unbind = false;
+change: let _ = self.deferred_after_unbind;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a matching direct close clears the unbound marker
+file: crates/ironafs-client/src/owner.rs
+anchor: (self.deferred_file_retirement, self.deferred_after_unbind) = (None, false);
+change: self.deferred_file_retirement = None;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: ingress settles a combined unlink due after unbind
+file: crates/ironafs-client/src/owner.rs
+anchor: self.settle_combined_idle();
+change: let _ = self.deferred_after_unbind;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: cancellation of a handed bare borrow skips socket freshness
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if self.route_guard(id, now, Duration::ZERO, true).is_err() {
+change: if self.combined_trial() && call.link.kind == Server::File && call.handed && !self.ready_at(now) || self.route_guard(id, now, Duration::ZERO, true).is_err() {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: cancellation of a blocked bare borrow skips socket freshness
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if self.route_guard(id, now, Duration::ZERO, true).is_err() {
+change: if self.combined_trial() && call.link.kind == Server::File && !call.handed && !self.ready_at(now) || self.route_guard(id, now, Duration::ZERO, true).is_err() {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an expired location permit tightens an ended borrow
+file: crates/ironafs-cache/src/routes.rs
+anchor: let held = live.bound(held);
+change: let held = live.file.map_or(held, |file| held.min(file.link.expires));
+package: ironafs-cache
+test: routes::tests::combined::retired_borrow_cannot_regain_an_expired_shortening
+
+guard: the model explicitly drops the returned request receipt
+file: crates/ironafs-client/src/combined_lifecycle/qualification.rs
+anchor: drop(dirs.end_request(routes, Some(&at)).unwrap());
+change: dirs.end_request(routes, Some(&at)).unwrap();
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Combined checked status and data observations.
+
+guard: combined planning records the observed status before decisions
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let result = directories.observe_status(routes, checked, operation, fence);
+change: let result = ObservationUse::Proceed;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined whole directory replies use the fetch observation
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: let result = directories.observe_fetch(routes, checked, operation, fence, bytes);
+change: let result = directories.observe_status(routes, checked, operation, fence);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: unqualified reply extent cannot supply an observation
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if !file.can_observe() {
+change: if !file.can_observe() && file.record.extent().is_some() {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: valid wrong kind is observed but invalid data count is not
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: matches!(error.field, "kind" | "link kind")
+change: error.field == "link kind"
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined planning checks the directory bound before rights
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: let (status, plan) = crossing::directory_plan(
+change: if matches!(record, StatusRecord::Known(reply) if reply.status.kind() == ObjectKind::Directory && reply.status.grants().decision(operation) == Decision::Denied) { return Err(ListingError::Denied(Procedure::FetchStatus)); } let (status, plan) = crossing::directory_plan(
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined preparation checks data rights before version agreement
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: let combined = owner.combined_trial();
+change: let combined = false;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined replay checks data rights before version agreement
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: let contents = self.fetch(fid, planning, plan, operation)?;
+change: let contents = self.fetch(fid, planning, plan, operation)?; Self::agreed(contents)?;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined replay requires the checked file observation
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: None if !required => Ok(()),
+change: None => Ok(()),
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::combined_replay_requires_the_checked_observation_of_the_last_reply
+
+guard: fresh page continuation compares both version and count
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: status.extent().map(|(_, version)| (version, count)) != Some(previous)
+change: status.extent().map(|(_, version)| version) != Some(previous.0)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: fresh page continuation still compares version at EOF
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: status.extent().map(|(_, version)| (version, count)) != Some(previous)
+change: count != previous.1
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a combined fetch compares against its own undecided plan version
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: .is_some_and(|data| data.planning == previous.ticket.call))
+change: .is_some_and(|_| false))
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: only granted agreeing directory bytes reach the decoder
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: let combined = owner.combined_trial();
+change: let combined = owner.combined_trial(); if combined { let _ = decode_body(fetched)?; }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined file and link fetches keep their own operation
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: (operation, whole),
+change: (if whole.is_some() { operation } else { Operation::ReadDirectory }, whole),
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: fresh name absence keeps its checked prefix for claim
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let check = if ledger.checked
+change: let check = if ledger.checked && !matches!(&answer, Err(ListingError::NameAbsent))
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined claim refuses a forged data access decision
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: ObservationUse::Reject(ironafs_vfs::VfsError::Access) if denied => Ok(()),
+change: ObservationUse::Reject(ironafs_vfs::VfsError::Access) => Ok(()),
+package: ironafs-client
+test: owner::listing::crossing::proof::tests::combined_replay_requires_the_checked_observation_of_the_last_reply
+
+guard: a checked combined retirement advances the count once
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: trial.incarnation = trial.incarnation.and_then(|value| value.checked_add(1));
+change: trial.incarnation = trial.incarnation.and_then(|value| value.checked_add(1)); self.advance_count();
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Fresh combined LOOKUP promise evidence and image settlement.
+
+guard: a private model promise is limited to thirty seconds
+file: crates/ironafs-client/src/owner/promise.rs
+anchor: Some(((self.factory)(reply.span)?, reply.span))
+change: let span = reply.span.min(Duration::from_secs(30)); Some(((self.factory)(span)?, span))
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: each scripted promise belongs to its actual call
+file: crates/ironafs-client/src/owner/promise.rs
+anchor: reply.call == observation.ticket.call && reply.operation == operation
+change: reply.operation == operation
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: each scripted promise belongs to its first handoff
+file: crates/ironafs-client/src/owner/promise.rs
+anchor: (reply.handed, reply.file, reply.version, reply.data)
+change: (observation.first_sent, reply.file, reply.version, reply.data)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: each scripted promise belongs to its own object
+file: crates/ironafs-client/src/owner/promise.rs
+anchor: (reply.handed, reply.file, reply.version, reply.data)
+change: (reply.handed, file, reply.version, reply.data)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: each scripted promise belongs to its own version
+file: crates/ironafs-client/src/owner/promise.rs
+anchor: (reply.handed, reply.file, reply.version, reply.data)
+change: (reply.handed, reply.file, version, reply.data)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: planning and data promises cannot be interchanged
+file: crates/ironafs-client/src/owner/promise.rs
+anchor: (reply.handed, reply.file, reply.version, reply.data)
+change: (reply.handed, reply.file, reply.version, data)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a repeated scripted promise gives no evidence
+file: crates/ironafs-client/src/owner/promise.rs
+anchor: if self.replies.len() != remaining
+change: if false && self.replies.len() != remaining
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: wire replies alone supply no qualified file promise
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: if ticket.accepted_first_send {
+change: if ticket.accepted_first_send { if owner.model_promises.is_none() { let span = Duration::from_secs(10); return crate::combined_model::model_promise(span).map(|promise| (promise, span)); }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a cold lookup can bind the serial admitted by its own fresh replies
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: Source::Fresh(_) => self.serial,
+change: Source::Fresh(_) => None,
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a bare pair can support a fresh fill under its own serial
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: Source::Borrowed(Ok(pick)) => Some(pick.serial),
+change: Source::Borrowed(Ok(_)) => None,
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the streamed lookup index includes all decoded records
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: directory.indexed_entries().map(|item| {
+change: directory.indexed_entries().skip(1).map(|item| {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a checked child error discards the staged parent
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if input.operation == CrossingOperation::Lookup
+change: if false && input.operation == CrossingOperation::Lookup
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an original checked absence can install its staged parent
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: Ok(()) | Err(ListingError::NameAbsent)
+change: Ok(())
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: claim discards an expired optional candidate while keeping the fresh answer
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: if !claimed {
+change: if false && !claimed {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: claim checks the staged proof before a write can install it
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if claim {
+change: if false && claim {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the optional image is not installed before write settlement
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: self.lookup_fill = Some(LookupFill::Claimed);
+change: self.lookup_fill = Some(LookupFill::Claimed); directories.directories().settle_fill(true);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a failed table settlement cannot install a candidate
+file: crates/ironafs-client/src/mount.rs
+anchor: .settle_answer(active.reservation, entries)
+change: .settle_answer(active.reservation, entries).inspect_err(|_| { self.owner.settle_directory_fill(active.reservation.is_some_and(ReplyReservation::is_page)); })
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a lost write discards the candidate instead of installing it
+file: crates/ironafs-client/src/mount.rs
+anchor: (Stage::CheckedReplacement | Stage::CheckStopped, SettledReply::NotAccepted) => {
+change: (Stage::CheckedAnswer, SettledReply::NotAccepted) if self.stopped.is_none() => { self.owner.settle_directory_fill(active.reservation.is_some_and(ReplyReservation::is_page)); self.discard_request(); self.settlement_failed = true; } (Stage::CheckedReplacement | Stage::CheckStopped, SettledReply::NotAccepted) => {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: write settlement takes no new authority sample after claim
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: pub(crate) fn settle_directory_fill(&mut self, page: bool) -> bool {
+change: pub(crate) fn settle_directory_fill(&mut self, page: bool) -> bool { let _ = self.live_route();
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a check replacement discards its staged lookup before the write
+file: crates/ironafs-client/src/mount.rs
+anchor: if stopped.is_some() || !matches!(active.stage, Stage::CheckedAnswer) {
+change: if stopped.is_some() {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Combined retained parents and fresh child proofs.
+
+guard: retained absence can finish without qualifying a new route
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if ledger.origin == Origin::KeptName(None) {
+change: if false && ledger.origin == Origin::KeptName(None) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a ticketless claim requires fresh socket evidence
+file: crates/ironafs-client/src/owner/listing/crossing/routes/name.rs
+anchor: .filter(|now| self.ready_at(*now))
+change: .filter(|_| true)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the held component must match the kept name at claim
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: (claim.decision.file, claim.decision.component.as_ref()),
+change: (claim.decision.file, None),
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kept child needs its own recorded status for claim
+file: crates/ironafs-client/src/owner/listing/crossing/routes/name.rs
+anchor: .record_child(routes, checked, status, location, live)
+change: .observe_status(routes, checked, ironafs_proto::Operation::ReadDirectory, status.fence)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a fresh child route needs both of its location handoffs
+file: crates/ironafs-client/src/owner/listing/crossing/routes/name.rs
+anchor: .map(|(entry, address)| Some([entry, address])),
+change: .map(|_| None),
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kept child's claim follows the exact selected file
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: let (file, _) = self.status(child, Operation::ReadDirectory, true)?;
+change: let (file, _) = self.status(self.expected.decision.file, Operation::ReadDirectory, true)?;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a retired parent pair still needs both permits for its refusal
+file: crates/ironafs-cache/src/routes.rs
+anchor: let borrowed = request.borrowed_serial();
+change: let borrowed = request.borrowed_serial().filter(|_| request.active.retained.is_none());
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a retired kept parent witnesses its own original location fence
+file: crates/ironafs-cache/src/routes.rs
+anchor: let expected = request.active.retained.map(|_| pre);
+change: let expected = None;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kept veto can reenter the fresh lookup once
+file: crates/ironafs-client/src/owner/listing/crossing/routes/name.rs
+anchor: trial.cancel_candidate();
+change: trial.cancel_candidate(); return Ok(false);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the fresh retry uses its own parent lookup
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: self.origin = Origin::Server;
+change: self.origin = self.origin;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a new arrival cannot claim an older kept absence
+file: crates/ironafs-client/src/mount.rs
+anchor: if self.request.is_some() {
+change: if false && self.request.is_some() {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a lost send margin can be confined to the retained name
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: trial.veto_kept_margin(now, margin);
+change: let _ = (now, margin);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kept absence still takes the final silent drain
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let drained = self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline));
+change: let drained = if check.tickets.is_empty() { Ok(()) } else { self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline)) };
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Combined comparison, receipt and claim boundaries.
+
+guard: the fresh entry comparison checks its retained parent at that sample
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let dependencies = self.crossing_after_reply(earlier, now);
+change: let dependencies = Ok::<(), PublishError>(()); let _ = earlier;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a crossed parent does not stop an independent raw retirement
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let difference = context.location_difference(entry, &ledger.opens);
+change: use_reply?; let difference = context.location_difference(entry, &ledger.opens);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a retained witness must match the pre-retirement fence
+file: crates/ironafs-cache/src/routes.rs
+anchor: let expected = request.active.retained.map(|_| pre);
+change: let expected = request.active.retained.and_then(|_| request.routes.places.first()?.kept.as_ref()?.first_fence);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a retiring wrong-kind fetch still owes the unlink
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: self.deferred_file_retirement = Some(ticket.connection());
+change: let _ = ticket.connection();
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: directory planning checks the extent before classifying kind
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: super::require_extent(record)?;
+change: let _ = record;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a fresh retry releases only the retained use
+file: crates/ironafs-client/src/owner/listing/crossing/routes/name.rs
+anchor: routes.request().map_err(refused)?.release_retained();
+change: let _ = routes;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: stale socket evidence only disqualifies a kept selection
+file: crates/ironafs-client/src/owner/listing/crossing/routes/name.rs
+anchor: return Ok(None);
+change: return Err(crate::PublishError::Stale.into());
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an ended request clears the retained component before returning room
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: trial.kept = None;
+change: let _ = &trial.kept;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the owner returns the fresh receipt after request cleanup
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: directories.end_request(routes, live)
+change: drop(directories.end_request(routes, live)); None
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined claim checks cancellation before socket evidence
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.publication_fence(&[], cancel, false)?;
+change: let _ = cancel;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the checked directory is guarded again after decode
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: let directory = match decoded {
+change: let combined = false; let directory = match decoded {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kept name remains reserved through claim
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: && check.ledger.origin == Origin::Server
+change: && true
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the encoded lookup can only claim its own request id
+file: crates/ironafs-client/src/mount.rs
+anchor: (Some(second), [address]) if check.matches_request(active.id) => {
+change: (Some(second), [address]) => {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a false fill settlement stops serving
+file: crates/ironafs-client/src/mount.rs
+anchor: self.settlement_failed |= !self.owner.settle_directory_fill(
+change: let _ = !self.owner.settle_directory_fill(
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a staged decode is reused by the fresh answer
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: let decoded = decoded.unwrap_or_else(|| decode_body(fetched));
+change: let decoded = decoded.map(|_| decode_body(fetched)).unwrap_or_else(|| decode_body(fetched));
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Retirement follows actual dependencies through retry and settlement.
+
+guard: a fresh entry after retry still witnesses the borrowed pair
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let deciding = match finding.prefix {
+change: if matches!(finding.prefix, FindingPrefix::Entry(_)) && self.kept.is_none() { return Ok(()); } let deciding = match finding.prefix {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: optional fill rechecks do not classify the route as a retained dependency
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: *eligible = directories.directories().check_offered_fill(
+change: let _ = routes.request().and_then(|mut request| request.retained_route(*serial, at, deadline)); *eligible = directories.directories().check_offered_fill(
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: binding an optional image on a freshly admitted pair creates no required borrow
+file: crates/ironafs-cache/src/routes.rs
+anchor: Ok((proof.bind_route(serial), route))
+change: let _ = self.retained_route(serial, live, deadline)?; Ok((proof.bind_route(serial), route))
+package: ironafs-cache
+test: routes::tests::combined::binding_refuses_wrong_scope_volume_and_out_of_order_file_statuses
+
+guard: combined startup checks cancellation before an aged socket
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.crossing_claim_evidence(tickets, request.cancel.as_ref(), now, drained, COMBINED)?;
+change: self.crossing_claim_evidence(tickets, request.cancel.as_ref(), now, drained, self.combined_trial())?;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a fresh socket is required before consulting an eligible image
+file: crates/ironafs-client/src/owner/listing/crossing/routes/name.rs
+anchor: if !self.ready_at(now) {
+change: if !self.ready_at(now) && false {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a retired kept answer requires the exact claimed component
+file: crates/ironafs-client/src/owner/listing/crossing/routes/name.rs
+anchor: || Some(component.as_bytes()) != kept.name.get(..kept.length)
+change: || false
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an unchanged raw entry propagates the parent veto immediately
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: use_reply.and_then(|()| {
+change: let _ = use_reply; Ok::<(), ListingError>(()).and_then(|()| {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the decoded directory is gone before the fresh child send
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: drop(directory);
+change: let _held_directory = directory;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an invalid claim drops its taken proof before returning the fresh receipt
+file: crates/ironafs-client/src/mount.rs
+anchor: drop(check);
+change: let _held_check = check;
+package: ironafs-client
+test: mount::tests::an_invalid_claim_drops_the_taken_proof_before_returning_room
+
+guard: an explicit identity refusal requires a deciding borrowed refusal
+file: crates/ironafs-cache/src/routes.rs
+anchor: return self.combined_request()?.check(live, deadline).map(Some);
+change: return Ok(Some(end));
+package: ironafs-cache
+test: routes::tests::combined::retired_borrow_checks_the_original_fence_and_never_restores_work
+
+guard: file retirement after retry still checks the borrowed location permit
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let deciding = match finding.prefix {
+change: if matches!(finding.prefix, FindingPrefix::File(_)) && self.kept.is_none() { return Ok(()); } let deciding = match finding.prefix {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: optional fill preserves the classification of an existing bare borrow
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: *eligible = directories.directories().check_offered_fill(
+change: let mut request = routes.request().unwrap(); if request.borrowed_serial().is_some() { let _ = request.retained_route(*serial, at, deadline); } *eligible = directories.directories().check_offered_fill(
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the explicit deciding serial is the actual borrowed serial
+file: crates/ironafs-cache/src/routes.rs
+anchor: if deciding.is_some() && deciding != borrowed {
+change: if deciding.is_some() && borrowed.is_none() {
+package: ironafs-cache
+test: routes::tests::combined::explicit_retirement_uses_the_actual_bare_or_retained_borrow
+
+guard: a retained borrow can witness its own explicit refusal
+file: crates/ironafs-cache/src/routes.rs
+anchor: let expected = request.active.retained.map(|_| pre);
+change: if deciding.is_some() && request.active.retained.is_some() { return Err(VfsError::Stale); } let expected = request.active.retained.map(|_| pre);
+package: ironafs-cache
+test: routes::tests::combined::explicit_retirement_uses_the_actual_bare_or_retained_borrow
+
+# Provisional directory opens and fallible fresh pages.
+
+guard: an open's undecided status is replayed as an observed rejection
+file: crates/ironafs-client/src/owner/listing/crossing/proof/claim.rs
+anchor: (opening || file.whole_directory()) && grant != Decision::Granted
+change: (false && opening || file.whole_directory()) && grant != Decision::Granted
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an open observes a lower status even if its grant is undecided
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: trial.admit_open(handle, checked, fence, &live, open_grant)
+change: if checked.listing == ironafs_proto::Decision::Granted { trial.admit_open(handle, checked, fence, &live, open_grant) } else { ObservationUse::Reject(VfsError::Access) }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: directory open uses status and does not fetch the directory
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: read.mount_status(owner, fid, CrossingOperation::OpenDirectory)
+change: read.mount_directory(owner, fid).map(|(_, status)| (fid, status))
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the prospective directory id does not consume a handle id
+file: crates/ironafs-client/src/mount_tables.rs
+anchor: self.handles.check_room()
+change: let id = self.handles.check_room()?; self.handles.last_handle = id.0; Ok(id)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the directory offer uses the handle id reserved for its reply
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: (CrossingOperation::OpenDirectory, None, Some(prospective)),
+change: (CrossingOperation::OpenDirectory, None, Some(HandleId(prospective.0 + 1))),
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an optional open recheck requires the checked right for that handle
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: Self::offered_proof_facts(routes, offer, at, deadline, right == Some(handle))
+change: Self::offered_proof_facts(routes, offer, at, deadline, true)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: optional open recheck takes no borrow even on a newly admitted route
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: Self::offered_proof_facts(routes, offer, at, deadline, right == Some(handle))
+change: let _ = routes.request().and_then(|mut request| request.retained_route(offer.1, at, deadline)); Self::offered_proof_facts(routes, offer, at, deadline, right == Some(handle))
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a failed optional open check cannot keep the record on fresh success
+file: crates/ironafs-client/src/owner/listing/crossing/routes/open.rs
+anchor: open.claimed = directories.directories().check_offered_open(
+change: open.claimed = true | directories.directories().check_offered_open(
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an accepted original open keeps the claimed provisional record
+file: crates/ironafs-client/src/mount.rs
+anchor: self.owner.finish_provisional_open(true);
+change: self.owner.finish_provisional_open(false);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: end releases a provisional open before returning the route receipt
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: self.finish_provisional_open(false);
+change: let _ = &self.trial;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an unmatched release cannot clear the retained directory right
+file: crates/ironafs-client/src/mount.rs
+anchor: if let Some(id) = self.tables.release(kind, node, handle)?
+change: if let Some(id) = self.tables.release(kind, node, handle)?.or(Some(handle.handle()))
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a freshly built combined page rechecks its replies before returning
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: self.crossing_fence(&check.tickets, check.cancel.as_ref())
+change: Ok(())
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a fallible entry refuses the entire proposed page
+file: crates/ironafs-client/src/mount_tables/listing.rs
+anchor: let entry = decoded.next().ok_or(VfsError::Protocol)??;
+change: let Ok(entry) = decoded.next().ok_or(VfsError::Protocol)? else { continue; };
+package: ironafs-client
+test: mount_tables::listing::tests::failed_entry_or_count_burns_a_start_mark_without_offering_a_page
+
+guard: a short decoded enumeration cannot publish a partial page
+file: crates/ironafs-client/src/mount_tables/listing.rs
+anchor: let entry = decoded.next().ok_or(VfsError::Protocol)??;
+change: let Some(entry) = decoded.next() else { break; }; let entry = entry?;
+package: ironafs-client
+test: mount_tables::listing::tests::failed_entry_or_count_burns_a_start_mark_without_offering_a_page
+
+guard: a decoded enumeration cannot silently exceed its checked count
+file: crates/ironafs-client/src/mount_tables/listing.rs
+anchor: if decoded.next().is_some() {
+change: if decoded.next().is_some() && false {
+package: ironafs-client
+test: mount_tables::listing::tests::failed_entry_or_count_burns_a_start_mark_without_offering_a_page
+
+guard: a failed page build still burns the start mark
+file: crates/ironafs-client/src/mount_tables/listing.rs
+anchor: let page = build_page(entries, count, start, mark, budget)?;
+change: let page = build_page(entries, count, start, mark, budget).inspect_err(|_| { if start == 0 { self.last_mark -= 1; } })?;
+package: ironafs-client
+test: mount_tables::listing::tests::failed_entry_or_count_burns_a_start_mark_without_offering_a_page
+
 guard: a terminal resend disposition leaves live calls and queued ACKs to cutoff
 file: crates/ironafs-rx/src/machine.rs
 anchor: if matches!(result, ResendResult::Cutoff) {
@@ -5735,8 +7400,8 @@ test: machine::funded::retained_request_is_funded_until_the_first_kept_reply_fra
 
 guard: a full range read holds the whole fresh allowance before sending and through settlement
 file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
-anchor: a.reserve(FRESH).ok()
-change: a.reserve(FRESH - 1).ok()
+anchor: self.account.map(|account| account.reserve(FRESH))
+change: self.account.map(|account| account.reserve(FRESH - 1))
 package: ironafs-client
 test: mount::crossings::routes::full_range_at_fresh_pressure_keeps_room_through_settlement
 
@@ -5823,3 +7488,1089 @@ anchor: self.account_time(now.boot, now.doubt, now.episodes);
 change: if self.send_limit.is_some() { self.account_time(now.boot, now.doubt, now.episodes); }
 package: ironafs-client
 test: owner::transport::tests::unbounded_resend_resolves_clock_failure_or_accounts_for_post_sample
+
+# Directory-open claim and ownership boundaries.
+
+guard: the provisional open check receives the checked handle right
+file: crates/ironafs-client/src/owner/listing/crossing/routes/open.rs
+anchor: right,
+change: Some(open.handle),
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: optional open recheck uses the claim sample
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if trial.choices != ledger.routes {
+change: let now = if trial.provisional_open.is_some() { self.sample().map_err(PublishError::Refused)? } else { now }; let Some(trial) = &self.trial else { return Ok(None); }; if trial.choices != ledger.routes {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the checked directory reservation returns its own id
+file: crates/ironafs-client/src/mount_tables.rs
+anchor: ReservationIdentity::Open(_, id, _, HandleKind::Directory, _) => Some(id),
+change: ReservationIdentity::Open(_, _, _, HandleKind::Directory, _) => Some(HandleId(1)),
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: matched directory release carries its own id
+file: crates/ironafs-client/src/mount.rs
+anchor: self.owner.release_directory_open(id);
+change: self.owner.release_directory_open(ironafs_vfs::HandleId(1));
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: releasing a directory record leaves its sibling open
+file: crates/ironafs-client/src/owner/listing/crossing/routes/open.rs
+anchor: directories.directories().release_handle(handle);
+change: directories.directories().release_handle(handle); directories.directories().release_handle(HandleId(1));
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a qualified nonroot open can keep its own offer
+file: crates/ironafs-client/src/owner/listing/crossing/routes/open.rs
+anchor: let key = checked.status.key;
+change: let grant = grant.filter(|_| checked.status.key.file.vnode.0 == 1); let key = checked.status.key;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: request discard drops the provisional open immediately
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: self.finish_provisional_open(false);
+change: let _ = &self.trial;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: failed optional open claim drops the record before settlement
+file: crates/ironafs-client/src/owner/listing/crossing/routes/open.rs
+anchor: self.finish_provisional_open(false);
+change: let _ = &self.trial;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the freshness guard runs after building and reserving the page
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: let (page, ids) = tables
+change: if self.owner.combined_trial() && let Some(ReadFence::Crossing(check, ..)) = &self.check.read { self.owner.guard_prepared_page(check).map_err(super::error::publish_error)?; let (page, ids) = tables.check_handle(cap)?.for_node(node)?.prepare_page(*cookie, version, &directory, *budget)?; self.page = Some(ids); return Ok(Reply::Listing(page)); } let (page, ids) = tables
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the builder validates entries after the first budget miss
+file: crates/ironafs-client/src/mount_tables/listing.rs
+anchor: let name = Name::new(entry.name)
+change: if !ended { continue; } let name = Name::new(entry.name)
+package: ironafs-client
+test: mount_tables::listing::tests::page_is_built_right_including_non_consecutive_directory_records
+
+guard: a refused resend cannot mark a still-live kept name lost
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if record_veto && let Some(trial) = &mut self.trial {
+change: if !record_veto && guarded.is_ok() && let Some(trial) = &mut self.trial { trial.veto_kept_margin(now, margin); } if record_veto && let Some(trial) = &mut self.trial {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Directory Start fill, authority and settlement.
+
+guard: Start staging receives the checked handle right
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: &reply.offer, reply.open_right
+change: &reply.offer, true
+package: ironafs-cache
+test: routes::tests::combined::a_start_fill_carries_the_checked_right_through_staging_and_claim
+
+guard: Start fill admission needs its checked right
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: let open_right = right == Some(handle);
+change: let open_right = true;
+package: ironafs-cache
+test: routes::tests::combined::a_start_fill_carries_the_checked_right_through_staging_and_claim
+
+guard: Start claim requires the same checked handle
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: handle.is_some() && handle == right
+change: handle.is_some()
+package: ironafs-cache
+test: routes::tests::combined::a_start_fill_carries_the_checked_right_through_staging_and_claim
+
+guard: Start claim marks the page fill before settlement
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: (!claim || self.check_fill(&live))
+change: (!claim || self.fill_live(&live))
+package: ironafs-cache
+test: routes::tests::combined::a_start_fill_carries_the_checked_right_through_staging_and_claim
+
+guard: a kept Start snapshot is marked as kept
+file: crates/ironafs-client/src/mount_tables/listing.rs
+anchor: *source = Source::Kept;
+change: *source = Source::Fresh { version: DataVersion(0), count: 0 };
+package: ironafs-client
+test: mount_tables::tests::pin_reconciliation_ends_every_kept_mark_and_preserves_fresh_marks
+
+guard: an accepted fresh Start ends its previous pin
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: directories.directories().end_snapshot(handle);
+change: let _ = handle;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: pin reconciliation visits all live handles
+file: crates/ironafs-client/src/mount_tables/handles.rs
+anchor: && !has_pin(record.id)
+change: && record.id == HandleId(1) && !has_pin(record.id)
+package: ironafs-client
+test: mount_tables::tests::pin_reconciliation_ends_every_kept_mark_and_preserves_fresh_marks
+
+guard: the Start claimant forwards the checked page right
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: right.filter(|right| *right == handle),
+change: Some(handle),
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Required directory Start reuse, guarded construction, and bounded fallback.
+
+guard: a page reuse miss enters the independently fresh path
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: .begin_page_reuse(handle, key, right == Some(handle), routes, &at, deadline)
+change: .begin_page_reuse(handle, key, right == Some(handle), routes, &at, deadline).map(|_| true)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a page reuse error is propagated instead of becoming a miss
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: .begin_page_reuse(handle, key, right == Some(handle), routes, &at, deadline)
+change: .begin_page_reuse(handle, key, right == Some(handle), routes, &at, deadline).or(Ok(false))
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a Start selection misses on aged socket evidence
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: if !socket_fresh {
+change: if false && !socket_fresh {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: page bytes use authority checked against the live handle table
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: tables.check_handle_claim(claim, false)?;
+change: let _ = claim;
+package: ironafs-client
+test: mount::tests::crossing_claim_rechecks_caller_live_open_reference_and_handle
+
+guard: the checked page right belongs to the admitted handle
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: Ok(self.page_right())
+change: Ok(Some(HandleId(1)))
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a required Start checks the exact borrowed serial
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: .retained_route(page.serial.ok_or(VfsError::Stale)?, at, deadline)
+change: .retained_route(request.borrowed_serial().ok_or(VfsError::Stale)?, at, deadline)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kept Start holds both proof ends
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: page.end = page.end.min(view.end());
+change: page.end = page.end.max(view.end());
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kept page is guarded after construction
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: owner.guard_kept_page(right, cancel.as_ref())
+change: Ok::<(), PublishError>(())
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: retry cancels the abandoned page reservation
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: tables.settle(None).map_err(local_page_error)?;
+change: let _ = &tables;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a Start retry forces its new whole fetch
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: selected = true;
+change: selected = false;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a retry keeps the original request and borrowed ends
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: result => result.map(|_| ()),
+change: result => result.and_then(|_| self.begin_crossing(request, &input, &mut tickets, &mut ledger, tables.as_deref())),
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a local page claim binds the original handle and file
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: .is_none_or(|page| (page.handle, page.key.file) != identity || page.cookie != cookie)
+change: .is_none_or(|_| false)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a required Start claims its reuse before W
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: if cookie == Cookie::START && !directories.directories().check_fill(&live) {
+change: if false && cookie == Cookie::START && !directories.directories().check_fill(&live) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an original Start error cannot end the prior pin
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: trial.page_handle.filter(|_| page)
+change: trial.page_handle
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a replacement discards required page work at Q
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: | trial.kept_page.take().is_some())
+change: | false)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: fitted kinds use the local page evidence when the page has no tickets
+file: crates/ironafs-client/src/mount.rs
+anchor: let evidence = self.owner.page_evidence(tickets);
+change: let evidence = crate::owner::PageEvidence::Server(tickets);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a claimed reuse selects a kept snapshot source
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: self.kept_page_active()
+change: false
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: retirement finishes every handle with a pinned snapshot
+file: crates/ironafs-client/src/mount_tables/handles.rs
+anchor: record.finish(chains);
+change: if record.id == HandleId(1) { record.finish(chains); }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Pin ownership, observed endings, and independent Start grants.
+
+guard: page admission carries the actual handle
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: .then_some(cap.handle()),
+change: .then_some(HandleId(1)),
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: page claim forwards its own checked right
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: .or(page))
+change: .or(page.map(|_| HandleId(1))))
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: releasing a pinned handle removes its own retained state
+file: crates/ironafs-client/src/owner/listing/crossing/routes/open.rs
+anchor: directories.directories().release_handle(handle);
+change: if !directories.directories().has_pin(handle) { directories.directories().release_handle(handle); }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an accepted empty kept Start still owns its snapshot
+file: crates/ironafs-client/src/mount_tables/listing.rs
+anchor: *snapshot = Some(Snapshot {
+change: *snapshot = (delivered != 0 || source != Source::Kept).then_some(Snapshot {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: reconciliation preserves snapshots whose pins are live
+file: crates/ironafs-client/src/mount_tables/handles.rs
+anchor: && !has_pin(record.id)
+change: && { let _ = &mut has_pin; true }
+package: ironafs-client
+test: mount_tables::tests::pin_reconciliation_ends_every_kept_mark_and_preserves_fresh_marks
+
+guard: a Start qualifies its own primary listing grant
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: lookup: self.directory_grant(ticket, file, checked, live, operation)?,
+change: lookup: self.directory_grant(ticket, file, checked, live, Operation::Lookup)?,
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a Start preserves an independently qualified naming proof
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: other,
+change: other: if operation == Operation::ReadDirectory { None } else { other },
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a live kept name permits its timely resend
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: let check_prefix = action.retransmission || self.idle.is_some() && !call.handed;
+change: if action.retransmission && self.combined_trial() { return Err(error(NotSentCause::Closed)); } let check_prefix = action.retransmission || self.idle.is_some() && !call.handed;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a claim carries its exact observed pin ending
+file: crates/ironafs-client/src/mount_tables/handles.rs
+anchor: claim.page_ended = true;
+change: claim.page_ended = false;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a recorded pin ending cannot excuse another snapshot
+file: crates/ironafs-client/src/mount_tables/handles.rs
+anchor: (self.page_ended || self.continuation_ended) && snapshot.is_none()
+change: (self.page_ended || self.continuation_ended)
+package: ironafs-client
+test: mount_tables::tests::reservations::a_page_claim_accepts_only_its_recorded_snapshot_ending
+
+# Publication, required-proof loss, and the single supplied claim stamp.
+
+guard: kept byte access uses the original cancellation watch
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: .with_kept_page(right, cancel.as_ref(), |view, file| {
+change: .with_kept_page(right, &ironafs_test_support::Flag::default(), |view, file| {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a retained route loss latches the required page veto
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: .inspect_err(|_| page.lost = true)?;
+change: ?;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a required page claim uses its supplied snapshot
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: let at = at.ok_or(crate::PublishError::Stale)?;
+change: let at = &self.snapshot()?;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Continuation identity, revalidation ordering, and irreversible pin endings.
+
+guard: a kept continuation has its own operation and retry gate
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: CrossingOperation::KeptDirectory(cookie)
+change: CrossingOperation::ReadDirectory(None)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a missing continuation pin is a local admission refusal
+file: crates/ironafs-client/src/mount/operations.rs
+anchor: if !self.owner.has_page_pin(cap.handle()) {
+change: if false && !self.owner.has_page_pin(cap.handle()) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: revalidation observes planning as the actual pinned handle
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: let result = directories.revalidate_page(self.handle, checked, routes, fence, bytes);
+change: let result = match bytes { Some(bytes) => directories.observe_fetch(routes, checked, super::Operation::ReadDirectory, fence, bytes), None => directories.observe_status(routes, checked, super::Operation::ReadDirectory, fence) };
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a changed granted revalidation stops after planning
+file: crates/ironafs-client/src/owner/listing/crossing/proof.rs
+anchor: matches!(self.kind, Some(CrossingOperation::KeptDirectory(_)))
+change: false
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: undecided revalidation planning still fetches whole data
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: return self.directory_contents(owner, status, plan, &planning, operation, legacy_root);
+change: if owner.revalidation_ended() { return Err(ListingError::VolumeMismatch); } return self.directory_contents(owner, status, plan, &planning, operation, legacy_root);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: revalidation compares whole bytes before decoding them
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: let result = directories.revalidate_page(self.handle, checked, routes, fence, bytes);
+change: let result = directories.revalidate_page(self.handle, checked, routes, fence, None);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a revalidation refusal carries its specific admitted ending to claim
+file: crates/ironafs-client/src/mount_tables/handles.rs
+anchor: claim.continuation_ended = true;
+change: claim.continuation_ended = false;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: another continuation ending cannot replace the checked one
+file: crates/ironafs-client/src/mount_tables/handles.rs
+anchor: else if continuation_ending {
+change: else if true {
+package: ironafs-client
+test: mount_tables::tests::reservations::a_page_claim_accepts_only_its_recorded_snapshot_ending
+
+guard: accepting a continuation does not settle Start reuse
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: .is_some_and(|page| page.cookie == ironafs_vfs::Cookie::START))
+change: .is_some())
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a continuation retry preserves its admitted selector
+file: crates/ironafs-client/src/owner/listing/crossing/routes/name.rs
+anchor: .is_some_and(|page| page.cookie != ironafs_vfs::Cookie::START)
+change: .is_some_and(|_| false)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: revalidation checks changed handle kind before the directory bound
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if (replay || revalidation) && status.status.kind() != ObjectKind::Directory {
+change: if replay && status.status.kind() != ObjectKind::Directory {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a continuation without socket freshness revalidates before bytes
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: let local = if fresh {
+change: let local = if true {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: accepted continuation advances only the maximum delivered prefix
+file: crates/ironafs-client/src/mount_tables/listing.rs
+anchor: prior.furthest = prior.furthest.max(start + delivered);
+change: prior.furthest = start + delivered;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kept continuation is never a Start installation
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: .filter(|_| input.operation == CrossingOperation::ReadDirectory(None));
+change: .filter(|_| true);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kept page claim uses the continuation cookie saved at selection
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: .is_none_or(|page| (page.handle, page.key.file) != identity || page.cookie != cookie)
+change: .is_none_or(|page| (page.handle, page.key.file) != identity)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kept continuation checks its saved serial rather than the current borrow
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: .retained_route(page.serial.ok_or(VfsError::Stale)?, at, deadline)
+change: .retained_route(if page.cookie == Cookie::START { page.serial } else { request.borrowed_serial() }.ok_or(VfsError::Stale)?, at, deadline)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the optional staged page end caps fitted work
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: .chain(self.trial.as_ref().and_then(Trial::optional_page_end))
+change: .chain(None)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kind silence still records when its required page ends at the same stamp
+file: crates/ironafs-client/src/owner.rs
+anchor: self.defer_kind_failure(link, failure, now);
+change: if !(self.combined_trial() && now.is_some_and(|now| self.route_end().is_some_and(|end| end.has_passed(now.boot)))) { self.defer_kind_failure(link, failure, now); }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a late malformed batch still suppresses kinds when the page proof fails
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: let batch = match decoded {
+change: let batch = match decoded { Some(Err(_)) if late && page.is_err() => Batch::Stop,
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: combined fitted local refusal defers its owed unlink through the write
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: if settlement.is_err() && !self.combined_trial() {
+change: if settlement.is_err() {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: fitted revalidation uses the fresh page tickets
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: (!page.revalidating).then_some(PageEvidence::Local(page.handle, page.serial?))
+change: if page.revalidating { Some(PageEvidence::Server(&[])) } else { Some(PageEvidence::Local(page.handle, page.serial?)) }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: fitted batches keep the full identifiers in fitted order
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: let Ok(request) = InlineBulkStatus::new(ids) else {
+change: let mut reversed = ids.to_vec(); reversed.reverse(); let Ok(request) = InlineBulkStatus::new(&reversed) else {
+package: ironafs-client
+test: owner::kinds::tests::f78_only_a_final_late_batch_completes_a_clean_page
+
+guard: a veto recorded during fitted work still refuses the original page
+file: crates/ironafs-client/src/owner/listing/crossing/routes/page.rs
+anchor: .is_some_and(|trial| trial.kind_veto == Some(true))
+change: .is_some_and(|trial| trial.kind_veto == Some(false) && false)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an earlier page loss ends fitted work at the classified receive stamp
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if let Ok(now) = sampled {
+change: if false && let Ok(now) = sampled {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: K alone never becomes the page deadline on late successful completion
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: Some(Ok(_)) if late => Batch::Late,
+change: Some(Ok(_)) if late => Batch::Local(NotSentCause::Deadline),
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: expiry of an optional Start installation never vetoes an independently proved page
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: self.check_lookup_fill(live, false, self.page_handle);
+change: if !self.check_lookup_fill(live, false, self.page_handle) && self.kind_veto.is_some() && self.page_handle.is_some() && matches!(self.lookup_fill, Some(LookupFill::Staged { .. })) { return Err(VfsError::Stale); }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a same-hold kind repeat needs at least half the original window
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: && let Err(cause) = check_time(call.deadline, now, kind.half)
+change: && let Err(cause) = check_time(call.deadline, now, Duration::ZERO)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kept proof loss at pre-receive cannot cancel a kind call already due
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: if check_time(deadline, now, Duration::ZERO).is_ok()
+change: if check_time(deadline, now, Duration::ZERO).is_ok() || check_time(deadline, now, Duration::ZERO) == Err(NotSentCause::Deadline)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# Fixed combined executable and serving boundaries.
+
+guard: combined parser rejects a second name
+file: crates/ironafs-rx-lab/src/mount/lab.rs
+anchor: if words.len() != 4 {
+change: if words.len() < 4 {
+package: ironafs-rx-lab
+test: mount::lab::tests::combined_lab_parser_accepts_only_one_volume
+
+guard: the combined wrapper selects the combined store
+file: crates/ironafs-client/src/mount.rs
+anchor: Self::start_trial::<true>(owner, config, names, identity, mint, random, cancel)
+change: Self::start_trial::<false>(owner, config, names, identity, mint, random, cancel)
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::combined_adapter_startup_needs_the_workspace_before_funding_retention
+
+guard: the combined binding refuses root before a call
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: || COMBINED && (!rest.is_empty() || config.permitted_uid == 0)
+change: || COMBINED && !rest.is_empty()
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined binding uses the exact configured name
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if binding.as_bytes() != config.volume
+change: if false && binding.as_bytes() != config.volume
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined binding needs idle service
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: || self.idle.is_none()
+change: || false
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined binding needs a funded safety owner
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: || self.account.is_none()
+change: || false
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined binding needs the unused owner
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if self.used
+change: if false
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined binding needs a sending mark
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let limit = self.send_limit.as_ref().ok_or(VfsError::OutOfRange)?;
+change: let Some(limit) = self.send_limit.as_ref() else { return Err(VfsError::Stale); };
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined binding refuses a substituted owner
+file: crates/ironafs-client/src/owner/listing/route_evidence.rs
+anchor: if self.route_identity.is_some() {
+change: if false {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined binding checks the location endpoint
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: || *limit.endpoint(Server::Location).ip() != config.location
+change: || false
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined binding checks the file endpoint
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: || *limit.endpoint(Server::File).ip() != *address
+change: || false
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined binding refuses an identical service endpoint
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if COMBINED && limit.endpoint(Server::Location) == limit.endpoint(Server::File) {
+change: if false {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined binding checks the permitted endpoints
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: .any(|&peer| peer.0.port() == 0 || self.check_endpoint(peer).is_err())
+change: .any(|peer| peer.0.port() == 0)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined binding checks the peer port before startup
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: .any(|&peer| peer.0.port() == 0 || self.check_endpoint(peer).is_err())
+change: .any(|&peer| self.check_endpoint(peer).is_err())
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the combined adapter needs startup headroom for fresh work
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let fresh = account.reserve(FRESH).map_err(|error| match error {
+change: let fresh = account.reserve(0).map_err(|error| match error {
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::combined_adapter_startup_needs_the_workspace_before_funding_retention
+
+guard: the combined driver refuses a request that cannot reserve the workspace
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let room = match self.account.map(|account| account.reserve(FRESH)) {
+change: let room = match self.account.map(|account| account.reserve(0)) {
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::combined_driver_refuses_work_at_the_ceiling_and_returns_the_receipts
+
+guard: the combined driver cannot turn a late close into a clean run
+file: crates/ironafs-client/src/owner.rs
+anchor: let clean = purged && finish.is_some_and(|now| closing_within_bound(entry, now));
+change: let clean = purged && finish.is_some(); let _ = entry;
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::combined_driver_reports_a_late_close_after_the_owed_write
+
+guard: the combined driver closes before the owed release
+file: crates/ironafs-rx-lab/src/mount/adapter.rs
+anchor: let transport = self.close_transport.take();
+change: let transport = self.close_transport.take().map(|_| (|_: &mut D| {}) as fn(&mut D));
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_finishes_received_release_and_forget_during_stop
+
+guard: the combined driver writes once when stop arrives after claim
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: let entries = reply.directory_entries();
+change: if let Some(cause) = core.stopped() { return Err(FrameEnd::Stop(cause, None)); } let entries = reply.directory_entries();
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_finishes_a_claimed_device_write_before_honouring_stop
+
+guard: a stop before the combined claim cannot write the prepared success
+file: crates/ironafs-rx-lab/src/mount/adapter.rs
+anchor: self.mount.check_idle(held)
+change: if self.mount.stopped().is_some() { Ok(None) } else { self.mount.check_idle(held) }
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::combined_stop_before_claim_replaces_the_answer_and_honours_a_fault_at_close
+
+guard: production directory replies cannot construct a promise
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: let _ = (owner, ticket, at, file, checked, operation);
+change: let _ = (owner, ticket, at, file, checked, operation); #[cfg(not(test))] { let span = Duration::from_secs(1); return QualifiedPromise::new(&ironafs_cache::proof::PromiseQualification(span)).map(|promise| (promise, span)); }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: reaping inside a request keeps the last checked location record
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: if routes.observe_active(live) {
+change: if routes.observe_active(live) && false {
+package: ironafs-cache
+test: routes::tests::combined::the_active_record_outlasts_its_last_unborrowed_pair
+
+guard: the combined driver settles a held write before acting on stop
+file: crates/ironafs-fuse/src/driver/direct.rs
+anchor: let result = self.submit(device, reply);
+change: let result = self.submit(device, reply); if let Some(cause) = core.stopped() { return Err(FrameEnd::Stop(cause, None)); }
+package: ironafs-rx-lab
+test: mount::adapter::tests::trial::trial_finishes_a_claimed_device_write_before_honouring_stop
+
+guard: revalidation below the route selection margin qualifies a new pair
+file: crates/ironafs-cache/src/routes.rs
+anchor: selection_end.remaining(now) < SELECTION_MARGIN
+change: selection_end.remaining(now) < Duration::from_secs(2)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the permitted directory supplier must exist outside tests
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: /// Production has no source of qualified file promises.
+change: #[cfg(test)]
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a commented spelling cannot hide an extra serving supplier
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: /// Production has no source of qualified file promises.
+change: #[cfg(not(test))] fn directory_promise /* serving */ (owner: &mut Self, ticket: &Ticket, at: Observation, file: &FileObservation, checked: CheckedDirectoryStatus, operation: Operation) -> Option<(QualifiedPromise, Duration)> { let _ = (owner, ticket, at, file, checked, operation); None }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a renamed cache factory cannot mint a serving promise
+file: crates/ironafs-cache/src/proof.rs
+anchor: pub use qualification::{PromiseQualification, QualifiedPromise};
+change: pub use qualification::{PromiseQualification, QualifiedPromise}; #[cfg(not(test))] pub fn wire_promise() -> Option<QualifiedPromise> { QualifiedPromise::new(&PromiseQualification(Duration::from_secs(1))) }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+# For the compiled shadow, apply this with the renamed cache factory directly above it.
+guard: a test supplier cannot vouch for a shadow supplier using a renamed factory
+file: crates/ironafs-client/src/owner/listing/crossing/routes/fill.rs
+anchor: /// Production has no source of qualified file promises.
+change: #[cfg(not(test))] fn directory_promise /* serving */ (owner: &mut Self, ticket: &Ticket, at: Observation, file: &FileObservation, checked: CheckedDirectoryStatus, operation: Operation) -> Option<(QualifiedPromise, Duration)> { let _ = (owner, ticket, at, file, checked, operation); ironafs_cache::proof::wire_promise().map(|promise| (promise, Duration::from_secs(1))) } #[cfg(test)]
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kind strike survives the deferred unlink and reconnection
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if let Some(id) = self.deferred_file_retirement.take() {
+change: if let Some(id) = self.deferred_file_retirement.take() { if self.combined_trial() { self.kind_records.clear(); }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a second live silence becomes suppression even on a page lost at K
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: let failure = if prior.is_some() {
+change: let failure = if prior.is_some() && failure != KindFailure::Silence {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a new file link still skips fitted kinds after two silences
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: if self.kind_records.skips(key, now.boot) {
+change: if self.kind_records.skips(key, now.boot) && !self.combined_trial() {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a root fill does not replace its previously settled subdirectory
+file: crates/ironafs-cache/src/directory.rs
+anchor: && let Some((slot, _)) = slots().find(|(_, image)| {
+change: && let Some((slot, _)) = slots().find(|(_, image)| { if status.key.file.vnode.0 == 1 && image.is_some() { return true; }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: Q alone cannot install the root or subdirectory fill
+file: crates/ironafs-cache/src/directory/combined.rs
+anchor: (!claim || self.check_fill(&live)).then_some(end)
+change: (!claim || self.check_fill(&live) && self.settle_fill(true)).then_some(end)
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a refused server ticket stops combined kind work
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: |ticket| self.check_ticket_link(ticket, true),
+change: |ticket| match self.check_ticket_link(ticket, true) { Err(NotSentCause::Closed) if self.combined_trial() => Ok(None), result => result },
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a lost local proof permit adds no kind strike
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: let result = self.crossing_at(tickets, cancel, Some(now));
+change: let result = self.crossing_at(tickets, cancel, Some(now)); if result == Err(PublishError::Stale) && tickets.is_empty() && let Some(link) = self.file_connection.and_then(|(id, _)| self.links.get(&id)).copied() { self.kind_records.record(link.into(), KindFailure::Silence, now.boot); }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: cancelling a handed combined kind batch adds no strike
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: Err(cause) => return Some(Batch::Local(cause)),
+change: Err(cause) => { if self.combined_trial() && cause == NotSentCause::Cancelled { self.kind_records.record(call.link.into(), KindFailure::Silence, BootInstant::from_nanos(0)); } return Some(Batch::Local(cause)); },
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a clock fault in a handed combined kind batch adds no strike
+file: crates/ironafs-client/src/owner.rs
+anchor: self.stop(crate::SendCutoff::Clock);
+change: if self.combined_trial() && let Some(call) = self.active.as_ref().filter(|call| call.handed && call.kind_hand_off.is_some()) { self.defer_kind_failure(call.link, kinds::KindFailure::Silence, self.clock.sample().ok()); } self.stop(crate::SendCutoff::Clock);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an unsent combined kind batch without socket evidence adds no strike
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: Err(cause) => return Some(Batch::Local(cause)),
+change: Err(cause) => { if self.combined_trial() && cause == NotSentCause::SocketGap { self.kind_records.record(call.link.into(), KindFailure::Silence, BootInstant::from_nanos(0)); } return Some(Batch::Local(cause)); },
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: withdrawing policy during combined kind work adds no strike
+file: crates/ironafs-client/src/owner.rs
+anchor: self.policy = policy;
+change: self.policy = policy; if self.combined_trial() && policy.is_none() && let Some(link) = self.file_connection.and_then(|(id, _)| self.links.get(&id)).copied() { self.defer_kind_failure(link, kinds::KindFailure::Silence, self.clock.sample().ok()); }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: closing the file link during combined kind work adds no strike
+file: crates/ironafs-client/src/owner.rs
+anchor: Close::Connection(id) => {
+change: Close::Connection(id) => { if self.combined_trial() && let Some(link) = self.links.get(&id).filter(|link| link.kind == Server::File).copied() { self.defer_kind_failure(link, kinds::KindFailure::Silence, self.clock.sample().ok()); }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a separate production compiler probe rejects the qualification constructor
+file: crates/ironafs-cache/src/proof/qualification.rs
+anchor: pub struct PromiseQualification(Duration);
+change: pub struct PromiseQualification(pub Duration);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a separate production compiler probe rejects the promise constructor
+file: crates/ironafs-cache/src/proof/qualification.rs
+anchor: pub struct QualifiedPromise(Duration);
+change: pub struct QualifiedPromise(pub Duration);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a substituted qualification module cannot attest the pinned one
+file: crates/xtask/src/seams/combined_model.rs
+anchor: .any(|end| is_punct(tokens, at - 1, end)))
+change: .any(|end| is_punct(tokens, at - 1, end) || true))
+package: xtask
+test: seams::combined_model::tests::the_qualification_boundary_includes_attributes_and_the_test_child
+
+guard: a bodyless declaration cannot masquerade as a serving function
+file: crates/xtask/src/seams.rs
+anchor: let Some(body) = rust_source::type_stop(tokens, close + 1, tokens.len(), &['{']) else {
+change: let Some(body) = (close..tokens.len()).find(|at| is_punct(tokens, *at, '{')) else {
+package: xtask
+test: seams::tests::function_inventory_ignores_bodyless_declarations
+
+guard: a re-export cannot mint via an inherent alias constructor
+file: crates/ironafs-cache/src/proof.rs
+anchor: pub use qualification::{PromiseQualification, QualifiedPromise};
+change: pub use qualification::{PromiseQualification, QualifiedPromise}; #[cfg(not(test))] pub use self::QualifiedPromise as WireAlias; #[cfg(not(test))] impl WireAlias { pub fn wire(span: Duration) -> Self { Self(span) } }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a type alias cannot mint via a generic duration conversion
+file: crates/ironafs-cache/src/proof.rs
+anchor: pub use qualification::{PromiseQualification, QualifiedPromise};
+change: pub use qualification::{PromiseQualification, QualifiedPromise}; #[cfg(not(test))] pub type WireAlias = QualifiedPromise; #[cfg(not(test))] impl From<Duration> for WireAlias { fn from(span: Duration) -> Self { Self(span) } }
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a generated default factory changes the pinned mint scope
+file: crates/ironafs-cache/src/proof/qualification.rs
+anchor: #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+change: #[cfg_attr(not(test), derive(Default))] #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the child that mints fixtures remains test-only
+file: crates/ironafs-cache/src/proof/qualification.rs
+anchor: #[cfg(test)]
+change: #[cfg(any(test, not(test)))]
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: taking a handed closed kind call adds no strike
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: Err(cause) => return Some(Batch::Local(cause)),
+change: Err(cause) => { if self.combined_trial() && cause == NotSentCause::Closed && (self.file_connection.is_none() && self.admission == super::Admission::Open && self.policy.is_some()) { self.kind_records.record(call.link.into(), KindFailure::Silence, BootInstant::from_nanos(0)); } return Some(Batch::Local(cause)); },
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: taking a handed kind call with a lost permit adds no strike
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: Err(cause) => return Some(Batch::Local(cause)),
+change: Err(cause) => { if self.combined_trial() && cause == NotSentCause::Closed && (self.links.get(&call.link.wire.handle).is_some_and(|link| link.wire.permit != call.link.wire.permit)) { self.kind_records.record(call.link.into(), KindFailure::Silence, BootInstant::from_nanos(0)); } return Some(Batch::Local(cause)); },
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: taking a handed kind call after policy withdrawal adds no strike
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: Err(cause) => return Some(Batch::Local(cause)),
+change: Err(cause) => { if self.combined_trial() && cause == NotSentCause::Closed && (self.policy.is_none()) { self.kind_records.record(call.link.into(), KindFailure::Silence, BootInstant::from_nanos(0)); } return Some(Batch::Local(cause)); },
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: taking a handed kind call after admission ends adds no strike
+file: crates/ironafs-client/src/owner/kinds.rs
+anchor: Err(cause) => return Some(Batch::Local(cause)),
+change: Err(cause) => { if self.combined_trial() && cause == NotSentCause::Closed && (self.admission == super::Admission::Closed && self.policy.is_some()) { self.kind_records.record(call.link.into(), KindFailure::Silence, BootInstant::from_nanos(0)); } return Some(Batch::Local(cause)); },
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: clock doubt after the combined kind handoff adds no strike
+file: crates/ironafs-client/src/owner.rs
+anchor: self.check_sample(now);
+change: if self.combined_trial() && let Ok(stamp) = now && stamp.doubt.boot != 0 && let Some(call) = self.active.as_ref().filter(|call| call.handed && call.kind_hand_off.is_some()) { self.defer_kind_failure(call.link, kinds::KindFailure::Silence, Some(stamp)); } self.check_sample(now);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: an alternate proof module cannot bypass the checked qualification scope
+file: crates/ironafs-cache/src/lib.rs
+anchor: pub mod proof;
+change: #[path = "proof.rs"] pub mod proof;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a completed observation reaches comparison after a dependent refusal at take
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: let dependency = self.check_earlier(earlier, now, handed);
+change: let dependency = self.check_earlier(earlier, now, handed); dependency.clone()?;
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a decoded combined location reply reaches comparison before the old prefix guard
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: let entry = EntryValues::decoded(&decoded);
+change: self.crossing_fence(tickets, request.cancel.as_ref())?; let entry = EntryValues::decoded(&decoded);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the current location reply deadline wins over independent retirement
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: check_time(ticket.deadline, now, core::time::Duration::ZERO)
+change: Ok::<(), NotSentCause>(())
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a kept parent refusal cannot suppress a checked child observation
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let result = match (page, whole) {
+change: if trial.kept.is_some() && file.data.is_none() { use_reply?; } let result = match (page, whole) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a fresh planning status compares despite the abandoned route bound
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let result = match (page, whole) {
+change: if page.is_none() && whole.is_none() && trial.kept.is_none() { use_reply?; } let result = match (page, whole) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a whole fetch compares before propagating the abandoned route bound
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let result = match (page, whole) {
+change: if page.is_none() && whole.is_some() { use_reply?; } let result = match (page, whole) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the pinned revalidation plan is compared despite the abandoned route bound
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let result = match (page, whole) {
+change: if page.is_some() && whole.is_none() { use_reply?; } let result = match (page, whole) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the pinned revalidation fetch compares despite the abandoned route bound
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let result = match (page, whole) {
+change: if page.is_some() && whole.is_some() { use_reply?; } let result = match (page, whole) {
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a file reply must still have its own fence at comparison
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if ticket.file_fence() != Some(live.fence)
+change: if false
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a checked address compares the old file peer before a dependent refusal
+file: crates/ironafs-client/src/owner/listing.rs
+anchor: let retirement = self.retire_changed_file(None, peer);
+change: use_reply?; let retirement = self.retire_changed_file(None, peer);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: the route that supplied a file reply must still hold at comparison
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: self.check_observation_route(ticket, earlier, live, now)?;
+change: let _ = self.check_observation_route(ticket, earlier, live, now);
+package: xtask
+test: seams::combined_model::tests::assembled_model_shares_module_identity_and_refuses_non_test_builds
+
+guard: a checked index entry cannot supply an empty name
+file: crates/ironafs-cache/src/directory.rs
+anchor: if self.length == 0 {
+change: if false {
+package: ironafs-cache
+test: directory::tests::index_entry_requires_a_nonempty_bounded_name
+
+guard: the ordinary mount compares a completed entry across an unrelated file ticket loss at take
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && let Some(ticket) = &call.ticket
+change: && self.has_trial() && let Some(ticket) = &call.ticket
+package: ironafs-client
+test: mount::crossings::routes::identity::ordinary_crossed_prefix_finishes_the_handle_on_a_changed_entry
+
+guard: the route trial compares a completed entry across an unrelated file ticket loss at take
+file: crates/ironafs-client/src/owner/calls.rs
+anchor: && let Some(ticket) = &call.ticket
+change: && !self.has_trial() && let Some(ticket) = &call.ticket
+package: ironafs-client
+test: mount::crossings::routes::identity::routes_crossed_prefix_finishes_the_handle_on_a_changed_entry
+
+guard: a route end detected at the decode fence leaves the fresh entry available for comparison
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: let decoded = self.crossing_evidence(core::slice::from_ref(ticket), Some(now));
+change: self.crossing_evidence(core::slice::from_ref(ticket), Some(now))?; let decoded = self.crossing_evidence(core::slice::from_ref(ticket), Some(now));
+package: ironafs-client
+test: mount::crossings::routes::identity::routes_crossed_prefix_finishes_the_handle_on_a_changed_entry
+
+guard: the legacy prefix check preserves a qualified entry for the handle comparison
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: if let Err(error) = self.crossing_at(earlier, cancel, Some(now)) {
+change: self.crossing_at(earlier, cancel, Some(now))?; if let Err(error) = self.crossing_at(earlier, cancel, Some(now)) {
+package: ironafs-client
+test: mount::crossings::routes::identity::routes_crossed_prefix_finishes_the_handle_on_a_changed_entry
+
+guard: the route decision preserves an entry whose own ticket remains current at the comparison stamp
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: return self.entry_use_at(ticket, Some(live.sample.ok_or(error)?), cancel, error);
+change: return Err(error);
+package: ironafs-client
+test: mount::crossings::routes::identity::routes_crossed_prefix_finishes_the_handle_on_a_changed_entry
+
+guard: an unrelated checked refusal alone does not finish a handle
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: ledger.finished |= finished;
+change: ledger.finished |= finished || (use_reply.is_err() && context.handle.is_some());
+package: ironafs-client
+test: mount::crossings::routes::identity::crossed_prefix_keeps_the_handle_on_an_unchanged_entry
+
+guard: a legacy entry with an expired ticket cannot finish the handle at an after-decode refusal
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: self.check_observation_ticket(ticket, &[], at, cancel)
+change: { let _ = (ticket, at, cancel); Ok::<(), PublishError>(()) }
+package: ironafs-client
+test: mount::crossings::routes::identity::expired_entry_ticket_cannot_finish_the_handle
+
+guard: an ordinary crossing without idle service compares an entry across a crossed file ticket
+file: crates/ironafs-client/src/owner/listing/crossing/routes.rs
+anchor: Err(error) => self.entry_use_at(ticket, None, cancel, error.into()),
+change: Err(error) => Err(error.into()),
+package: ironafs-client
+test: mount::crossings::matrix::a_broken_prefix_without_idle_service_still_compares_the_target_entry
+
+guard: a known difference behind a prefix refusal advances the count once
+file: crates/ironafs-client/src/owner/listing/crossing.rs
+anchor: if !retired && (finished || context.changed(evidence)) {
+change: if use_reply.is_ok() && !retired && (finished || context.changed(evidence)) {
+package: ironafs-client
+test: mount::crossings::routes::identity::ordinary_crossed_prefix_finishes_the_handle_on_a_changed_entry

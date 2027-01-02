@@ -420,6 +420,50 @@ fn lookup_name(rig: &Rig, mount: &mut Runner<'_, '_>, parent: NodeId, name: &[u8
     )
 }
 
+fn crossed(rig: &Rig, mount: &mut Runner<'_, '_>) -> NodeId {
+    queue_edge(rig, &second_entry(rig, VOLUME + 2));
+    let node = entry(lookup(rig, mount, ROOT));
+    finish(mount, HeldReply::Answer, ACCEPTED);
+    node
+}
+
+fn directory_open(rig: &Rig, mount: &mut Runner<'_, '_>, node: NodeId) -> HandleCap {
+    queue_edge(rig, &second_entry(rig, VOLUME + 2));
+    rig.fs(&rig.directory(31).0);
+    rig.open_prepared_directory(mount, node)
+}
+
+#[track_caller]
+fn accepted_page(
+    rig: &Rig,
+    mount: &mut Runner<'_, '_>,
+    handle: &HandleCap,
+    node: NodeId,
+) -> Listing {
+    let page = listing(rig.page(mount, handle, node, Cookie::START));
+    finish(
+        mount,
+        HeldReply::Answer,
+        SettledReply::Accepted {
+            entries: page.entries().len(),
+        },
+    );
+    page
+}
+
+fn accept_cookie(
+    rig: &Rig,
+    mount: &mut Runner<'_, '_>,
+    handle: &HandleCap,
+    node: NodeId,
+) -> Cookie {
+    accepted_page(rig, mount, handle, node)
+        .entries()
+        .last()
+        .unwrap()
+        .next
+}
+
 #[track_caller]
 fn accept_page_with_component(
     rig: &Rig,
@@ -427,18 +471,11 @@ fn accept_page_with_component(
     handle: &HandleCap,
     node: NodeId,
 ) {
-    let page = listing(rig.page(mount, handle, node, Cookie::START));
+    let page = accepted_page(rig, mount, handle, node);
     assert!(
         page.entries()
             .iter()
             .any(|entry| entry.name.as_bytes() == COMPONENT)
-    );
-    finish(
-        mount,
-        HeldReply::Answer,
-        SettledReply::Accepted {
-            entries: page.entries().len(),
-        },
     );
 }
 
@@ -797,29 +834,15 @@ fn reached_entry_difference(idle: bool) {
     qualified_start(&rig);
     let mut mount = start(&rig, &mut owner).unwrap();
     let second = second_entry(&rig, VOLUME + 2);
-    queue_edge(&rig, &second);
-    let node = entry(lookup(&rig, &mut mount, ROOT));
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    let node = crossed(&rig, &mut mount);
     let (status, contents) = rig.directory(31);
 
-    queue_edge(&rig, &second);
-    rig.fs(&status);
-    let first = rig.open_prepared_directory(&mut mount, node);
-    queue_edge(&rig, &second);
-    rig.fs(&status);
-    let sibling = rig.open_prepared_directory(&mut mount, node);
+    let first = directory_open(&rig, &mut mount, node);
+    let sibling = directory_open(&rig, &mut mount, node);
     queue_edge(&rig, &second);
     rig.fs(&status);
     rig.fs(&contents);
-    let page = listing(rig.page(&mut mount, &first, node, Cookie::START));
-    let cookie = page.entries().last().unwrap().next;
-    finish(
-        &mut mount,
-        HeldReply::Answer,
-        SettledReply::Accepted {
-            entries: page.entries().len(),
-        },
-    );
+    let cookie = accept_cookie(&rig, &mut mount, &first, node);
 
     // A binding refusal prevents even reaching the target entry.
     let mut foreign = rig.frames.replies[1].clone();
@@ -863,14 +886,7 @@ fn reached_entry_difference(idle: bool) {
     queue_edge(&rig, &second);
     rig.fs(&status);
     rig.fs(&contents);
-    let page = listing(rig.page(&mut mount, &sibling, node, Cookie::START));
-    finish(
-        &mut mount,
-        HeldReply::Answer,
-        SettledReply::Accepted {
-            entries: page.entries().len(),
-        },
-    );
+    accepted_page(&rig, &mut mount, &sibling, node);
     assert_eq!(mount.release(HandleKind::Directory, node, &sibling), Ok(()));
     drop(mount);
     assert_eq!(owner.suspect_count(), u64::from(idle));
@@ -918,9 +934,7 @@ fn replay_rejects_a_changed_extent_on_the_same_root() {
     qualified_start(&rig);
     let mut mount = start(&rig, &mut owner).unwrap();
     let second = second_entry(&rig, VOLUME + 2);
-    queue_edge(&rig, &second);
-    let node = entry(lookup(&rig, &mut mount, ROOT));
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    let node = crossed(&rig, &mut mount);
 
     queue_edge(&rig, &second);
     rig.fs(&rig.directory(32).0);
@@ -937,9 +951,7 @@ fn replay_rejects_a_changed_extent_on_the_same_root() {
     );
     finish(&mut mount, HeldReply::Answer, ACCEPTED);
 
-    queue_edge(&rig, &second);
-    rig.fs(&rig.directory(31).0);
-    let handle = rig.open_prepared_directory(&mut mount, node);
+    let handle = directory_open(&rig, &mut mount, node);
     assert_eq!(mount.release(HandleKind::Directory, node, &handle), Ok(()));
 }
 
@@ -950,9 +962,7 @@ fn crossed_search_answers() {
     qualified_start(&rig);
     let mut mount = start(&rig, &mut owner).unwrap();
     let second = second_entry(&rig, VOLUME + 2);
-    queue_edge(&rig, &second);
-    let entrance = entry(lookup(&rig, &mut mount, ROOT));
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    let entrance = crossed(&rig, &mut mount);
 
     let root = |masks| {
         let mut status = status_body(&rig.frames, 2, 2048, masks);
@@ -1080,9 +1090,7 @@ fn repeated_crossed_root_kind_is_checked_for_each_status_operation() {
     qualified_start(&rig);
     let mut mount = start(&rig, &mut owner).unwrap();
     let second = second_entry(&rig, VOLUME + 2);
-    queue_edge(&rig, &second);
-    let node = entry(lookup(&rig, &mut mount, ROOT));
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
+    let node = crossed(&rig, &mut mount);
     let root = rig.directory(31).0;
     for mask in [None, Some(0), Some(AccessMask::EXECUTE)] {
         for kind in [1, 3, 91] {

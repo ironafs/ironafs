@@ -30,6 +30,8 @@ use crate::{
     model::{ENDPOINTS, FILE, LOCATION, ModelLink, VOLUME},
 };
 
+use super::mode::{Mode, Ordinary, Selection};
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -123,38 +125,36 @@ pub(super) fn start<'a, 'owner, D: Datagram>(
     second: Option<&'a [u8]>,
     random: &'a dyn Rng,
 ) -> Result<Runner<'a, 'owner, D>, VfsError> {
-    start_with_cancel(
-        owner,
-        config,
-        MountRoutes::Fresh(second),
-        random,
-        Arc::new(Never),
-    )
+    start_with_cancel::<Ordinary, D>(owner, config, (second, &[]), random, Arc::new(Never))
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum MountRoutes<'a, 'owner> {
-    Fresh(Option<&'a [u8]>),
-    Kept(&'owner [&'owner str]),
-}
-
-pub(super) fn start_with_cancel<'a, 'owner, D: Datagram>(
+pub(super) fn start_with_cancel<'a, 'owner, M: Selection, D: Datagram>(
     owner: &'a mut Owner<'owner, D>,
     config: MountConfig<'a>,
-    routes: MountRoutes<'a, 'owner>,
+    (second, names): (Option<&'a [u8]>, &'owner [&'owner str]),
     random: &'a dyn Rng,
     cancel: ironafs_time::WatchRef,
 ) -> Result<Runner<'a, 'owner, D>, VfsError> {
     let mint = Mint::new();
-    match routes {
-        MountRoutes::Fresh(Some(second)) => {
+    match (M::MODE, second) {
+        (Mode::Ordinary, Some(second)) => {
             MountRunner::start_two_volumes(owner, config, second, mint, random, cancel)
         }
-        MountRoutes::Fresh(None) => MountRunner::start(owner, config, mint, random, cancel),
+        (Mode::Ordinary, None) => MountRunner::start(owner, config, mint, random, cancel),
         // This process has one owner and one canonical configured cell.
-        MountRoutes::Kept(names) => {
+        (Mode::Routes, _) => {
             MountRunner::start_routes(owner, config, names, (1, 1), mint, random, cancel)
         }
+        (Mode::Combined, None) => MountRunner::start_combined(
+            owner,
+            config,
+            names.try_into().map_err(|_| VfsError::OutOfRange)?,
+            (1, 1),
+            mint,
+            random,
+            cancel,
+        ),
+        (Mode::Combined, Some(_)) => Err(VfsError::OutOfRange),
     }
     .map(|mount| Runner {
         mount,

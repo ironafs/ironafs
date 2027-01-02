@@ -543,16 +543,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
             Classification::Refused,
         )?;
     }
-    for ((file, definition), sibling) in [(pr, main), (main, pr)] {
-        let prior = without_route_cases(definition)?;
-        check(
-            output,
-            "kept-route cases and executable are required in candidate CI",
-            &inspect(&[(file, &prior), sibling])?,
-            Some("unreviewed workflow definition"),
-            Classification::Refused,
-        )?;
-    }
+    check_mount_case_pins(output, pr, main)?;
     for (name, route, expected) in ROUTES {
         check(
             output,
@@ -676,9 +667,62 @@ pub(super) const ROUTE_BUILD: &str = r#"          routes_program=$(cargo build -
 pub(super) const ROUTE_INSTALL: &str = r#"            install -m 0755 "$routes_program" "$fixture/ironafs-rx-mount-routes"
 "#;
 
+pub(super) const COMBINED_CASE: &str = "
+            lab_shutdown::combined_outside_unmount_succeeds_and_signal_fails";
+pub(super) const COMBINED_BUILD: &str = r#"          combined_program=$(cargo build --offline -j 3 -p ironafs-rx-lab --bin ironafs-rx-mount-combined --target "$TARGET" --locked --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "ironafs-rx-mount-combined" and item.get("executable"):
+                  print(item["executable"])')
+          test -x "$combined_program"
+"#;
+pub(super) const COMBINED_INSTALL: &str = r#"            install -m 0755 "$combined_program" "$fixture/ironafs-rx-mount-combined"
+"#;
+
+fn check_mount_case_pins(
+    output: &mut impl Write,
+    pr: (&str, &str),
+    main: (&str, &str),
+) -> Result<(), Error> {
+    for ((file, definition), sibling) in [(pr, main), (main, pr)] {
+        for (name, prior) in [
+            (
+                "combined case and executable",
+                without_combined_case(definition)?,
+            ),
+            (
+                "kept-route cases and executable",
+                without_route_cases(definition)?,
+            ),
+        ] {
+            check(
+                output,
+                name,
+                &inspect(&[(file, &prior), sibling])?,
+                Some("unreviewed workflow definition"),
+                Classification::Refused,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Recovers the workflow before the combined case.
+pub(super) fn without_combined_case(source: &str) -> Result<String, Error> {
+    let source = replace("combined shutdown case", source, COMBINED_CASE, "")?;
+    let source = replace("combined executable build", &source, COMBINED_BUILD, "")?;
+    replace("combined fixture executable", &source, COMBINED_INSTALL, "")
+}
+
 /// Recovers the previously pinned workflows before the kept-route cases.
 pub(super) fn without_route_cases(source: &str) -> Result<String, Error> {
-    let source = replace("kept-route cases", source, ROUTE_CASES, "")?;
+    let source = replace(
+        "kept-route cases",
+        &without_combined_case(source)?,
+        ROUTE_CASES,
+        "",
+    )?;
     let source = replace("kept-route build", &source, ROUTE_BUILD, "")?;
     replace("kept-route fixture executable", &source, ROUTE_INSTALL, "")
 }

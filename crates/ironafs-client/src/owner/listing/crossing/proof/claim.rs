@@ -4,19 +4,19 @@
 //! Consume the proof in the order in which the request can make decisions.
 
 use ironafs_proto::{
-    ObjectKind,
+    Decision, ObjectKind,
     fs::{FileAssembly, Status, StatusRecord},
 };
 
 use super::super::super::{invalid_link_target, known_status, link_status, require_kind};
 use super::super::{
     CrossingClaim, CrossingOperation, PublishError, Server, address_route, check_attributes,
-    directory_plan, root_directory, selected_child,
+    directory_plan, root_directory, routes::LocationDifference, selected_child,
 };
 use super::{
     Contents, Edge, EdgeProof, Evidence, FetchPlan, FileId, FileObservation, Ledger, ListingError,
-    Location, MountText, Names, Observation, Operation, Peer, Ticket, VolumeSlot, agreement,
-    require_grant,
+    Location, MountText, Names, Observation, Operation, Origin, Peer, Ticket, VolumeSlot,
+    agreement, require_grant,
 };
 
 enum Failure {
@@ -53,7 +53,7 @@ impl Ledger {
                 .zip(tickets)
                 .all(|(observation, ticket)| {
                     observation.ticket.binds(ticket)
-                        && (!self.trial || observation.ticket.same_send(ticket))
+                        && (!self.uses_routes() || observation.ticket.same_send(ticket))
                 })
         {
             return Err(PublishError::Stale);
@@ -113,6 +113,28 @@ impl<'a> Claim<'a> {
     }
 
     fn replay(&mut self, binding_root: FileId, replay: &[Edge]) -> Checked<()> {
+        if matches!(
+            self.ledger.origin,
+            Origin::KeptStart(_) | Origin::KeptPage(_)
+        ) {
+            return if replay.is_empty()
+                && matches!(
+                    (self.ledger.origin, self.expected.decision.operation),
+                    (Origin::KeptStart(_), CrossingOperation::ReadDirectory(None))
+                        | (Origin::KeptPage(_), CrossingOperation::KeptDirectory(_))
+                ) {
+                Ok(())
+            } else {
+                Err(Failure::Stale)
+            };
+        }
+        if self.ledger.origin == Origin::KeptName(None) {
+            return if replay.is_empty() {
+                Err(ListingError::NameAbsent.into())
+            } else {
+                Err(Failure::Stale)
+            };
+        }
         self.qualify(VolumeSlot::Binding, Some(binding_root))?;
         for recorded in replay {
             self.edge(recorded.holder, Some(recorded))?;
@@ -121,7 +143,11 @@ impl<'a> Claim<'a> {
             return Err(Failure::Stale);
         }
         self.started_operation = true;
-        if self.expected.decision.operation == CrossingOperation::Lookup {
+        if let Origin::KeptName(Some(child)) = self.ledger.origin {
+            let (file, _) = self.status(child, Operation::ReadDirectory, true)?;
+            check_attributes(known_status(file.record, false)?.status)?;
+            Ok(())
+        } else if self.expected.decision.operation == CrossingOperation::Lookup {
             self.edge(self.expected.decision.file, None)
         } else {
             self.operation()
@@ -149,7 +175,15 @@ impl<'a> Claim<'a> {
             }
             self.choices += 1;
             if let super::super::routes::Source::Borrowed(result) = choice.source {
-                self.finished = matches!(result, Err(ironafs_cache::routes::IdentityRefusal::Open));
+                if let Some(difference) = self.ledger.retired {
+                    if result.err().map(LocationDifference::Identity) != Some(difference) {
+                        return Err(Failure::Stale);
+                    }
+                    self.finished = ctx.handle.is_some();
+                } else {
+                    self.finished =
+                        matches!(result, Err(ironafs_cache::routes::IdentityRefusal::Open));
+                }
                 let pick = result.map_err(|_| ListingError::VolumeMismatch)?;
                 *slot.get_mut(&mut self.locations) = Some(pick.location);
                 return Ok(pick.location);
@@ -161,7 +195,15 @@ impl<'a> Claim<'a> {
             return Err(Failure::Stale);
         };
         let context = proof.context;
-        let (route, finished) = context.route(proof.entry, self.ledger.trial);
+        let (route, finished) = if let Some(retired) = self.ledger.retired {
+            let difference = context.location_difference(proof.entry, &self.ledger.opens);
+            if (retired != LocationDifference::Words).then_some(retired) != difference {
+                return Err(Failure::Stale);
+            }
+            (Err(ListingError::VolumeMismatch), context.handle.is_some())
+        } else {
+            context.route(proof.entry, self.ledger.uses_routes())
+        };
         if context.slot != slot
             || context.expected != expected
             || context.binding != *VolumeSlot::Binding.get(&self.locations)
@@ -246,12 +288,20 @@ impl<'a> Claim<'a> {
         Ok((file, ticket))
     }
 
-    fn status(&mut self, fid: FileId) -> Checked<(&'a FileObservation, &'a Ticket)> {
+    fn status(
+        &mut self,
+        fid: FileId,
+        operation: Operation,
+        compare: bool,
+    ) -> Checked<(&'a FileObservation, &'a Ticket)> {
         let (file, ticket) = self.file(fid)?;
         if file.data.is_some() || ticket.planned_from.is_some() {
             return Err(Failure::Stale);
         }
-        Self::agreed(file)?;
+        self.check_observation(file, ticket, operation)?;
+        if compare {
+            Self::agreed(file)?;
+        }
         Ok((file, ticket))
     }
 
@@ -260,6 +310,7 @@ impl<'a> Claim<'a> {
         fid: FileId,
         planning: &Ticket,
         plan: FetchPlan,
+        operation: Operation,
     ) -> Checked<&'a FileObservation> {
         let (file, ticket) = self.file(fid)?;
         let fetch = file.data.as_ref().ok_or(Failure::Stale)?;
@@ -272,8 +323,52 @@ impl<'a> Claim<'a> {
         {
             return Err(Failure::Stale);
         }
+        self.check_observation(file, ticket, operation)?;
         fetch.verdict.map_err(ListingError::from)?;
         Ok(file)
+    }
+
+    fn check_observation(
+        &mut self,
+        file: &FileObservation,
+        ticket: &Ticket,
+        operation: Operation,
+    ) -> Checked<()> {
+        use ironafs_cache::directory::ObservationUse;
+
+        let required = self.ledger.combined() && file.can_observe();
+        match file.observed {
+            None if !required => Ok(()),
+            Some((held, verdict))
+                if required && held == operation && ticket.file_fence().is_some() =>
+            {
+                if verdict == ObservationUse::Retire {
+                    self.finished = self.expected.handle.is_some();
+                    return Err(ListingError::VolumeMismatch.into());
+                }
+                let grant = file.listing_decision(operation);
+                let opening = self.next.checked_sub(1).is_some_and(|index| {
+                    self.ledger.opening_directory_at(index, file.fid).is_some()
+                });
+                let denied = self.ledger.origin == Origin::Server
+                    && (grant == Decision::Denied
+                        || (opening || file.whole_directory()) && grant != Decision::Granted);
+                match verdict {
+                    ObservationUse::Reject(_)
+                        if matches!(
+                            self.ledger.kind,
+                            Some(CrossingOperation::KeptDirectory(_))
+                        ) =>
+                    {
+                        Ok(())
+                    }
+                    ObservationUse::Reject(ironafs_vfs::VfsError::Access) if denied => Ok(()),
+                    ObservationUse::Proceed | ObservationUse::FreshOnly if !denied => Ok(()),
+                    _ => Err(Failure::Stale),
+                }
+            }
+            _ => Err(Failure::Stale),
+        }
     }
 
     fn agreed(file: &FileObservation) -> Checked<()> {
@@ -297,12 +392,28 @@ impl<'a> Claim<'a> {
         operation: Operation,
         replay: bool,
     ) -> Checked<(Status, usize)> {
-        let (holder, planning) = self.status(fid)?;
-        let (_, plan) = directory_plan(holder.record, replay, self.ledger.single())?;
+        let (holder, planning) = self.status(fid, operation, !self.ledger.combined())?;
+        let (status, plan) = directory_plan(
+            holder.record,
+            replay,
+            self.ledger.single(),
+            matches!(self.ledger.kind, Some(CrossingOperation::KeptDirectory(_))),
+        )?;
         Self::grant(holder, operation, false)?;
-        let contents = self.fetch(fid, planning, plan)?;
-        Self::agreed(contents)?;
-        Self::grant(contents, operation, true)?;
+        if self.ledger.combined() && status.status.grants().decision(operation) == Decision::Granted
+        {
+            Self::agreed(holder)?;
+            self.ledger.check_file_revalidation(holder)?;
+        }
+        let contents = self.fetch(fid, planning, plan, operation)?;
+        if self.ledger.combined() {
+            Self::grant(contents, operation, true)?;
+            Self::agreed(contents)?;
+            self.ledger.check_file_revalidation(contents)?;
+        } else {
+            Self::agreed(contents)?;
+            Self::grant(contents, operation, true)?;
+        }
         match contents.contents {
             Some(Ok(Contents::Directory(count))) => {
                 Ok((known_status(contents.record, false)?.status, count))
@@ -350,7 +461,7 @@ impl<'a> Claim<'a> {
             return Err(Failure::Stale);
         }
         let point = selected_child(selected, recorded.map(|edge| edge.point))?;
-        let (point_status, planning) = self.status(point)?;
+        let (point_status, planning) = self.status(point, Operation::ReadDirectory, true)?;
         let status = known_status(point_status.record, replay)?;
         if !self.ledger.follows(status.status) {
             return if replay {
@@ -365,7 +476,7 @@ impl<'a> Claim<'a> {
         let plan = FetchPlan::for_mount_text(status).map_err(ListingError::Plan)?;
         Self::grant(point_status, Operation::ReadMountText, false)?;
         let text_index = self.next;
-        let text = self.fetch(point, planning, plan)?;
+        let text = self.fetch(point, planning, plan, Operation::ReadMountText)?;
         Self::agreed(text)?;
         Self::grant(text, Operation::ReadMountText, false)?;
         let Some((index, decision)) = &edge.text else {
@@ -392,7 +503,7 @@ impl<'a> Claim<'a> {
             return Err(Failure::Stale);
         }
         self.slot = target;
-        let (root_status, _) = self.status(root)?;
+        let (root_status, _) = self.status(root, Operation::ReadDirectory, true)?;
         let status = root_directory(root_status.record, replay)?;
         if edge.completed != Some((point, target, root)) {
             return Err(Failure::Stale);
@@ -403,11 +514,14 @@ impl<'a> Claim<'a> {
     fn operation(&mut self) -> Checked<()> {
         let fid = self.expected.decision.file;
         let operation = self.expected.decision.operation;
-        if let CrossingOperation::ReadDirectory(_) = operation {
+        if matches!(
+            operation,
+            CrossingOperation::ReadDirectory(_) | CrossingOperation::KeptDirectory(_)
+        ) {
             let (status, count) = self.directory(fid, Operation::ReadDirectory, false)?;
             return Ok(operation.directory_decision(status, count)?);
         }
-        let (file, planning) = self.status(fid)?;
+        let (file, planning) = self.status(fid, Operation::ReadDirectory, true)?;
         let status = known_status(file.record, false)?;
         match operation {
             CrossingOperation::Status
@@ -426,7 +540,12 @@ impl<'a> Claim<'a> {
                 let plans = FileAssembly::range_plans(status, offset, length)
                     .map_err(ListingError::Plan)?;
                 for plan in plans {
-                    let fetched = self.fetch(fid, planning, plan.map_err(ListingError::from)?)?;
+                    let fetched = self.fetch(
+                        fid,
+                        planning,
+                        plan.map_err(ListingError::from)?,
+                        Operation::Read,
+                    )?;
                     Self::agreed(fetched)?;
                 }
                 if self.expected.opening {
@@ -437,7 +556,7 @@ impl<'a> Claim<'a> {
             CrossingOperation::Link => {
                 link_status(status)?;
                 let plan = FetchPlan::for_symbolic_link(status).map_err(ListingError::from)?;
-                let fetched = self.fetch(fid, planning, plan)?;
+                let fetched = self.fetch(fid, planning, plan, Operation::ReadLink)?;
                 match fetched.contents {
                     Some(Ok(Contents::Link)) => Self::agreed(fetched),
                     Some(Err(ListingError::Protocol(error)))
@@ -448,7 +567,9 @@ impl<'a> Claim<'a> {
                     _ => Err(Failure::Stale),
                 }
             }
-            CrossingOperation::Lookup | CrossingOperation::ReadDirectory(_) => Err(Failure::Stale),
+            CrossingOperation::Lookup
+            | CrossingOperation::ReadDirectory(_)
+            | CrossingOperation::KeptDirectory(_) => Err(Failure::Stale),
         }
     }
 }

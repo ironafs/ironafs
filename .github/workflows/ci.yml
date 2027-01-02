@@ -592,6 +592,13 @@ jobs:
               if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "ironafs-rx-mount-routes" and item.get("executable"):
                   print(item["executable"])')
           test -x "$routes_program"
+          combined_program=$(cargo build --offline -j 3 -p ironafs-rx-lab --bin ironafs-rx-mount-combined --target "$TARGET" --locked --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "ironafs-rx-mount-combined" and item.get("executable"):
+                  print(item["executable"])')
+          test -x "$combined_program"
           socket_child=$(cargo build --offline -j 3 -p ironafs-rx-lab --example mount-socket-child --target "$TARGET" --locked --message-format json \
             | python3 -c 'import json, sys
           for line in sys.stdin:
@@ -637,6 +644,7 @@ jobs:
             lab::cold_and_repeat_listing_count_calls_through_both_programs
             lab_shutdown::kept_routes_outside_unmount_succeeds_and_signal_fails
             withdrawal::kept_routes_serve_the_request_after_a_withdrawn_device_read
+            lab_shutdown::combined_outside_unmount_succeeds_and_signal_fails
             crossing::crossed_model_lists_reads_and_keeps_links
             crossing::crossed_entrances_keep_linux_parents
             crossing::both_locations_precede_roots_and_replacements_are_requalified
@@ -693,6 +701,7 @@ jobs:
             install -m 0755 "$binary" "$fixture/lab-tests"
             install -m 0755 "$mount_program" "$fixture/ironafs-rx-mount"
             install -m 0755 "$routes_program" "$fixture/ironafs-rx-mount-routes"
+            install -m 0755 "$combined_program" "$fixture/ironafs-rx-mount-combined"
             install -m 0755 "$socket_child" "$fixture/mount-socket-child"
             output=$(sudo -n timeout --signal=KILL 600s unshare --mount --propagation private --pid --fork --kill-child --mount-proc -- \
               setpriv --bounding-set=-all,+sys_admin,+dac_override,+setuid,+setgid,+setpcap,+kill"$namespace_cap" \

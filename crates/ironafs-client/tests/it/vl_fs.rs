@@ -10,7 +10,8 @@ use std::{net::Ipv4Addr, sync::Arc};
 
 use ironafs_proto::ServerUuid;
 use ironafs_rx::Peer;
-use ironafs_test_support::{Flag, wire::read_fixture};
+use ironafs_test_support::Flag;
+pub(crate) use ironafs_test_support::wire::proto_fixture as capture;
 
 use super::client::ListingRequest;
 pub(crate) use super::script::FILE;
@@ -31,9 +32,6 @@ pub(crate) struct Frames {
 
 impl Frames {
     pub(crate) fn new(shape: usize) -> Self {
-        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../ironafs-proto/tests/fixtures");
-        let capture = |name: &str| read_fixture(&directory, name);
         let (file, name, volume): (_, &[_], u32) = match shape {
             0 | 1 => ("vl-entry-rw-only.reply.hex", b"vol.only1", VOLUME),
             2 => ("vl-entry-2-sites.reply.hex", b"vol.demo", 0x2000_0000),
@@ -135,6 +133,30 @@ pub(crate) fn queue_body(
     }
 }
 
+pub(crate) fn queue_abort(
+    script: &Script,
+    call: u32,
+    (peer, service, connection): (Peer, u16, u32),
+    code: i32,
+) {
+    script.read_at(
+        peer,
+        LOCAL,
+        false,
+        abort_packet(connection, call, service, code),
+    );
+}
+
+pub(crate) fn abort_packet(connection: u32, call: u32, service: u16, code: i32) -> Vec<u8> {
+    packet(
+        [42, connection, call, 0, 1],
+        4,
+        0,
+        service,
+        &code.to_be_bytes(),
+    )
+}
+
 pub(crate) fn endpoint(step: usize) -> (Peer, u16, u32) {
     if step < 2 {
         (Peer((VL, 7003).into()), 52, 4)
@@ -148,16 +170,18 @@ pub(crate) fn patch(bytes: &mut [u8], at: usize, value: u32) {
 }
 
 pub(crate) fn one_reply() -> Vec<u8> {
-    let mixed = read_fixture(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-proto/tests/fixtures"),
-        "fs/fs-inline-bulk-mixed.reply.hex",
-    );
+    bulk_reply(1)
+}
+
+pub(crate) fn bulk_reply(count: usize) -> Vec<u8> {
+    let mixed = capture("fs/fs-inline-bulk-mixed.reply.hex");
+    let word = u32::try_from(count).unwrap().to_be_bytes();
     [
-        1_u32.to_be_bytes().as_slice(),
-        &mixed[4..88],
-        &1_u32.to_be_bytes(),
-        &mixed[260..272],
-        &mixed[296..320],
+        word.to_vec(),
+        mixed[4..88].repeat(count),
+        word.to_vec(),
+        mixed[260..272].repeat(count),
+        mixed[296..320].to_vec(),
     ]
     .concat()
 }
@@ -172,6 +196,13 @@ pub(crate) fn requests_on_wire(script: &Script) -> Vec<(Vec<u8>, Peer)> {
         .into_iter()
         .zip(script.destinations())
         .filter(|(bytes, _)| bytes[20] == 1 && bytes[21] == 5)
+        .collect()
+}
+
+pub(crate) fn procedures_on_wire(script: &Script) -> Vec<u32> {
+    requests_on_wire(script)
+        .iter()
+        .map(|(packet, _)| u32::from_be_bytes(packet[28..32].try_into().unwrap()))
         .collect()
 }
 

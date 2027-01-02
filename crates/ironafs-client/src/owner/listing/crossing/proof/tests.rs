@@ -8,7 +8,7 @@ use ironafs_proto::DataVersion;
 use super::*;
 use crate::owner::calls::tests::CancelOnSample;
 use crate::owner::listing::crossing::{
-    CrossingCheck, CrossingClaim, CrossingDecision, CrossingInput,
+    CrossingCheck, CrossingClaim, CrossingDecision, CrossingInput, DisposalFlag,
 };
 use crate::{
     Close, HeldReply, MountConfig, MountRequest, MountRunner, Owner, PublishError, Server,
@@ -29,18 +29,14 @@ use std::{
     },
 };
 
-use crate::owner::listing::prepared::{fixture, kind_retirement_fault, script};
+use crate::owner::prepared::{
+    crossing_entries, fixture, kind_retirement_fault, queue_location, queue_start, script,
+};
 
 use fixture::{Frames, VOLUME, data_body, endpoint, inputs, patch, queue_body, status_body};
 use script::{Draw, Script, Time, cell, owner_with_budget};
 
-use fixture::crossing::{SECOND, second_entry};
-
-fn crossing_entries(frames: &Frames) -> [Vec<u8>; 2] {
-    let mut binding = frames.replies[0].clone();
-    patch(&mut binding, 996, VOLUME + 1);
-    [binding, second_entry(frames, VOLUME + 2)]
-}
+use fixture::crossing::SECOND;
 
 fn prepared(verify: impl FnOnce(&mut Owner<'_, Script>, CrossingCheck)) {
     prepared_case(false, |owner, check, _| verify(owner, check));
@@ -134,13 +130,9 @@ fn prepared_operation(
     let outcome = owner.prepare_crossing(
         &request,
         CrossingInput {
-            second: SECOND,
-            binding_root: root,
             file,
-            operation,
             replay,
-            opening: false,
-            handle: None,
+            ..crossing_input(root, operation, SECOND)
         },
         |owner, read| {
             if let CrossingOperation::Read { offset, length } = operation {
@@ -241,24 +233,7 @@ fn range_claim_binds_each_exact_span_to_its_plan_call_count_ticket_and_volume() 
                 }
                 _ => (),
             }
-            let deadline = check.deadline;
-            let result = owner.check_crossing(
-                check,
-                (deadline, &mut false),
-                (b"vol.only1", b"vol.only2"),
-                fixture::FILE,
-                &CrossingClaim {
-                    decision: CrossingDecision {
-                        file: range_file(),
-                        operation,
-                        outcome: answer,
-                        component: None,
-                    },
-                    opening: false,
-                    handle: None,
-                },
-                || Ok(()),
-            );
+            let result = claim_status(owner, check, range_file(), operation, answer);
             assert_eq!(
                 result,
                 if change == "none" {
@@ -284,23 +259,12 @@ fn continuation_claim_checks_the_fresh_directory_version_and_count() {
             CrossingOperation::ReadDirectory(Some(snapshot)),
             0,
             |owner, check, answer| {
-                let deadline = check.deadline;
-                let result = owner.check_crossing(
+                let result = claim_status(
+                    owner,
                     check,
-                    (deadline, &mut false),
-                    (b"vol.only1", b"vol.only2"),
-                    fixture::FILE,
-                    &CrossingClaim {
-                        decision: CrossingDecision {
-                            file: super::super::volume_root(VolumeId(VOLUME)),
-                            operation: CrossingOperation::ReadDirectory(Some(snapshot)),
-                            outcome: expected,
-                            component: None,
-                        },
-                        opening: false,
-                        handle: None,
-                    },
-                    || Ok(()),
+                    super::super::volume_root(VolumeId(VOLUME)),
+                    CrossingOperation::ReadDirectory(Some(snapshot)),
+                    expected,
                 );
                 assert_eq!(answer, expected, "{snapshot:?}");
                 assert_eq!(result, Ok(()), "{snapshot:?}");
@@ -311,6 +275,50 @@ fn continuation_claim_checks_the_fresh_directory_version_and_count() {
 
 fn claim(owner: &mut Owner<'_, Script>, check: CrossingCheck) -> Result<(), PublishError> {
     claim_with(owner, check, false, None, Ok(()))
+}
+
+#[test]
+fn combined_replay_requires_the_checked_observation_of_the_last_reply() {
+    use ironafs_cache::directory::ObservationUse;
+
+    for change in ["none", "missing", "invented refusal"] {
+        prepared(|owner, mut check| {
+            check.ledger.qualification = Qualification::Combined;
+            for entry in &mut check.ledger.observations {
+                if let Evidence::File(file) = &mut entry.evidence {
+                    let operation = match (file.grant, file.data.is_some()) {
+                        (Some((Operation::Lookup, ..)), _) => Operation::Lookup,
+                        (Some((Operation::ReadMountText, ..)), true) => Operation::ReadMountText,
+                        _ => Operation::ReadDirectory,
+                    };
+                    file.observed = Some((operation, ObservationUse::Proceed));
+                }
+            }
+            if change != "none" {
+                let Evidence::File(file) =
+                    &mut check.ledger.observations.last_mut().unwrap().evidence
+                else {
+                    panic!("expected the final directory fetch");
+                };
+                file.observed = if change == "missing" {
+                    None
+                } else {
+                    Some((
+                        Operation::ReadDirectory,
+                        ObservationUse::Reject(VfsError::Access),
+                    ))
+                };
+            }
+            assert_eq!(
+                claim(owner, check),
+                if change == "none" {
+                    Ok(())
+                } else {
+                    Err(PublishError::Stale)
+                }
+            );
+        });
+    }
 }
 
 #[test]
@@ -454,35 +462,13 @@ fn attribute_status_claim_refuses_no_execute_link_and_bad_mtime() {
         let operation = CrossingOperation::Status;
         let outcome = owner.prepare_crossing(
             &request,
-            CrossingInput {
-                second: b"vol.only2",
-                binding_root: root,
-                file: root,
-                operation,
-                replay: Vec::new(),
-                opening: false,
-                handle: None,
-            },
+            crossing_input(root, operation, b"vol.only2"),
             |owner, read| read.mount_status(owner, root, CrossingOperation::Status),
         );
         let actual = outcome.answer.map(|_| ());
-        let claim = owner.check_crossing(
-            outcome.check.unwrap(),
-            (request.deadline, &mut false),
-            (b"vol.only1", b"vol.only2"),
-            fixture::FILE,
-            &CrossingClaim {
-                decision: CrossingDecision {
-                    file: root,
-                    operation,
-                    outcome: expected,
-                    component: None,
-                },
-                opening: false,
-                handle: None,
-            },
-            || Ok(()),
-        );
+        let check = outcome.check.unwrap();
+        assert_eq!(check.deadline, request.deadline);
+        let claim = claim_status(&mut owner, check, root, operation, expected);
         if actual != expected || claim != Ok(()) {
             wrong.push((kind, word, actual, claim));
         }
@@ -602,6 +588,22 @@ fn final_status(
     file
 }
 
+fn crossing_input(root: FileId, operation: CrossingOperation, second: &[u8]) -> CrossingInput<'_> {
+    CrossingInput {
+        second,
+        binding_root: root,
+        file: root,
+        operation,
+        replay: Vec::new(),
+        name: None,
+        opening: false,
+        prospective_open: None,
+        page_handle: None,
+        handle: None,
+        tables: None,
+    }
+}
+
 fn claim_status(
     owner: &mut Owner<'_, Script>,
     check: CrossingCheck,
@@ -609,14 +611,32 @@ fn claim_status(
     operation: CrossingOperation,
     outcome: Result<(), ListingError>,
 ) -> Result<(), PublishError> {
+    let second = if owner.single_trial() {
+        &[][..]
+    } else {
+        SECOND
+    };
+    claim_result(
+        owner,
+        check,
+        (file, operation, outcome),
+        (false, None),
+        second,
+    )
+}
+
+fn claim_result(
+    owner: &mut Owner<'_, Script>,
+    check: CrossingCheck,
+    (file, operation, outcome): (FileId, CrossingOperation, Result<(), ListingError>),
+    (opening, handle): (bool, Option<super::super::Locations>),
+    second: &[u8],
+) -> Result<(), PublishError> {
     let deadline = check.deadline;
     owner.check_crossing(
         check,
         (deadline, &mut false),
-        (
-            b"vol.only1",
-            if owner.single_trial() { &[] } else { SECOND },
-        ),
+        (b"vol.only1", second),
         fixture::FILE,
         &CrossingClaim {
             decision: CrossingDecision {
@@ -625,10 +645,10 @@ fn claim_status(
                 outcome,
                 component: None,
             },
-            opening: false,
-            handle: None,
+            opening,
+            handle,
         },
-        || Ok(()),
+        || Ok(None),
     )
 }
 
@@ -895,20 +915,6 @@ fn arrival(mount: &mut MountRunner<'_, '_, Script>, id: u64) -> (Envelope, Calle
         env,
         mount.attest(Attestation::FuseUid { uid: 1000 }).unwrap(),
     )
-}
-
-fn queue_start(io: &Script, frames: &Frames, count: usize, root_status: &[u8]) {
-    for (call, entry) in [1, 3].into_iter().zip(crossing_entries(frames)).take(count) {
-        queue_location(io, frames, &entry, call);
-    }
-    for call in [1, 2].into_iter().take(count) {
-        queue_body(io, call, endpoint(2), root_status);
-    }
-}
-
-fn queue_location(io: &Script, frames: &Frames, entry: &[u8], call: u32) {
-    queue_body(io, call, endpoint(0), entry);
-    queue_body(io, call + 1, endpoint(0), &frames.replies[1]);
 }
 
 fn queue_crossing_selection(
@@ -1254,24 +1260,13 @@ fn claim_with(
     handle: Option<super::super::Locations>,
     outcome: Result<(), ListingError>,
 ) -> Result<(), PublishError> {
-    let deadline = check.deadline;
     let file = super::super::volume_root(VolumeId(VOLUME));
-    owner.check_crossing(
+    claim_result(
+        owner,
         check,
-        (deadline, &mut false),
-        (b"vol.only1", b"vol.only2"),
-        fixture::FILE,
-        &CrossingClaim {
-            decision: CrossingDecision {
-                file,
-                operation: CrossingOperation::ReadDirectory(None),
-                outcome,
-                component: None,
-            },
-            opening,
-            handle,
-        },
-        || Ok(()),
+        (file, CrossingOperation::ReadDirectory(None), outcome),
+        (opening, handle),
+        SECOND,
     )
 }
 
@@ -1545,22 +1540,34 @@ fn earlier_tickets_are_checked_before_call_and_fetch_decoding() {
                 let plan = file.data.as_ref().unwrap().plan;
                 let (contents, _) = fixture::crossing::full_holder(&frames);
                 queue_body(&owner.io, 163, endpoint(2), &contents);
-                let mut result = owner
-                    .fetch(crate::Call {
-                        connection: check.tickets[2].connection(),
-                        server: Server::File,
-                        bytes: &plan.encode().unwrap(),
-                        request_cap: 64,
-                        reply_cap: usize::try_from(plan.reply_cap()).unwrap(),
-                        deadline: request.deadline,
-                        cancel: request.cancel.clone(),
-                        planning: None,
-                    })
+                let (mut result, _) = owner
+                    .fetch_with_link(
+                        crate::Call {
+                            connection: check.tickets[2].connection(),
+                            server: Server::File,
+                            bytes: &plan.encode().unwrap(),
+                            request_cap: 64,
+                            reply_cap: usize::try_from(plan.reply_cap()).unwrap(),
+                            deadline: request.deadline,
+                            cancel: request.cancel.clone(),
+                            planning: None,
+                        },
+                        None,
+                        super::super::super::ListingFence::Legacy(&[]),
+                        |_| true,
+                    )
                     .unwrap();
                 let writes = owner.io.writes();
                 assert_eq!(
-                    read.decode_crossing_frame(owner, plan, &check.tickets[164], &mut result)
-                        .err(),
+                    read.decode_crossing_frame(
+                        owner,
+                        plan,
+                        &check.tickets[164],
+                        &mut result,
+                        Operation::Read,
+                        None,
+                    )
+                    .err(),
                     Some(ListingError::Publish(PublishError::Stale))
                 );
                 assert_eq!(owner.io.writes(), writes);
@@ -1702,17 +1709,16 @@ fn crossing_checks_reused_root_identity_and_new_root_time_before_returning() {
             let outcome = owner.prepare_crossing(
                 &request,
                 CrossingInput {
-                    second: SECOND,
-                    binding_root: root,
-                    file: root,
-                    operation: if replaying {
-                        CrossingOperation::Status
-                    } else {
-                        CrossingOperation::Lookup
-                    },
                     replay,
-                    opening: false,
-                    handle: None,
+                    ..crossing_input(
+                        root,
+                        if replaying {
+                            CrossingOperation::Status
+                        } else {
+                            CrossingOperation::Lookup
+                        },
+                        SECOND,
+                    )
                 },
                 |owner, read| {
                     if replaying {
@@ -1784,7 +1790,7 @@ fn idle_crossing_check_and_claim_reject_stale_empty_or_receive_loss() {
             let before = socket.writes();
             if startup {
                 assert!(matches!(
-                    owner.claim_crossing(&request, &[ticket]),
+                    owner.claim_crossing::<false>(&request, &[ticket]),
                     Err(ListingError::Publish(PublishError::Stale))
                 ));
             } else {
@@ -1792,6 +1798,7 @@ fn idle_crossing_check_and_claim_reject_stale_empty_or_receive_loss() {
                 assert_eq!(
                     owner.check_crossing(
                         CrossingCheck {
+                            request: None,
                             owner: owner.identity.clone(),
                             sequence: 1,
                             deadline,
@@ -1800,6 +1807,7 @@ fn idle_crossing_check_and_claim_reject_stale_empty_or_receive_loss() {
                             tickets: vec![ticket],
                             replay: vec![],
                             binding_root,
+                            disposed: DisposalFlag::default(),
                         },
                         (deadline, &mut false),
                         (request.volume, SECOND),

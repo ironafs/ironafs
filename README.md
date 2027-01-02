@@ -222,7 +222,10 @@ Tools for building and testing it, not part of the client:
 - `xtask`: the repository's automation (`cargo xtask check` and the checks
   it runs).
 - `ironafs-rx-lab`: the listing and mount programs for the isolated lab, and
-  the model servers they are tested with.
+  the model servers they are tested with. The fixed mount programs are
+  `ironafs-rx-mount`, `ironafs-rx-mount-routes`, and
+  `ironafs-rx-mount-combined`. The combined program's production promise
+  supplier always returns `None`.
 - `ironafs-sim`: the deterministic simulator: its scheduler, trace, replay and
   models of the servers' procedures. No client crate runs in it yet.
 - `ironafs-test-support`: the seeded generators, clocks and random bytes

@@ -25,6 +25,12 @@ use crate::{
 pub(in crate::owner) mod wait_read;
 
 impl Ticket {
+    pub(crate) fn test_location_send(&self) -> Option<(Stamp, Option<(u64, u64)>)> {
+        (self.server == Server::Location)
+            .then_some(self.first_send?)
+            .map(|(stamp, _)| (stamp, self.fileserver_fence))
+    }
+
     pub(crate) fn test_previous_period(&mut self) {
         self.fileserver_fence.as_mut().unwrap().1 -= 1;
     }
@@ -48,6 +54,7 @@ fn file_tickets<const N: usize>(
         planned_from: planned_from.map(CallId),
         fileserver_fence: Some((owner.count, owner.period)),
         first_send: None,
+        accepted_first_send: false,
         deadline,
     });
     (owner, tickets)
@@ -254,6 +261,7 @@ fn publication_requires_both_linked_location_tickets_and_the_selected_route() {
         planned_from: plan.map(CallId),
         fileserver_fence: (server == Server::File).then_some((0, 0)),
         first_send: None,
+        accepted_first_send: false,
         deadline,
     });
     let cancel = Flag::default();
@@ -360,7 +368,7 @@ fn f97_signal_during_deadline_construction_is_an_ordinary_stop() {
     let arrival = site.clock.sample().unwrap();
     stop.fire();
     assert_eq!(
-        owner.clock_wait(&Flag::default(), arrival, (None, None)),
+        owner.clock_wait(&Flag::default(), arrival, (None, None), &[]),
         Err(NotSentCause::Closed)
     );
     assert_eq!(owner.stopped(), Some(crate::OwnerStop::Signal));
@@ -438,20 +446,21 @@ fn live_poll_rechecks_work_on_episode_before_waiting() {
         }
         time.scripted([script::Sample::Exact(now)]);
         time.fail_next_wait();
-        assert_eq!(owner.poll(&Flag::default()), Ok(()), "{entry}");
+        assert_eq!(owner.poll(&Flag::default(), &[]), Ok(()), "{entry}");
         assert_eq!(owner.stopped(), None);
         assert_eq!(owner.suspect_count(), 1);
     }
 }
 
-#[test]
-fn live_clock_wait_faults_on_awake_regression_during_construction() {
-    let site = Site::new();
+fn regressed_wait_owner(
+    site: &Site,
+    stop: Option<std::sync::Arc<Flag>>,
+) -> (crate::Owner<'_, Socket>, Stamp) {
     site.advance(Duration::from_secs(10));
-    let mut owner = site
-        .owner()
-        .with_idle_service(std::sync::Arc::new(Flag::default()))
-        .unwrap();
+    let mut owner = site.owner();
+    if let Some(stop) = stop {
+        owner = owner.with_idle_service(stop).unwrap();
+    }
     let fs = open(&mut owner, Server::File);
     owner
         .begin(site.read(fs, Server::File, Duration::from_secs(4)))
@@ -461,9 +470,17 @@ fn live_clock_wait_faults_on_awake_regression_during_construction() {
     site.clock
         .regress(ironafs_time::ClockKind::Awake, Duration::from_secs(1))
         .unwrap();
+    (owner, arrival)
+}
+
+#[test]
+fn live_clock_wait_faults_on_awake_regression_during_construction() {
+    let site = Site::new();
+    let (mut owner, arrival) =
+        regressed_wait_owner(&site, Some(std::sync::Arc::new(Flag::default())));
 
     assert_eq!(
-        owner.clock_wait(&Flag::default(), arrival, owner.due()),
+        owner.clock_wait(&Flag::default(), arrival, owner.due(), &[]),
         Err(NotSentCause::ClockFailed)
     );
     assert_eq!(owner.stopped(), Some(crate::OwnerStop::ClockFailed));
@@ -472,22 +489,12 @@ fn live_clock_wait_faults_on_awake_regression_during_construction() {
 #[test]
 fn rejected_wait_construction_outranks_the_signal() {
     let site = Site::new();
-    site.advance(Duration::from_secs(10));
     let stop = std::sync::Arc::new(Flag::default());
-    let mut owner = site.owner().with_idle_service(stop.clone()).unwrap();
-    let fs = open(&mut owner, Server::File);
-    owner
-        .begin(site.read(fs, Server::File, Duration::from_secs(4)))
-        .unwrap();
-    owner.turn();
-    let arrival = site.clock.sample().unwrap();
-    site.clock
-        .regress(ironafs_time::ClockKind::Awake, Duration::from_secs(1))
-        .unwrap();
+    let (mut owner, arrival) = regressed_wait_owner(&site, Some(stop.clone()));
     stop.fire();
 
     assert_eq!(
-        owner.clock_wait(&Flag::default(), arrival, owner.due()),
+        owner.clock_wait(&Flag::default(), arrival, owner.due(), &[]),
         Err(NotSentCause::ClockFailed)
     );
     let cause = owner.stopped().unwrap();
@@ -502,20 +509,10 @@ fn rejected_wait_construction_outranks_the_signal() {
 #[test]
 fn rejected_wait_construction_starts_callback_recovery_at_its_stamp() {
     let site = Site::new();
-    site.advance(Duration::from_secs(10));
-    let mut owner = site.owner();
-    let fs = open(&mut owner, Server::File);
-    owner
-        .begin(site.read(fs, Server::File, Duration::from_secs(4)))
-        .unwrap();
-    owner.turn();
-    let arrival = site.clock.sample().unwrap();
-    site.clock
-        .regress(ironafs_time::ClockKind::Awake, Duration::from_secs(1))
-        .unwrap();
+    let (mut owner, arrival) = regressed_wait_owner(&site, None);
 
     assert_eq!(
-        owner.clock_wait(&Flag::default(), arrival, owner.due()),
+        owner.clock_wait(&Flag::default(), arrival, owner.due(), &[]),
         Err(NotSentCause::ClockFailed)
     );
     site.advance(Duration::from_millis(1_100));

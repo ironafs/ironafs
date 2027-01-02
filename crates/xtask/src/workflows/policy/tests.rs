@@ -153,6 +153,7 @@ fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
             "d59c9fcd8b514bbac3cba6318884ffa496edc15b",
         ),
     ] {
+        let combined_parent = self_test::without_combined_case(source).unwrap();
         let routes_parent = self_test::without_route_cases(source).unwrap();
         let start_failure_parent = self_test::without_start_failure_cases(source).unwrap();
         let missing_parent = self_test::without_missing_mount_cases(source).unwrap();
@@ -162,6 +163,7 @@ fn merge_parents_are_reviewed_only_in_their_baseline_roles() {
         let o_nonblock_parent = self_test::without_o_nonblock_abi(&idle_callback_parent).unwrap();
         let mount_parent = self_test::without_poll_mount(&o_nonblock_parent).unwrap();
         for (label, parent) in [
+            ("combined case", &combined_parent),
             ("kept-route cases", &routes_parent),
             ("startup failure cases", &start_failure_parent),
             ("remaining mount cases", &missing_parent),
@@ -297,6 +299,9 @@ fn classify_refuses_changed_mount_test_steps() {
             (crate::workflows::self_test::ROUTE_CASES, ""),
             (crate::workflows::self_test::ROUTE_BUILD, ""),
             (crate::workflows::self_test::ROUTE_INSTALL, ""),
+            (crate::workflows::self_test::COMBINED_CASE, ""),
+            (crate::workflows::self_test::COMBINED_BUILD, ""),
+            (crate::workflows::self_test::COMBINED_INSTALL, ""),
             (crate::workflows::self_test::MISSING_MOUNT_CASES, ""),
             (crate::workflows::self_test::QUIET_MINUTE_LOOP, ""),
         ] {

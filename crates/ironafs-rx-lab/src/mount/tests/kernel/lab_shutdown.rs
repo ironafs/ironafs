@@ -12,8 +12,8 @@ use super::{
         witnessed_pid,
     },
     lab::{
-        ROUTES_PROGRAM, assert_failed_socket_run, lab_program, launch_socket,
-        observe_socket_parent_loss, prove_socket_parent_loss, start_socket,
+        COMBINED_NOTICES, COMBINED_PROGRAM, ROUTES_PROGRAM, assert_failed_socket_run, lab_program,
+        launch_socket, observe_socket_parent_loss, prove_socket_parent_loss, start_socket,
     },
     peers::Peers,
     *,
@@ -601,11 +601,27 @@ fn mount_lab_parent_death_ends_child_after_idle_answer_and_releases_namespace() 
 #[test]
 #[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
 fn kept_routes_outside_unmount_succeeds_and_signal_fails() {
+    fixed_trial_shutdown(
+        ROUTES_PROGRAM,
+        [
+            "mount mode: kept volume routes",
+            "mount mode: kept volume routes (serving child)",
+        ],
+    );
+}
+
+#[test]
+#[ignore = "requires root, loopback UDP, and fixture-owned private Linux mount and PID namespaces"]
+fn combined_outside_unmount_succeeds_and_signal_fails() {
+    fixed_trial_shutdown(COMBINED_PROGRAM, COMBINED_NOTICES);
+}
+
+fn fixed_trial_shutdown(program: &str, [parent_notice, child_notice]: [&str; 2]) {
     let fixture = Fixture::new();
     for signal in [false, true] {
         let peers = Peers::start();
         let mut parent = Some(fixture.spawn(
-            &mut lab_program(&fixture, &peers, IDS, None, ROUTES_PROGRAM),
+            &mut lab_program(&fixture, &peers, IDS, None, program),
             true,
             true,
         ));
@@ -644,12 +660,12 @@ fn kept_routes_outside_unmount_succeeds_and_signal_fails() {
             let mut lines = diagnostic.lines();
             assert_eq!(
                 lines.next(),
-                Some("mount mode: kept volume routes"),
-                "missing parent route mode notice: {output:?}"
+                Some(parent_notice),
+                "missing parent mode notice: {output:?}"
             );
             assert!(
-                lines.any(|line| line == "mount mode: kept volume routes (serving child)"),
-                "missing serving child route mode notice: {output:?}"
+                lines.any(|line| line == child_notice),
+                "missing serving child mode notice: {output:?}"
             );
             assert_no_detach_complaints(
                 &diagnostic,

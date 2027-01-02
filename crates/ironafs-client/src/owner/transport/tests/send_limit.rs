@@ -35,7 +35,7 @@ const PLAN: &[Procedure<'_>] = &[Procedure {
 }];
 
 #[track_caller]
-pub(in crate::owner) fn stopped(run: impl FnOnce(), reason: SendCutoff) {
+pub(crate) fn stopped<T: core::fmt::Debug>(run: impl FnOnce() -> T, reason: SendCutoff) {
     assert_eq!(
         *catch_unwind(AssertUnwindSafe(run))
             .unwrap_err()
@@ -1204,7 +1204,7 @@ fn lab_deadline_construction_checks_its_own_sample_before_returning_or_waiting()
             stopped(
                 || {
                     if poll {
-                        let _ = sampled_owner.poll(flag.as_ref());
+                        let _ = sampled_owner.poll(flag.as_ref(), &[]);
                     } else {
                         let _ = sampled_owner.mount_ingress(
                             ironafs_vfs::RequestId(1),
@@ -1232,7 +1232,7 @@ fn lab_poll_reaches_the_boot_bound_during_suspend_without_advancing_awake_time()
         owner.clock = &clock;
         stopped(
             || {
-                let _ = owner.poll(&ironafs_test_support::Flag::default());
+                let _ = owner.poll(&ironafs_test_support::Flag::default(), &[]);
             },
             reason,
         );
@@ -2328,7 +2328,7 @@ fn idle_receive_boundary_stops_before_consuming_a_ready_resends_reply() {
     owner.tick(batch);
     let reply = crate::owner::tests::reply_to(&owner.io.attempted[0], b"ok");
     owner.io.input.push_back(file_packet(owner.local, reply));
-    assert_eq!(owner.receive_after(batch), Ok(None));
+    assert_eq!(owner.receive_after(batch, &[]), Ok(None));
     assert_eq!(owner.io.input.len(), 1);
     owner.turn();
     assert_eq!(owner.outgoing_counts().request_retransmits, 1);

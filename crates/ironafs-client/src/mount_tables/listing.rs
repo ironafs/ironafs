@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Uncached listing snapshots, cookies and page accounting.
+//! Listing snapshot authority, cookies and page accounting.
 
 #[cfg(test)]
 mod tests;
@@ -16,8 +16,7 @@ const MAX_MARK: u64 = (1 << 47) - 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Snapshot {
     pub(super) mark: u64,
-    pub(super) version: DataVersion,
-    pub(super) count: usize,
+    pub(super) source: Source,
     pub(super) furthest: usize,
 }
 
@@ -38,6 +37,13 @@ impl Snapshot {
     }
 }
 
+/// Authority fixed by an accepted Start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    Fresh { version: DataVersion, count: usize },
+    Kept,
+}
+
 pub(super) struct Marks {
     pub(super) last_mark: u64,
 }
@@ -53,7 +59,7 @@ impl Marks {
         cookie: Cookie,
         version: DataVersion,
         count: usize,
-        entries: impl Iterator<Item = DecodedEntry<'d>>,
+        entries: impl Iterator<Item = Result<DecodedEntry<'d>, VfsError>>,
         budget: ListingBudget,
     ) -> Result<((Listing, Vec<FileId>), PageUpdate), VfsError> {
         let start = Snapshot::position(snapshot, cookie)?;
@@ -63,60 +69,81 @@ impl Marks {
                 .checked_add(1)
                 .filter(|mark| *mark <= MAX_MARK)
                 .ok_or(VfsError::Busy)?;
+            self.last_mark = mark;
             (
                 mark,
                 PageAdvance::Start {
-                    mark,
-                    version,
-                    count,
+                    source: Source::Fresh { version, count },
                 },
             )
         } else {
             let prior = snapshot.ok_or(VfsError::Stale)?;
-            if version != prior.version || count != prior.count {
+            if matches!(prior.source, Source::Fresh { version: old, count: total } if (old, total) != (version, count))
+            {
                 return Err(VfsError::Stale);
             }
             (prior.mark, PageAdvance::Continue { start })
         };
-        let page = build_page(entries, start, mark, budget)?;
+        let page = build_page(entries, count, start, mark, budget)?;
         let offered = page.0.entries().len();
-        if start == 0 {
-            self.last_mark = mark;
-        }
-        Ok((page, PageUpdate { advance, offered }))
+        Ok((
+            page,
+            PageUpdate {
+                mark,
+                advance,
+                offered,
+            },
+        ))
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum PageAdvance {
-    Start {
-        mark: u64,
-        version: DataVersion,
-        count: usize,
-    },
-    Continue {
-        start: usize,
-    },
+    Start { source: Source },
+    Continue { start: usize },
 }
 
 /// A new snapshot or an advance from a previously delivered position.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct PageUpdate {
+    mark: u64,
     advance: PageAdvance,
     pub(super) offered: usize,
 }
 
 impl PageUpdate {
+    /// Checks that the listing exposes exactly the positions being reserved.
+    pub(super) fn matches(&self, listing: &Listing) -> bool {
+        let start = match self.advance {
+            PageAdvance::Start { .. } => 0,
+            PageAdvance::Continue { start } => start,
+        };
+        listing.entries().len() == self.offered
+            && listing.entries().iter().enumerate().all(|(offset, entry)| {
+                start
+                    .checked_add(offset)
+                    .and_then(|index| index.checked_add(1))
+                    .is_some_and(|position| encode_cookie(self.mark, position) == Ok(entry.next))
+            })
+    }
+
+    /// Only a checked original Start can change its proposed authority.
+    pub(super) fn keep(&mut self) -> bool {
+        if let PageAdvance::Start { source } = &mut self.advance {
+            *source = Source::Kept;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Applies an accepted count validated against the number of offered entries.
     pub(super) fn apply(self, snapshot: &mut Option<Snapshot>, delivered: usize) {
         match self.advance {
-            PageAdvance::Start {
-                mark,
-                version,
-                count,
-            } => {
+            PageAdvance::Start { source } => {
                 *snapshot = Some(Snapshot {
-                    mark,
-                    version,
-                    count,
+                    mark: self.mark,
+                    source,
                     furthest: delivered,
                 });
             }
@@ -131,7 +158,8 @@ impl PageUpdate {
 }
 
 fn build_page<'d>(
-    decoded: impl Iterator<Item = DecodedEntry<'d>>,
+    mut decoded: impl Iterator<Item = Result<DecodedEntry<'d>, VfsError>>,
+    count: usize,
     start: usize,
     mark: u64,
     budget: ListingBudget,
@@ -140,9 +168,13 @@ fn build_page<'d>(
     let mut entries = Vec::new();
     let mut ids = Vec::new();
     let mut ended = true;
-    let visible = decoded.filter(|entry| !matches!(entry.name, b"." | b".."));
-    for (index, entry) in visible.enumerate() {
-        let position = index.checked_add(1).ok_or(VfsError::Protocol)?;
+    let mut position = 0;
+    for _ in 0..count {
+        let entry = decoded.next().ok_or(VfsError::Protocol)??;
+        if matches!(entry.name, b"." | b"..") {
+            continue;
+        }
+        position = usize::checked_add(position, 1).ok_or(VfsError::Protocol)?;
         let next = encode_cookie(mark, position)?;
         let name = Name::new(entry.name).map_err(|_| VfsError::Protocol)?;
         if position <= start || !ended {
@@ -162,6 +194,9 @@ fn build_page<'d>(
         remaining = left;
         entries.push(entry);
         ids.push(id);
+    }
+    if decoded.next().is_some() {
+        return Err(VfsError::Protocol);
     }
     Ok((Listing::new(entries, ended)?, ids))
 }

@@ -4,7 +4,7 @@
 //! Live route facts from the direct owner's qualified links.
 
 use ironafs_cache::{
-    proof::{CacheCell, Fence, LinkIdentity},
+    proof::{CacheCell, CacheKey, Fence, LinkIdentity},
     routes::{FileRouteLink, LiveRoute, RouteLink, RouteScope},
 };
 use ironafs_config::{CellName, Protocol};
@@ -17,7 +17,7 @@ use crate::owner::{Admission, OwnerStop, ipv4_peer, peer_identity};
 
 /// Why the direct owner could not supply a route snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RouteSnapshotError {
+pub(in crate::owner) enum RouteSnapshotError {
     /// A stop takes precedence over route evidence.
     Stopped(OwnerStop),
     /// The active call must be settled before checking the links.
@@ -86,7 +86,7 @@ impl<D: Datagram> Owner<'_, D> {
     /// The caller checks stop first. Obtain the stamp only after checking
     /// settings, then read both links and the fence at that same observation.
     /// A caller already holding the send guard can supply its existing stamp.
-    pub(super) fn route_facts(
+    pub(in crate::owner) fn route_facts(
         &mut self,
         sample: impl FnOnce(&mut Self) -> Option<Stamp>,
     ) -> Result<LiveRoute, RouteSnapshotError> {
@@ -104,7 +104,7 @@ impl<D: Datagram> Owner<'_, D> {
         let protocol = match policy.protocol {
             Protocol::Afs3 => 3,
         };
-        let null_profile = u64::from(NullClass.index());
+        let null_profile = CacheKey::protection_code(NullClass.index(), 0, 0);
         let scope = RouteScope {
             context: ContextId(policy.credential.0),
             credential: CredentialGeneration(policy.credential.1),

@@ -293,7 +293,12 @@ fn page_kinds_waits_only_for_handed_work_with_ten_ms_remaining() {
         owner.io.block_next_send = blocked;
 
         assert_eq!(
-            owner.page_kinds(&[FID], &[ticket], request.deadline, &cancel),
+            owner.page_kinds(
+                &[FID],
+                crate::owner::PageEvidence::Server(&[ticket]),
+                request.deadline,
+                &cancel
+            ),
             (vec![None], None)
         );
         assert_eq!(clock.boot().unwrap(), BootInstant::from_nanos(500_000_000));
@@ -341,7 +346,7 @@ fn step1_entry_cancel_returns_before_sampling_or_ticking() {
     let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(5), None);
     cancel.fire();
 
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(clock.samples(), 0);
     assert_eq!(clock.waits(), 0);
     assert_eq!(owner.io.wait_calls, 0);
@@ -350,24 +355,47 @@ fn step1_entry_cancel_returns_before_sampling_or_ticking() {
 
 #[test]
 fn step1_saved_pre_tick_due_reached_returns_without_waiting() {
+    assert_saved_due_returns_without_waiting(false);
+}
+
+#[test]
+fn step1_saved_boot_due_reached_returns_without_waiting() {
+    assert_saved_due_returns_without_waiting(true);
+}
+
+fn assert_saved_due_returns_without_waiting(boot: bool) {
     for paced in [false, true] {
         let site = Site::new();
         let clock = ScriptClock::new(&site.clock);
         let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(60), None);
-        schedule_delayed_ack(&mut owner);
-        clock.reset_counts();
-
-        let now = site.clock.sample().unwrap();
-        let (_, saved_awake) = owner.due();
-        let advance = saved_awake
-            .unwrap()
-            .checked_duration_since(now.awake)
-            .unwrap();
-        assert_eq!(advance, Duration::from_millis(100));
+        let advance = if boot {
+            let base = site.clock.sample().unwrap();
+            // The acceptor's boot wait is earlier than either call due.
+            let _ = owner.acceptor.tick(None);
+            let _ = owner.acceptor.tick(Some(base));
+            clock.reset_counts();
+            let (saved_boot, _) = owner.due();
+            let advance = saved_boot
+                .unwrap()
+                .checked_duration_since(base.boot)
+                .unwrap();
+            assert_eq!(advance, Duration::from_secs(1));
+            advance
+        } else {
+            schedule_delayed_ack(&mut owner);
+            clock.reset_counts();
+            let now = site.clock.sample().unwrap();
+            let (_, saved_awake) = owner.due();
+            let advance = saved_awake
+                .unwrap()
+                .checked_duration_since(now.awake)
+                .unwrap();
+            assert_eq!(advance, Duration::from_millis(100));
+            advance
+        };
         owner.read_wait.pace_next = paced;
         clock.push_sample(SampleStep::Advance(advance));
-
-        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
         assert_eq!(clock.samples(), 1);
         assert_eq!(clock.waits(), 0);
         assert_eq!(owner.io.wait_calls, 0);
@@ -379,38 +407,13 @@ fn step1_saved_pre_tick_due_reached_returns_without_waiting() {
     }
 }
 
-#[test]
-fn step1_saved_boot_due_reached_returns_without_waiting() {
-    for paced in [false, true] {
-        let site = Site::new();
-        let clock = ScriptClock::new(&site.clock);
-        let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(60), None);
-        let base = site.clock.sample().unwrap();
-        // Put the acceptor into its 1 s boot wait so saved_boot is 1 s while
-        // the call's boot deadline (60 s) and awake due (12 s) stay far away.
-        let _ = owner.acceptor.tick(None);
-        let _ = owner.acceptor.tick(Some(base));
-        clock.reset_counts();
-
-        let (saved_boot, _) = owner.due();
-        let advance = saved_boot
-            .unwrap()
-            .checked_duration_since(base.boot)
-            .unwrap();
-        assert_eq!(advance, Duration::from_secs(1));
-        owner.read_wait.pace_next = paced;
-        clock.push_sample(SampleStep::Advance(advance));
-
-        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
-        assert_eq!(clock.samples(), 1);
-        assert_eq!(clock.waits(), 0);
-        assert_eq!(owner.io.wait_calls, 0);
-        assert!(owner.active.as_ref().unwrap().outcome.is_none());
-        assert_eq!(
-            owner.read_wait.pace_next, paced,
-            "due-now exit must not clear pacing"
-        );
-    }
+fn earliest_due_remaining(owner: &Owner<'_, WaitSocket<'_>>, now: Stamp) -> Duration {
+    let (boot, awake) = owner.due();
+    boot.and_then(|at| at.checked_duration_since(now.boot))
+        .into_iter()
+        .chain(awake.and_then(|at| at.checked_duration_since(now.awake)))
+        .min()
+        .unwrap()
 }
 
 #[test]
@@ -420,15 +423,9 @@ fn step2_non_candidates_use_unchanged_clock_wait_without_step3_sample() {
     let clock = ScriptClock::new(&site.clock);
     let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(60), None);
     let now = site.clock.sample().unwrap();
-    let (due_boot, due_awake) = owner.due();
-    let earliest = due_boot
-        .and_then(|at| at.checked_duration_since(now.boot))
-        .into_iter()
-        .chain(due_awake.and_then(|at| at.checked_duration_since(now.awake)))
-        .min()
-        .unwrap();
+    let earliest = earliest_due_remaining(&owner, now);
     site.advance(earliest.checked_sub(Duration::from_millis(9)).unwrap());
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 0);
     assert_eq!(clock.waits(), 1);
     assert_eq!(clock.samples(), 2);
@@ -439,7 +436,7 @@ fn step2_non_candidates_use_unchanged_clock_wait_without_step3_sample() {
     let (mut owner, cancel) = queued_call(&site, &clock, true, Duration::from_secs(5), None);
     assert!(!owner.is_live_handed_call());
     clock.reset_counts();
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 0);
     assert_eq!(clock.waits(), 1);
     assert_eq!(clock.samples(), 2);
@@ -449,7 +446,7 @@ fn step2_non_candidates_use_unchanged_clock_wait_without_step3_sample() {
     let clock = ScriptClock::new(&site.clock);
     let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(5), None);
     owner.read_wait.pace_next = true;
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 0);
     assert_eq!(clock.waits(), 1);
     assert_eq!(clock.samples(), 2);
@@ -473,7 +470,7 @@ fn step2_clock_only_transport_keeps_main_sample_and_wait_sequence_under_boot_dou
     clock.push_sample(SampleStep::Override(Ok(base)));
     clock.push_sample(SampleStep::Override(Ok(boot_doubt)));
 
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 0);
     assert_eq!(clock.samples(), 2);
     assert_eq!(clock.waits(), 1);
@@ -522,13 +519,7 @@ fn step3_fresh_sample_guards_return_to_turn_without_waiting() {
                 SampleStep::Override(Ok(s))
             }
             "due_under_10ms" => {
-                let (due_boot, due_awake) = owner.due();
-                let earliest = due_boot
-                    .and_then(|at| at.checked_duration_since(base.boot))
-                    .into_iter()
-                    .chain(due_awake.and_then(|at| at.checked_duration_since(base.awake)))
-                    .min()
-                    .unwrap();
+                let earliest = earliest_due_remaining(&owner, base);
                 SampleStep::Advance(earliest.checked_sub(Duration::from_millis(9)).unwrap())
             }
             "mark_under_10ms" => SampleStep::Advance(Duration::from_millis(41)),
@@ -536,7 +527,7 @@ fn step3_fresh_sample_guards_return_to_turn_without_waiting() {
         };
         clock.push_sample(step2);
 
-        assert_eq!(owner.poll(cancel.as_ref()), Ok(()), "{case}");
+        assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()), "{case}");
         assert_eq!(owner.io.wait_calls, 0, "{case}");
         assert_eq!(clock.waits(), 0, "{case}");
         assert_eq!(clock.samples(), 2, "{case}");
@@ -555,7 +546,7 @@ fn step4_opted_in_unsupported_falls_back_from_tick_stamp_and_remembers_clock_onl
     clock.push_sample(SampleStep::Override(Ok(arrival)));
     clock.push_sample(SampleStep::Advance(Duration::from_millis(2)));
 
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 1);
     assert_eq!(clock.waits(), 1);
     assert!(owner.read_wait.unsupported);
@@ -566,7 +557,7 @@ fn step4_opted_in_unsupported_falls_back_from_tick_stamp_and_remembers_clock_onl
 
     // Next poll remembers clock-only: skips Step 3 and wait_read completely.
     clock.reset_counts();
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 1);
     assert_eq!(clock.waits(), 1);
     assert_eq!(clock.samples(), 2);
@@ -593,7 +584,7 @@ fn step5_lab_cutoff_runs_before_pacing_and_hint_and_interrupted_does_not_hint() 
 
     stopped(
         || {
-            let _ = owner.poll(cancel.as_ref());
+            let _ = owner.poll(cancel.as_ref(), &[]);
         },
         SendCutoff::Mark,
     );
@@ -618,7 +609,7 @@ fn step5_lab_cutoff_runs_before_pacing_and_hint_and_interrupted_does_not_hint() 
     ] {
         owner.read_wait.pace_next = false;
         owner.io.wait_results.push_back(outcome);
-        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
         assert_eq!(owner.read_wait.pace_next, expected_paced);
         assert_eq!(owner.socket_hints(), expected_hints);
     }
@@ -632,7 +623,7 @@ fn step5_junk_datagram_consumed_refusal_clears_pacing_while_drain_does_not() {
 
     // First socket wait arms pacing.
     owner.io.wait_results.push_back(Ok(WaitRead::Ready));
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 1);
     assert!(owner.read_wait.pace_next);
 
@@ -666,7 +657,7 @@ fn step5_junk_datagram_consumed_refusal_clears_pacing_while_drain_does_not() {
         // One early wake per consumed datagram.
         let before = owner.io.wait_calls;
         owner.io.wait_results.push_back(Ok(WaitRead::Ready));
-        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
         assert_eq!(owner.io.wait_calls, before + 1);
         assert!(owner.read_wait.pace_next);
     }
@@ -677,7 +668,7 @@ fn step5_junk_datagram_consumed_refusal_clears_pacing_while_drain_does_not() {
     assert!(!owner.read_wait.pace_next);
     let before = owner.io.wait_calls;
     cancel.fire();
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, before);
 }
 
@@ -689,7 +680,7 @@ fn step5_readable_without_consumption_paces_through_clock_wait_before_repolling(
 
     // Socket reports Ready -> pacing armed.
     owner.io.wait_results.push_back(Ok(WaitRead::Ready));
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 1);
     assert!(owner.read_wait.pace_next);
 
@@ -703,34 +694,37 @@ fn step5_readable_without_consumption_paces_through_clock_wait_before_repolling(
 
     // A failed clock wait does not clear pacing.
     clock.push_wait(Waited::ClockFailed);
-    assert_eq!(owner.poll(cancel.as_ref()), Err(NotSentCause::ClockFailed));
+    assert_eq!(
+        owner.poll(cancel.as_ref(), &[]),
+        Err(NotSentCause::ClockFailed)
+    );
     assert_eq!(owner.io.wait_calls, 1);
     assert!(owner.read_wait.pace_next);
 
     // Next eligible poll goes through a clean clock wait before a second poll.
     let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(5), None);
     owner.io.wait_results.push_back(Ok(WaitRead::Ready));
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 1);
     assert_eq!(clock.waits(), 0);
     assert!(owner.read_wait.pace_next);
 
     assert_eq!(owner.receive(None), Ok(Io::WouldBlock));
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 1);
     assert_eq!(clock.waits(), 1);
     assert!(!owner.read_wait.pace_next);
 
     // Clean clock wait cleared pacing: a second socket wait is now permitted.
     owner.io.wait_results.push_back(Ok(WaitRead::Ready));
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 2);
     assert!(owner.read_wait.pace_next);
 
     // While paced, cancel still wins without waiting.
     let waits = clock.waits();
     cancel.fire();
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 2);
     assert_eq!(clock.waits(), waits);
 }
@@ -754,7 +748,7 @@ fn step5_no_active_turn_consumption_does_not_clear_pacing() {
 
     // Empty readiness wake arms pacing, then cancel settles the call.
     owner.io.wait_results.push_back(Ok(WaitRead::Ready));
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert!(owner.read_wait.pace_next);
     cancel.fire();
     assert!(!owner.turn());
@@ -781,10 +775,19 @@ fn step5_no_active_turn_consumption_does_not_clear_pacing() {
     assert!(owner.is_live_handed_call());
     clock.reset_counts();
     let waits_before = owner.io.wait_calls;
-    assert_eq!(owner.poll(cancel2.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel2.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, waits_before);
     assert_eq!(clock.waits(), 1);
     assert!(!owner.read_wait.pace_next);
+}
+
+fn advance_due(site: &Site, clock: &ScriptClock<'_>, base: Stamp, advance: Duration, step3: bool) {
+    if step3 {
+        clock.push_sample(SampleStep::Override(Ok(base)));
+        clock.push_sample(SampleStep::Advance(advance));
+    } else {
+        site.advance(advance);
+    }
 }
 
 #[test]
@@ -806,13 +809,8 @@ fn step2_and_step3_separate_awake_boot_and_current_dues() {
             due_boot.unwrap().checked_duration_since(base.boot).unwrap() >= Duration::from_secs(50)
         );
         let just_under = Duration::from_millis(90) + Duration::from_nanos(1);
-        if step3 {
-            clock.push_sample(SampleStep::Override(Ok(base)));
-            clock.push_sample(SampleStep::Advance(just_under));
-        } else {
-            site.advance(just_under);
-        }
-        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        advance_due(&site, &clock, base, just_under, step3);
+        assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
         assert_eq!(owner.io.wait_calls, 0);
         assert_eq!(clock.waits(), usize::from(!step3));
         assert_eq!(clock.samples(), 2);
@@ -834,13 +832,8 @@ fn step2_and_step3_separate_awake_boot_and_current_dues() {
         assert!(awake_rem >= Duration::from_secs(10));
         let advance =
             boot_rem.checked_sub(Duration::from_millis(10)).unwrap() + Duration::from_nanos(1);
-        if step3 {
-            clock.push_sample(SampleStep::Override(Ok(base)));
-            clock.push_sample(SampleStep::Advance(advance));
-        } else {
-            site.advance(advance);
-        }
-        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        advance_due(&site, &clock, base, advance, step3);
+        assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
         assert_eq!(owner.io.wait_calls, 0);
         assert_eq!(clock.waits(), usize::from(!step3));
         assert_eq!(clock.samples(), 2);
@@ -870,7 +863,7 @@ fn step2_and_step3_separate_awake_boot_and_current_dues() {
     );
     clock.push_sample(SampleStep::Override(Ok(base)));
     clock.push_sample(SampleStep::Advance(Duration::from_millis(991)));
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 0);
     assert_eq!(clock.waits(), 0);
     assert_eq!(clock.samples(), 2);
@@ -900,14 +893,9 @@ fn step2_and_step3_exact_10ms_boundary_admits_socket_wait() {
         } else {
             Duration::from_millis(90)
         };
-        if step3 {
-            clock.push_sample(SampleStep::Override(Ok(base)));
-            clock.push_sample(SampleStep::Advance(advance));
-        } else {
-            site.advance(advance);
-        }
+        advance_due(&site, &clock, base, advance, step3);
         owner.io.wait_results.push_back(Ok(WaitRead::TimedOut));
-        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
         assert_eq!(owner.io.wait_calls, 1);
         assert_eq!(clock.waits(), 0);
     }
@@ -930,7 +918,7 @@ fn step3_lab_cutoff_and_failed_fresh_sample_skip_waiting() {
     clock.push_sample(SampleStep::Advance(Duration::from_millis(50)));
     stopped(
         || {
-            let _ = owner.poll(cancel.as_ref());
+            let _ = owner.poll(cancel.as_ref(), &[]);
         },
         SendCutoff::Mark,
     );
@@ -946,7 +934,10 @@ fn step3_lab_cutoff_and_failed_fresh_sample_skip_waiting() {
     clock.push_sample(SampleStep::Override(Err(ClockError::new(
         ironafs_time::ClockKind::Boot,
     ))));
-    assert_eq!(owner.poll(cancel.as_ref()), Err(NotSentCause::ClockFailed));
+    assert_eq!(
+        owner.poll(cancel.as_ref(), &[]),
+        Err(NotSentCause::ClockFailed)
+    );
     assert_eq!(owner.io.wait_calls, 0);
     assert_eq!(clock.waits(), 0);
     assert!(owner.active.as_ref().unwrap().outcome.is_some());
@@ -962,7 +953,7 @@ fn step5_consecutive_timeouts_ask_socket_twice_with_checks_and_cancel_between_th
     owner.io.wait_results.push_back(Ok(WaitRead::TimedOut));
 
     // First timeout leaves pacing clear.
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 1);
     assert_eq!(clock.waits(), 0);
     assert_eq!(clock.samples(), 2);
@@ -970,7 +961,7 @@ fn step5_consecutive_timeouts_ask_socket_twice_with_checks_and_cancel_between_th
 
     // Second consecutive timeout asks the socket again, taking fresh Step 1
     // and Step 3 samples (and running cancel + due checks) in between.
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 2);
     assert_eq!(clock.waits(), 0);
     assert_eq!(clock.samples(), 4);
@@ -978,7 +969,7 @@ fn step5_consecutive_timeouts_ask_socket_twice_with_checks_and_cancel_between_th
 
     // A cancel set after TimedOut wins immediately before another poll.
     cancel.fire();
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 2);
     assert_eq!(clock.waits(), 0);
     assert_eq!(clock.samples(), 4);
@@ -990,11 +981,11 @@ fn step5_consecutive_timeouts_ask_socket_twice_with_checks_and_cancel_between_th
     schedule_delayed_ack(&mut owner);
     clock.reset_counts();
     owner.io.wait_results.push_back(Ok(WaitRead::TimedOut));
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 1);
     assert!(!owner.read_wait.pace_next);
     site.advance(Duration::from_millis(91));
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 1);
     assert_eq!(clock.waits(), 1);
 }
@@ -1037,7 +1028,7 @@ fn step2_and_step3_saved_only_near_due_blocks_socket_wait() {
             clock.push_sample(SampleStep::Override(Ok(fresh)));
         }
 
-        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
         // Current due was pushed to arrival.boot + 1 s (far away), while saved
         // boot due stayed at t0 + 1 s (< 10 ms at the tested sample).
         let (current_boot, _) = owner.due();
@@ -1095,7 +1086,7 @@ fn resend_due_uses_both_socket_wait_samples_and_ready_work_never_waits() {
         } else {
             site.advance(near);
         }
-        assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+        assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
         assert_eq!(owner.io.wait_calls, 0);
         assert_eq!(clock.waits(), usize::from(!delayed_sample));
         assert_eq!(owner.outgoing_counts().request_retransmits, 0);
@@ -1111,7 +1102,7 @@ fn resend_due_uses_both_socket_wait_samples_and_ready_work_never_waits() {
         owner.machine.due().1,
         now.awake.checked_add(Duration::from_secs(9))
     );
-    assert_eq!(owner.poll(cancel.as_ref()), Ok(()));
+    assert_eq!(owner.poll(cancel.as_ref(), &[]), Ok(()));
     assert_eq!(owner.io.wait_calls, 0);
     assert_eq!(clock.waits(), 0);
     owner.turn();

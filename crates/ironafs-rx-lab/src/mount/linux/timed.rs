@@ -32,6 +32,7 @@ use crate::mount::{
     limit::{
         self, ChildEnd, SampleFault, TimedDevice, watch_mark, watch_parent, with_dumps_disabled,
     },
+    mode::{Mode, Ordinary, Selection},
     parent::{
         DetachKind, ParentOps, SupervisedProcess, run_ordinary_detach, supervise_timed_parent,
     },
@@ -137,10 +138,10 @@ pub fn serve_lab(
     lab: &LabMount<'_>,
     limit: &ProcessLimit,
 ) -> io::Result<Infallible> {
-    serve_lab_mode::<false>(device, ids, lab, limit)
+    serve_lab_mode::<Ordinary>(device, ids, lab, limit)
 }
 
-pub(super) fn serve_lab_mode<const KEEP_ROUTES: bool>(
+pub(super) fn serve_lab_mode<M: Selection>(
     device: File,
     ids: ChildIds,
     lab: &LabMount<'_>,
@@ -175,7 +176,7 @@ pub(super) fn serve_lab_mode<const KEEP_ROUTES: bool>(
         location.ip().is_loopback(),
     );
     let account = Account::new(PROCESS_BYTES);
-    if !KEEP_ROUTES && matches!(limit.mode, RunMode::Models) {
+    if M::MODE == Mode::Ordinary && matches!(limit.mode, RunMode::Models) {
         return adapter::with_owner(link, lab.cell(), &limit.clock, &SystemRandom, |owner| {
             run_mount(
                 TimedDevice { device, limit },
@@ -190,17 +191,17 @@ pub(super) fn serve_lab_mode<const KEEP_ROUTES: bool>(
     }
 
     let mut names = [""; 2];
-    let routes = if KEEP_ROUTES {
+    let names = if M::MODE == Mode::Ordinary {
+        &[][..]
+    } else {
         let name = |bytes| std::str::from_utf8(bytes).map_err(io::Error::other);
         names[0] = name(lab.volume())?;
         if let Some(second) = lab.second_volume() {
             names[1] = name(second)?;
-            adapter::MountRoutes::Kept(&names)
+            &names[..]
         } else {
-            adapter::MountRoutes::Kept(&names[..1])
+            &names[..1]
         }
-    } else {
-        adapter::MountRoutes::Fresh(lab.second_volume())
     };
     let watchdog = WatchdogStorage::new(&account).map_err(io::Error::other)?;
     // All stop-watch holders stay in the serving process until teardown.
@@ -222,10 +223,10 @@ pub(super) fn serve_lab_mode<const KEEP_ROUTES: bool>(
                     .map_err(ServeError::IdleSetup)?;
                 let (mut owner, storage) =
                     adapter::prepare(owner, account).map_err(ServeError::Setup)?;
-                let result = adapter::start_with_cancel(
+                let result = adapter::start_with_cancel::<M, _>(
                     &mut owner,
                     config,
-                    routes,
+                    (lab.second_volume(), names),
                     &SystemRandom,
                     Arc::new(Never),
                 )
@@ -283,10 +284,10 @@ pub fn run_timed_parent(
     mode: RunMode,
     lab: Option<&LabMount<'_>>,
 ) -> io::Result<RunVerdict> {
-    run_timed_parent_mode::<false>(target, outside, ids, executable, arguments, mode, lab)
+    run_timed_parent_mode::<Ordinary>(target, outside, ids, executable, arguments, mode, lab)
 }
 
-pub(super) fn run_timed_parent_mode<const KEEP_ROUTES: bool>(
+pub(super) fn run_timed_parent_mode<M: Selection>(
     target: &Path,
     outside: &OsStr,
     ids: ChildIds,
@@ -305,8 +306,8 @@ pub(super) fn run_timed_parent_mode<const KEEP_ROUTES: bool>(
         .args(times.arguments())
         .stdout(Stdio::from(reader));
     let notice = || {
-        if KEEP_ROUTES {
-            writeln!(io::stderr().lock(), "mount mode: kept volume routes")?;
+        if let Some(notice) = M::MODE.notice(false) {
+            writeln!(io::stderr().lock(), "{notice}")?;
         }
         if let Some(lab) = lab {
             let [location, file] = lab.endpoints();

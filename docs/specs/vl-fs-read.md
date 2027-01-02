@@ -1403,6 +1403,11 @@ function, the rights report (point 4), which reads only `caller_access`.
    The rule above is exercised as written in the simulator's
    authenticated test profile (O50, point 1; #96).
    For trial listing grants see [cache §5.6.2](cache.md#562-evidence-and-comparison).
+   The combined trial's exception under [ADR 0022 points 1–3](../adr/0022-kept-directory-names.md#decision)
+   and [cache §§5.6.2–4](cache.md#562-evidence-and-comparison) permits
+   retaining independently proved `Lookup` and `ReadDirectory` grants
+   with qualified promises. Unqualified anonymous replies follow the
+   single-use rule.
 
    The [evidence program](callbacks.md#511-framing-and-registration)
    evaluates `read_directory` from 132's own status before the fetch

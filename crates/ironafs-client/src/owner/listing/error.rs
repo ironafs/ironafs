@@ -39,6 +39,8 @@ pub enum ListingError {
     Directory(DirError),
     /// The operation could not allocate request-local storage.
     Allocation,
+    /// The request-local byte total cannot be represented.
+    AllocationOverflow,
     /// The completed read failed its final fences.
     Publish(PublishError),
     /// Closing a connection encountered a failed clock sample.
@@ -136,6 +138,7 @@ impl fmt::Display for ListingError {
             Self::Undecided => f.write_str("fs.fetch_data64 left directory access undecided"),
             Self::Directory(error) => error.fmt(f),
             Self::Allocation => f.write_str("could not allocate read storage"),
+            Self::AllocationOverflow => f.write_str("read storage size overflows"),
             Self::Publish(error) => write!(f, "could not publish read result ({error})"),
             Self::NameAbsent => f.write_str("name absent"),
             Self::DirectoryExpected => f.write_str("directory required"),

@@ -141,6 +141,7 @@ fn fill_reply(
         length: 2,
         index: &INDEX,
         proof: RetainedProof::new(status.key, operation, input, cap, live.now).unwrap(),
+        fence: live.current.fence,
         live,
     }
 }
@@ -174,6 +175,13 @@ pub(crate) fn install_lookup(
     );
     assert!(store.check_fill(&reply.live));
     assert!(store.settle_fill(true));
+    assert!(
+        store
+            .test_lookup_fill()
+            .0
+            .iter()
+            .any(|(status, _, _)| *status == reply.checked.status)
+    );
 }
 
 fn observe_earlier_lookup(
@@ -332,36 +340,30 @@ fn staging_a_page_pins_it_only_after_the_accepted_write() {
     let account = Account::new(LIMITS.bytes);
     let (mut store, mut routes) = combined(&account, LIMITS);
     let a = parent(1, 1);
-    let current = begin_listing_fill(&mut store, &mut routes, a, CAP);
-    store.fresh_bytes()[..2].fill(7);
-    assert_eq!(
-        store.stage_fill(
-            &mut routes,
-            &fill_reply(a, Operation::ReadDirectory, CAP),
-            INDEX.len()
-        ),
-        ObservationUse::Proceed
-    );
+    let current = stage_listing_fill(&mut store, &mut routes, a, (CAP, CAP), [7, 7]);
     assert!(matches!(
-        store.local_page(HANDLE, &current),
+        store.local_page_with(HANDLE, &current),
         LocalPage::Stale
     ));
     assert_eq!(store.staged_page(&current).unwrap().bytes(), &[7, 7]);
+    assert!(!store.has_pin(HANDLE));
     assert!(store.check_fill(&current));
     assert!(store.settle_fill(true));
+    assert!(store.has_pin(HANDLE));
     assert!(matches!(
-        store.local_page(HANDLE, &current),
+        store.local_page_with(HANDLE, &current),
         LocalPage::Page(_)
     ));
     let mut expired = current;
     expired.now = seconds(31);
     assert!(matches!(
-        store.local_page(HANDLE, &expired),
+        store.local_page_with(HANDLE, &expired),
         LocalPage::Revalidate
     ));
     store.reclaim_expired(&mut routes, &route_live(expired.now), expired.now);
     assert_eq!(installed(&store), [(a, 1, alloc::vec![7, 7])]);
-    store.release(HANDLE, &mut routes, &route_live(seconds(4)));
+    store.release_handle(HANDLE);
+    assert!(!store.has_pin(HANDLE));
     store.reclaim_expired(&mut routes, &route_live(expired.now), expired.now);
     assert_eq!(installed(&store), []);
 }
@@ -386,6 +388,7 @@ fn losing_a_comparison_while_fetching_refuses_installation() {
             &mut routes,
             &CombinedFillReply {
                 proof: lookup_proof(a, &current),
+                fence: current.current.fence,
                 live: current,
                 ..lookup_reply(a)
             },
@@ -434,23 +437,23 @@ fn kept_names_give_exact_identity_or_proven_absence() {
         ..p.key.file
     };
     assert!(
-        matches!(store.kept_name(p.incarnation, &name, &current), NameAnswer::Found(id, end) if id == child && end == BootDeadline::at(seconds(31)))
+        matches!(store.kept_name_with(p.incarnation, &name, &current), NameAnswer::Found(id, end) if id == child && end == BootDeadline::at(seconds(31)))
     );
     assert!(store.check_name(p.incarnation, &name, &current));
     assert!(!store.check_name(p.incarnation, &other, &current));
-    store.end_request(&mut routes, &route_live(seconds(4)));
+    store.discard_fill();
 
     assert!(
-        matches!(store.kept_name(p.incarnation, &other, &current), NameAnswer::Absent(proof, end) if proof.key() == p.key && end == BootDeadline::at(seconds(31)))
+        matches!(store.kept_name_with(p.incarnation, &other, &current), NameAnswer::Absent(proof, end) if proof.key() == p.key && end == BootDeadline::at(seconds(31)))
     );
     assert!(store.check_name(p.incarnation, &other, &current));
     let mut expired = current;
     expired.now = seconds(31);
     assert!(!store.check_name(p.incarnation, &other, &expired));
-    store.end_request(&mut routes, &route_live(seconds(4)));
+    store.discard_fill();
     let extension = Name::new(b"aa").unwrap();
     assert!(matches!(
-        store.kept_name(p.incarnation, &extension, &current),
+        store.kept_name_with(p.incarnation, &extension, &current),
         NameAnswer::Absent(..)
     ));
 }
@@ -467,7 +470,7 @@ fn unavailable_lookup_proof_prevents_index_access() {
     let accesses = Cell::new(0);
     let read = |_: &Image<'_>, _: &Name| {
         accesses.set(accesses.get() + 1);
-        Some(None)
+        Ok(None)
     };
     let mut wrong = live(p.key);
     wrong.key.configuration[15] ^= 1;
@@ -496,6 +499,25 @@ fn unavailable_lookup_proof_prevents_index_access() {
 }
 
 #[test]
+fn a_failed_name_borrow_leaves_no_reservation() {
+    let account = Account::new(LIMITS.bytes);
+    let (mut store, mut routes) = combined(&account, LIMITS);
+    let status = parent(1, 1);
+    install_lookup(&mut store, &mut routes, &lookup_reply(status), b'a');
+    let current = live(status.key);
+    let name = Name::new(b"missing").unwrap();
+    assert!(matches!(
+        store.name_with_borrow(status.incarnation, &name, &current, || Err(VfsError::Stale)),
+        Err(VfsError::Stale)
+    ));
+    assert!(!store.check_selection(status.incarnation, &name, &current, None));
+    assert!(matches!(
+        store.kept_name_with(status.incarnation, &name, &current),
+        NameAnswer::Absent(..)
+    ));
+}
+
+#[test]
 fn a_prefix_index_cannot_make_a_name_answer() {
     let account = Account::new(LIMITS.bytes);
     let (mut store, mut routes) = combined(&account, LIMITS);
@@ -508,11 +530,85 @@ fn a_prefix_index_cannot_make_a_name_answer() {
         ObservationUse::FreshOnly
     );
     let name = Name::new(b"b").unwrap();
+    assert_eq!(store.staging.as_ref().unwrap().storage, []);
     assert!(!store.settle_fill(true));
     assert!(matches!(
-        store.kept_name(p.incarnation, &name, &current),
+        store.kept_name_with(p.incarnation, &name, &current),
         NameAnswer::AskFresh
     ));
+}
+
+#[test]
+fn slice_fill_refuses_age_exhaustion_before_claim_and_uses_the_reply_fence() {
+    let account = Account::new(LIMITS.bytes);
+    let (mut store, mut routes) = combined(&account, LIMITS);
+    let status = parent(1, 2);
+    let mut reply = lookup_reply(status);
+    store.state.age = u64::MAX;
+    assert_eq!(
+        stage_lookup(&mut store, &mut routes, &reply, b'a'),
+        ObservationUse::FreshOnly
+    );
+    assert!(!store.fill_live(&reply.live));
+    store.state.age = 0;
+    install_lookup(&mut store, &mut routes, &reply, b'a');
+    reply = lookup_reply(parent(1, 1));
+    reply.live.current.fence = fence(true);
+    assert_eq!(
+        stage_lookup(&mut store, &mut routes, &reply, b'b'),
+        ObservationUse::FreshOnly
+    );
+    assert!(store.has_location());
+}
+
+#[test]
+fn a_reply_on_another_fence_cannot_install_with_live_slice_proof() {
+    let account = Account::new(LIMITS.bytes);
+    let (mut store, mut routes) = combined(&account, LIMITS);
+    let mut reply = lookup_reply(parent(1, 1));
+    reply.fence = fence(true);
+    assert_eq!(
+        stage_lookup(&mut store, &mut routes, &reply, b'a'),
+        ObservationUse::FreshOnly
+    );
+    assert!(!store.fill_live(&reply.live));
+}
+
+#[test]
+fn releasing_a_handle_discards_its_stage_and_leaves_other_work() {
+    let account = Account::new(LIMITS.bytes);
+    let (mut store, mut routes) = combined(&account, LIMITS);
+    let status = parent(1, 1);
+    let current = stage_listing_fill(&mut store, &mut routes, status, (CAP, CAP), *b"ab");
+    store.release_handle(HandleId(2));
+    assert!(store.check_fill(&current));
+    store.release_handle(HANDLE);
+    assert!(!store.settle_fill(true));
+    assert!(!store.check_open(HANDLE, &current));
+    assert!(!store.has_pin(HANDLE));
+    assert!(store.has_location());
+}
+
+#[test]
+fn sample_free_end_clears_work_and_defers_holder_cleanup() {
+    let account = Account::new(LIMITS.bytes);
+    let (mut store, mut routes, at) = combined_in_request(&account);
+    let reply = lookup_reply(parent(1, 1));
+    assert_eq!(
+        stage_lookup(&mut store, &mut routes, &reply, b'a'),
+        ObservationUse::Proceed
+    );
+    assert!(store.check_fill(&reply.live));
+    let fresh = store.end_request(&mut routes, None).unwrap();
+    assert!(routes.request().is_err());
+    assert!(!store.settle_fill(true));
+    assert!(store.has_location());
+    assert!(store.end_request(&mut routes, Some(&at)).is_none());
+    assert!(store.has_location());
+    store
+        .begin_request(&mut routes, fresh, RequestMode::Serving, &at)
+        .unwrap();
+    assert!(!store.has_location());
 }
 
 #[test]
@@ -534,10 +630,10 @@ fn combined_denial_defeats_only_its_operation_and_parent() {
     );
     let name = Name::new(b"a").unwrap();
     assert!(matches!(
-        store.kept_name(a.incarnation, &name, &live(a.key)),
+        store.kept_name_with(a.incarnation, &name, &live(a.key)),
         NameAnswer::Found(..)
     ));
-    store.end_request(&mut routes, &route_live(seconds(4)));
+    store.discard_fill();
     assert_eq!(
         store.observe_status(
             &mut routes,
@@ -548,11 +644,11 @@ fn combined_denial_defeats_only_its_operation_and_parent() {
         ObservationUse::Proceed,
     );
     assert!(matches!(
-        store.kept_name(a.incarnation, &name, &live(a.key)),
+        store.kept_name_with(a.incarnation, &name, &live(a.key)),
         NameAnswer::AskFresh
     ));
     assert!(matches!(
-        store.kept_name(b.incarnation, &name, &live(b.key)),
+        store.kept_name_with(b.incarnation, &name, &live(b.key)),
         NameAnswer::Absent(..)
     ));
 }
@@ -651,10 +747,10 @@ fn an_independent_listing_proof_survives_a_lookup_defeat() {
     assert!(store.settle_fill(true));
     let name = Name::new(b"a").unwrap();
     assert!(matches!(
-        store.kept_name(a.incarnation, &name, &current),
+        store.kept_name_with(a.incarnation, &name, &current),
         NameAnswer::Found(..)
     ));
-    store.end_request(&mut routes, &route_live(seconds(4)));
+    store.discard_fill();
     assert_eq!(
         store.observe_status(
             &mut routes,
@@ -665,11 +761,11 @@ fn an_independent_listing_proof_survives_a_lookup_defeat() {
         ObservationUse::Reject(VfsError::Access)
     );
     assert!(matches!(
-        store.local_page(HANDLE, &current),
+        store.local_page_with(HANDLE, &current),
         LocalPage::Page(_)
     ));
     assert!(matches!(
-        store.kept_name(a.incarnation, &name, &current),
+        store.kept_name_with(a.incarnation, &name, &current),
         NameAnswer::AskFresh
     ));
 }
@@ -728,7 +824,7 @@ fn seeded_combined_names_match_slot_model_and_fixed_charge() {
                 // The fixture uses raw nonzero octets as its exact names.
                 assert_eq!(
                     matches!(
-                        store.kept_name(p.incarnation, &name, &current),
+                        store.kept_name_with(p.incarnation, &name, &current),
                         NameAnswer::Found(..)
                     ),
                     hit.is_some_and(|hit| order[hit].1),
@@ -736,7 +832,7 @@ fn seeded_combined_names_match_slot_model_and_fixed_charge() {
                 );
             }
         }
-        store.end_request(&mut routes, &route_live(seconds(4)));
+        store.discard_fill();
         let mut actual = installed(&store);
         actual.sort_by_key(|(_, age, _)| *age);
         assert_eq!(
@@ -783,6 +879,43 @@ fn dropping_the_last_installed_image_preserves_another_staged_proof() {
     assert_eq!(installed(&store), [(b, 2, alloc::vec![2, 2])]);
 }
 
+#[test]
+fn the_active_record_outlasts_its_last_comparable_image() {
+    let account = Account::new(LIMITS.bytes);
+    let (mut store, mut routes, current) = combined_in_request(&account);
+    let status = parent(1, 2);
+    install_lookup(&mut store, &mut routes, &lookup_reply(status), 1);
+    assert_eq!(
+        observe_earlier_lookup(&mut store, &mut routes, fence(false)),
+        ObservationUse::FreshOnly
+    );
+    assert_eq!(installed(&store), []);
+    store.reclaim_expired(&mut routes, &current, seconds(4));
+
+    assert_active_record_retires_then_keeps(&mut store, &mut routes, &current);
+}
+
+pub(crate) fn assert_active_record_retires_then_keeps<'a>(
+    store: &mut CombinedDirectories<'a>,
+    routes: &mut Routes<'a, '_, 1>,
+    current: &LiveRoute,
+) {
+    let mut changed = WORDS;
+    changed[crate::location::LOCATION_WORDS - 1] ^= 1;
+    assert_eq!(
+        store.observe_location(routes, current, Some(&changed), true, false),
+        LocationUse::Retire
+    );
+    let fresh = store.end_request(routes, Some(current)).unwrap();
+    store
+        .begin_request(routes, fresh, RequestMode::Serving, current)
+        .unwrap();
+    assert_eq!(
+        store.observe_location(routes, current, Some(&changed), true, false),
+        LocationUse::Kept
+    );
+}
+
 fn child_key(parent: CacheKey) -> CacheKey {
     CacheKey {
         file: FileId {
@@ -801,7 +934,7 @@ fn select_child(
     name: &Name,
     live: &LiveProofs,
 ) -> FileId {
-    let NameAnswer::Found(child, _) = store.kept_name(parent.incarnation, name, live) else {
+    let NameAnswer::Found(child, _) = store.kept_name_with(parent.incarnation, name, live) else {
         panic!("expected a hit");
     };
     child
@@ -884,6 +1017,7 @@ fn a_name_claim_needs_the_selected_parent_and_its_own_child() {
         store.claim_name(p.incarnation, &name, &current, deadline, false),
         Ok(BootDeadline::at(seconds(19)))
     );
+    assert_eq!(store.test_child_location(), Some(true));
     current.now = BootInstant::from_nanos(18_999_999_999);
     assert!(
         store
@@ -922,7 +1056,7 @@ fn checked_absence_claims_the_parent_alone_at_its_original_end() {
     let missing = Name::new(b"missing").unwrap();
     let mut current = live(p.key);
     assert!(matches!(
-        store.kept_name(p.incarnation, &missing, &current),
+        store.kept_name_with(p.incarnation, &missing, &current),
         NameAnswer::Absent(..)
     ));
     let deadline = BootDeadline::at(seconds(50));
@@ -957,11 +1091,12 @@ fn admit_listing_open(
 ) -> LiveProofs {
     let current = live(status.key);
     assert_eq!(
-        store.admit_open(
+        store.admit_open_with(
             handle,
             checked(status, Decision::Granted, Decision::Granted),
             routes,
-            Some(proof_at(status, &current, false, cap)),
+            current.current.fence,
+            Some(&proof_at(status, &current, false, cap)),
             &current,
         ),
         ObservationUse::Proceed
@@ -970,6 +1105,26 @@ fn admit_listing_open(
 }
 
 #[track_caller]
+fn stage_listing_fill(
+    store: &mut CombinedDirectories<'_>,
+    routes: &mut Routes<'_, '_, 1>,
+    status: DirectoryStatus,
+    (open_cap, image_cap): (Duration, Duration),
+    bytes: [u8; 2],
+) -> LiveProofs {
+    let current = begin_listing_fill(store, routes, status, open_cap);
+    store.fresh_bytes()[..2].copy_from_slice(&bytes);
+    assert_eq!(
+        store.stage_fill(
+            routes,
+            &fill_reply(status, Operation::ReadDirectory, image_cap),
+            INDEX.len()
+        ),
+        ObservationUse::Proceed
+    );
+    current
+}
+
 fn begin_listing_fill(
     store: &mut CombinedDirectories<'_>,
     routes: &mut Routes<'_, '_, 1>,
@@ -998,7 +1153,7 @@ fn admit_and_fill_both(
     assert!(store.check_fill(&current));
     assert!(store.settle_fill(true));
     if pin {
-        assert!(store.begin_page_reuse(HANDLE, &current));
+        assert!(store.begin_page_reuse_with(HANDLE, &current));
         assert!(store.check_fill(&current));
         assert!(store.settle_fill(true));
     }
@@ -1015,27 +1170,27 @@ fn start_reuses_a_lookup_image_only_with_listing_and_accepted_write() {
     admit_listing_open(&mut store, &mut routes, other, p, CAP);
     let age = store.state.image(0).unwrap().age;
 
-    assert!(store.begin_page_reuse(HANDLE, &current));
+    assert!(store.begin_page_reuse_with(HANDLE, &current));
     assert_eq!(store.staged_page(&current).unwrap().bytes(), b"aa");
     assert!(store.check_fill(&current));
     assert!(store.settle_fill(true));
-    assert!(store.begin_page_reuse(other, &current));
+    assert!(store.begin_page_reuse_with(other, &current));
     assert!(store.check_fill(&current));
     assert!(!store.settle_fill(false));
     assert!(matches!(
-        store.local_page(other, &current),
+        store.local_page_with(other, &current),
         LocalPage::Stale
     ));
     assert!(matches!(
-        store.local_page(HANDLE, &current),
+        store.local_page_with(HANDLE, &current),
         LocalPage::Page(_)
     ));
     assert_eq!(store.state.image(0).unwrap().age, age);
     let mut no_right = current;
     no_right.open_right = false;
-    assert!(!store.begin_page_reuse(HANDLE, &no_right));
+    assert!(!store.begin_page_reuse_with(HANDLE, &no_right));
     assert!(matches!(
-        store.local_page(HANDLE, &no_right),
+        store.local_page_with(HANDLE, &no_right),
         LocalPage::Revalidate
     ));
 
@@ -1049,9 +1204,9 @@ fn start_reuses_a_lookup_image_only_with_listing_and_accepted_write() {
         ObservationUse::Reject(VfsError::Access)
     );
     // Restore only the open's own proof. The image still lacks listing.
-    store.release(other, &mut routes, &route_live(seconds(4)));
+    store.release_handle(other);
     admit_listing_open(&mut store, &mut routes, other, p, CAP);
-    assert!(!store.begin_page_reuse(other, &current));
+    assert!(!store.begin_page_reuse_with(other, &current));
 }
 
 #[test]
@@ -1062,7 +1217,7 @@ fn revalidation_serves_one_page_with_no_renewal_even_at_eof() {
     let mut current = admit_and_fill_both(&mut store, &mut routes, p, true);
     current.now = seconds(31);
     assert!(matches!(
-        store.local_page(HANDLE, &current),
+        store.local_page_with(HANDLE, &current),
         LocalPage::Revalidate
     ));
     assert_eq!(
@@ -1086,7 +1241,7 @@ fn revalidation_serves_one_page_with_no_renewal_even_at_eof() {
         ObservationUse::Proceed
     );
     assert!(matches!(
-        store.local_page(HANDLE, &current),
+        store.local_page_with(HANDLE, &current),
         LocalPage::Revalidate
     ));
     assert_eq!(
@@ -1100,7 +1255,7 @@ fn revalidation_serves_one_page_with_no_renewal_even_at_eof() {
         ObservationUse::Reject(VfsError::Access)
     );
     assert!(matches!(
-        store.local_page(HANDLE, &current),
+        store.local_page_with(HANDLE, &current),
         LocalPage::Revalidate
     ));
 
@@ -1119,7 +1274,7 @@ fn revalidation_serves_one_page_with_no_renewal_even_at_eof() {
         ObservationUse::Reject(VfsError::Stale)
     );
     assert!(matches!(
-        store.local_page(HANDLE, &current),
+        store.local_page_with(HANDLE, &current),
         LocalPage::Stale
     ));
     assert_eq!(
@@ -1137,21 +1292,22 @@ fn revalidation_serves_one_page_with_no_renewal_even_at_eof() {
 #[test]
 fn location_record_outlives_an_eligible_open_or_an_expired_pin() {
     let account = Account::new(LIMITS.bytes);
-    let (mut store, mut routes) = combined(&account, LIMITS);
+    let (mut store, mut routes, at) = combined_in_request(&account);
     let p = parent(1, 1);
     let _current = admit_listing_open(&mut store, &mut routes, HANDLE, p, CAP);
-    store.end_request(&mut routes, &route_live(seconds(4)));
+    drop(store.end_request(&mut routes, Some(&at)));
     assert!(store.has_location());
     store.reclaim_expired(&mut routes, &route_live(seconds(31)), seconds(31));
     assert!(!store.has_location());
     drop(store);
 
-    let (mut store, mut routes) = combined(&account, LIMITS);
+    let (mut store, mut routes, _) = combined_in_request(&account);
     admit_and_fill_both(&mut store, &mut routes, p, true);
-    store.reclaim_expired(&mut routes, &route_live(seconds(31)), seconds(31));
-    store.end_request(&mut routes, &route_live(seconds(4)));
+    let expired = route_live(seconds(31));
+    store.reclaim_expired(&mut routes, &expired, seconds(31));
+    drop(store.end_request(&mut routes, Some(&expired)));
     assert!(store.has_location());
-    store.release(HANDLE, &mut routes, &route_live(seconds(4)));
+    store.release_handle(HANDLE);
     store.reclaim_expired(&mut routes, &route_live(seconds(31)), seconds(31));
     assert!(!store.has_location());
 }
@@ -1195,11 +1351,12 @@ fn every_checked_reply_applies_both_rights() {
 
             let checked = checked(a, listing, lookup);
             let result = match operation {
-                StatusUse::Open => store.admit_open(
+                StatusUse::Open => store.admit_open_with(
                     HandleId(2),
                     checked,
                     &mut routes,
-                    Some(proof(a, false)),
+                    current.current.fence,
+                    Some(&proof(a, false)),
                     &current,
                 ),
                 StatusUse::Planning | StatusUse::Lookup => {
@@ -1239,13 +1396,13 @@ fn every_checked_reply_applies_both_rights() {
                 );
             }
             assert_eq!(
-                matches!(store.local_page(HANDLE, &current), LocalPage::Page(_)),
+                matches!(store.local_page_with(HANDLE, &current), LocalPage::Page(_)),
                 listing == Granted,
                 "{operation:?}: {checked:?}"
             );
             assert_eq!(
                 matches!(
-                    store.kept_name(a.incarnation, &Name::new(b"a").unwrap(), &current),
+                    store.kept_name_with(a.incarnation, &Name::new(b"a").unwrap(), &current),
                     NameAnswer::Found(..)
                 ),
                 lookup == Granted,
@@ -1279,9 +1436,9 @@ fn a_data_reply_cannot_install_an_independent_grant_it_refuses() {
         assert!(store.check_fill(&current));
         assert!(store.settle_fill(true));
         admit_listing_open(&mut store, &mut routes, HANDLE, a, CAP);
-        assert!(!store.begin_page_reuse(HANDLE, &current));
+        assert!(!store.begin_page_reuse_with(HANDLE, &current));
         assert!(matches!(
-            store.kept_name(a.incarnation, &Name::new(b"a").unwrap(), &current),
+            store.kept_name_with(a.incarnation, &Name::new(b"a").unwrap(), &current),
             NameAnswer::Found(..)
         ));
     }
@@ -1293,31 +1450,31 @@ fn staged_and_local_pages_return_the_earlier_of_their_own_grants() {
         let account = Account::new(LIMITS.bytes);
         let (mut store, mut routes) = combined(&account, LIMITS);
         let a = parent(1, 1);
-        let current = begin_listing_fill(&mut store, &mut routes, a, Duration::from_secs(open_cap));
-        store.fresh_bytes()[..2].copy_from_slice(b"aa");
-        assert_eq!(
-            store.stage_fill(
-                &mut routes,
-                &fill_reply(a, Operation::ReadDirectory, Duration::from_secs(image_cap)),
-                INDEX.len()
+        let current = stage_listing_fill(
+            &mut store,
+            &mut routes,
+            a,
+            (
+                Duration::from_secs(open_cap),
+                Duration::from_secs(image_cap),
             ),
-            ObservationUse::Proceed
+            *b"aa",
         );
         let expected = BootDeadline::at(seconds(7));
         assert_eq!(store.staged_page(&current).unwrap().end(), expected);
         assert!(store.check_fill(&current));
         assert!(store.settle_fill(true));
-        let LocalPage::Page(page) = store.local_page(HANDLE, &current) else {
+        let LocalPage::Page(page) = store.local_page_with(HANDLE, &current) else {
             panic!("kept page");
         };
         assert_eq!(page.end(), expected);
-        assert!(store.begin_page_reuse(HANDLE, &current));
+        assert!(store.begin_page_reuse_with(HANDLE, &current));
         assert_eq!(store.staged_page(&current).unwrap().end(), expected);
         let mut expired = current;
         expired.now = seconds(7);
         assert!(store.staged_page(&expired).is_none());
         assert!(matches!(
-            store.local_page(HANDLE, &expired),
+            store.local_page_with(HANDLE, &expired),
             LocalPage::Revalidate
         ));
     }
@@ -1373,8 +1530,9 @@ fn an_undecided_open_refuses_a_lower_version_unless_t8_retires() {
                 HandleId(2),
                 checked(parent(1, 1), Decision::Undecided, Decision::Granted),
                 &mut routes,
+                later.current.fence,
+                &route_live(later.now),
                 None,
-                &later
             ),
             if wide {
                 ObservationUse::Retire
@@ -1433,10 +1591,10 @@ fn a_fresh_child_status_defeats_its_own_kept_grants() {
                 )
                 .is_ok()
         );
-        drop(store.end_request(&mut routes, &route_live(current.now)));
+        store.discard_fill();
         current.key = kid.key;
         assert!(matches!(
-            store.kept_name(kid.incarnation, &Name::new(b"b").unwrap(), &current),
+            store.kept_name_with(kid.incarnation, &Name::new(b"b").unwrap(), &current),
             NameAnswer::AskFresh
         ));
     }
@@ -1541,7 +1699,7 @@ fn check_child_observation(
     assert!(store.has_location(), "{case}");
     assert_eq!(
         matches!(
-            store.local_page(
+            store.local_page_with(
                 HANDLE,
                 &LiveProofs {
                     now: current.now,
@@ -1617,6 +1775,10 @@ fn open_claim_checks_that_the_admitted_grant_is_still_held() {
     let current = live(a.key);
     assert!(!store.check_open(HANDLE, &current));
     admit_listing_open(&mut store, &mut routes, HANDLE, a, CAP);
+    assert_eq!(
+        store.test_open_keys().collect::<Vec<_>>(),
+        [(HANDLE, a.key)]
+    );
     assert!(store.check_open(HANDLE, &current));
     assert_eq!(
         store.observe_status(
@@ -1690,10 +1852,10 @@ fn releasing_the_last_open_inside_a_request_keeps_the_record_until_end() {
     let (mut store, mut routes, current) = combined_in_request(&account);
     let p = parent(1, 1);
     admit_listing_open(&mut store, &mut routes, HANDLE, p, CAP);
-    store.release(HANDLE, &mut routes, &current);
+    store.release_handle(HANDLE);
     assert!(!store.check_open(HANDLE, &live(p.key)));
     assert!(store.has_location());
-    drop(store.end_request(&mut routes, &current));
+    drop(store.end_request(&mut routes, Some(&current)));
     assert!(!store.has_location());
 }
 
@@ -1702,7 +1864,7 @@ fn idle_reclaim_drops_a_record_with_no_holder() {
     let account = Account::new(LIMITS.bytes);
     let (mut store, mut routes, current) = combined_in_request(&account);
     install_lookup(&mut store, &mut routes, &lookup_reply(parent(1, 1)), b'a');
-    drop(store.end_request(&mut routes, &current));
+    drop(store.end_request(&mut routes, Some(&current)));
     assert!(store.has_location());
     store.reclaim_expired(&mut routes, &route_live(seconds(31)), seconds(31));
     assert_eq!(installed(&store), []);

@@ -153,11 +153,13 @@ fn node_key(identity: Identity) -> (ChainId, u32, u32, u32) {
 }
 
 /// A new node or the next reference balance of a node already held.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct LookupUpdate {
     pub(super) node: NodeId,
     change: LookupChange,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum LookupChange {
     References(u64),
     New(Identity),

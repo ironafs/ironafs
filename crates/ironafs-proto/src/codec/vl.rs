@@ -23,6 +23,7 @@ const SITE_MAX: usize = 13;
 const PER_LOOKUP_MAX: usize = 8;
 const ENTRY_SIZE: usize = 1_048;
 const ENTRY_NAME_WORDS: usize = 65;
+const ENTRY_LOCATION_WORDS: usize = ENTRY_SIZE / 4 - ENTRY_NAME_WORDS;
 const UUID_WORDS: usize = 11;
 const ENTRY_SITE_WORDS: usize = SITE_MAX * UUID_WORDS;
 const ENTRY_UNINTERPRETED_SITE_WORDS: usize = 26;
@@ -118,6 +119,9 @@ impl<'a> Lookup<'a> {
             .split_first_chunk::<ENTRY_NAME_WORDS>()
             .ok_or_else(|| ENTRY.error(ErrorKind::ReplyInvalid, "name"))?;
         check_name(name, self.base)?;
+        let location = rest
+            .try_into()
+            .map_err(|_| ENTRY.error(ErrorKind::ReplyInvalid, "reply"))?;
         let (count, rest) = rest
             .split_first()
             .ok_or_else(|| ENTRY.error(ErrorKind::ReplyInvalid, "site count"))?;
@@ -164,6 +168,7 @@ impl<'a> Lookup<'a> {
             read_only_id,
             read_write_server,
             entry,
+            location,
         })
     }
 
@@ -286,6 +291,16 @@ pub struct LookupReply<'a> {
     pub read_write_server: Option<ServerUuid>,
     /// The qualified entry, or the offline reason if no site can be selected.
     pub entry: Result<VolumeEntry<'a>, Error>,
+    location: &'a [[u8; 4]; ENTRY_LOCATION_WORDS],
+}
+
+impl LookupReply<'_> {
+    /// Returns words 65 through 261 of the checked reply in wire order,
+    /// including uninterpreted words and replies with no usable site.
+    #[must_use]
+    pub fn location_words(&self) -> [u32; ENTRY_LOCATION_WORDS] {
+        self.location.map(u32::from_be_bytes)
+    }
 }
 
 /// A qualified site row holding the requested volume version.

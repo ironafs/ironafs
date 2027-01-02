@@ -4,6 +4,7 @@
 //! Qualification and fences for mounts with fixed names.
 
 use core::net::Ipv4Addr;
+use ironafs_cache::location::LocationUse;
 use std::sync::Arc;
 
 use ironafs_proto::{
@@ -13,7 +14,7 @@ use ironafs_proto::{
 };
 use ironafs_rx::Peer;
 use ironafs_time::{Deadline, WatchRef};
-use ironafs_vfs::Name;
+use ironafs_vfs::{HandleId, Name};
 
 use super::{
     ListingError, ListingFence, ListingRequest, Location, LocationEvidence, MAX_VOLUME_ID,
@@ -31,8 +32,10 @@ use crate::{
 mod proof;
 mod routes;
 pub(super) use proof::{Contents, Evidence, FetchProof, FileObservation, Ledger};
-use proof::{EntryProof, MountText, Names};
+use proof::{EntryProof, MountText, Names, Origin, Qualification};
+use routes::FindingPrefix;
 pub(in crate::owner) use routes::Trial;
+pub(super) use routes::{LookupDecoder, WholeFetch};
 
 const STARTUP_TICKETS: usize = 6;
 
@@ -53,7 +56,7 @@ fn valid_pair(binding: &[u8], second: &[u8]) -> bool {
 
 impl<D: Datagram> Owner<'_, D> {
     /// Qualifies all names before opening the file connection.
-    pub(crate) fn start_crossing(
+    pub(crate) fn start_crossing<const COMBINED: bool>(
         &mut self,
         request: &ListingRequest<'_>,
         second: &[u8],
@@ -65,7 +68,7 @@ impl<D: Datagram> Owner<'_, D> {
             self.claim_deadline(request.deadline)?;
         }
         let (tickets, binding, root) = prepared?;
-        self.claim_crossing(request, &tickets)?;
+        self.claim_crossing::<COMBINED>(request, &tickets)?;
         if single {
             root_directory(root, false)?;
         }
@@ -157,7 +160,13 @@ impl<D: Datagram> Owner<'_, D> {
             .as_ref()
             .map_or(EntryContext::startup(binding), |(_, ctx)| *ctx);
         if let Some((ledger, _)) = &mut live
-            && let Some(hit) = self.select_route(ledger, context, tickets.len(), name)?
+            && let Some(hit) = self.select_route(
+                ledger,
+                context,
+                tickets.len(),
+                name,
+                request.cancel.as_ref(),
+            )?
         {
             return Ok(hit);
         }
@@ -174,18 +183,17 @@ impl<D: Datagram> Owner<'_, D> {
             connection,
             decode_entry(lookup, &reply.reply.bytes).map_err(ListingError::from),
         )?;
-        self.fresh_after_decode(&ticket)?;
-        self.crossing_fence(tickets, request.cancel.as_ref())?;
         let entry = EntryValues::decoded(&decoded);
         let evidence = entry.evidence;
         ticket.volume = evidence.read_write_id;
         let entry_index = tickets.len();
-        let (flags, site) = self.record_entry(
+        let (flags, site, record) = self.record_entry(
             context,
-            entry,
-            &ticket,
+            (entry, &decoded),
+            (&ticket, reply.comparison_refusal),
             tickets,
             live.as_mut().map(|(ledger, _)| &mut **ledger),
+            request.cancel.as_ref(),
         )?;
         reserve_crossing_call(tickets, &mut live)?;
         let (address, address_ticket, returned) = self.site_reply(
@@ -195,13 +203,15 @@ impl<D: Datagram> Owner<'_, D> {
             &ticket,
             ListingFence::Checked(tickets),
         )?;
-        self.crossing_fence(tickets, request.cancel.as_ref())?;
+        if !self.combined_trial() {
+            self.crossing_fence(tickets, request.cancel.as_ref())?;
+        }
         let mut address_ticket = address_ticket.ok_or(ListingError::Stale(Procedure::GetAddrs))?;
         let resolved = address.map(|address| self.server_peer(Server::File, address));
         address_ticket
             .record_resolution(resolved)
             .map_err(|cause| ListingError::NotSent(Procedure::GetAddrs, cause))?;
-        if self.single_trial() {
+        if self.single_trial() && !self.combined_trial() {
             self.retire_changed_file(None, resolved)?;
         }
         let peer = self.server_peer(Server::File, fixed_address);
@@ -213,12 +223,15 @@ impl<D: Datagram> Owner<'_, D> {
             site,
             address: fixed_address,
         };
+        let opens = live
+            .as_ref()
+            .map_or(&[][..], |(ledger, _)| ledger.opens.as_slice());
         self.admit_route(
             context,
             entry,
             (&ticket, &address_ticket),
             returned,
-            route.is_ok().then_some(location),
+            (route.is_ok().then_some(location), record, opens),
         )?;
         if let Some((ledger, _)) = &mut live {
             ledger.push(
@@ -241,25 +254,51 @@ impl<D: Datagram> Owner<'_, D> {
     fn record_entry(
         &mut self,
         context: EntryContext,
-        entry: EntryValues,
-        ticket: &Ticket,
+        (entry, decoded): (EntryValues, &vl::LookupReply<'_>),
+        (ticket, refusal): (&Ticket, Option<super::CallError>),
         tickets: &mut Vec<Ticket>,
         mut ledger: Option<&mut Ledger>,
-    ) -> Result<(u32, vl::Site), ListingError> {
+        cancel: &dyn ironafs_time::Watch,
+    ) -> Result<(u32, vl::Site, Option<LocationUse>), ListingError> {
         let evidence = entry.evidence;
-        let noted = self.fresh_entry(
-            context,
-            entry,
-            ticket,
-            ledger.as_deref_mut().map(|ledger| (ledger, tickets.len())),
-        )?;
-        let (route, finished) = context.route(entry, self.has_trial());
-        if !noted && (finished || context.changed(evidence)) {
+        let (record, use_reply) = if self.combined_trial() {
+            let ledger = ledger.as_deref_mut().ok_or(ListingError::VolumeMismatch)?;
+            (
+                Some(self.observe_combined_entry(
+                    context,
+                    entry,
+                    (ticket, refusal),
+                    &decoded.location_words(),
+                    (ledger, tickets),
+                    cancel,
+                )?),
+                Ok(()),
+            )
+        } else {
+            (
+                None,
+                self.fresh_entry(
+                    context,
+                    entry,
+                    (ticket, refusal),
+                    (ledger.as_deref_mut(), tickets),
+                    cancel,
+                )?,
+            )
+        };
+        let retired = record == Some(LocationUse::Retire);
+        let (route, finished) = if retired {
+            (Err(ListingError::VolumeMismatch), context.handle.is_some())
+        } else {
+            context.route(entry, self.has_trial())
+        };
+        if !retired && (finished || context.changed(evidence)) {
             self.idle_change();
         }
         if let Some(ledger) = &mut ledger {
             ledger.finished |= finished;
         }
+        use_reply?;
         if self.single_trial() {
             let retirement = self.retire_changed_file(evidence.server, None);
             if route.is_ok() {
@@ -277,10 +316,10 @@ impl<D: Datagram> Owner<'_, D> {
             );
         }
         tickets.push(ticket.clone());
-        route
+        route.map(|(flags, site)| (flags, site, record))
     }
 
-    fn claim_crossing(
+    fn claim_crossing<const COMBINED: bool>(
         &mut self,
         request: &ListingRequest<'_>,
         tickets: &[Ticket],
@@ -289,8 +328,7 @@ impl<D: Datagram> Owner<'_, D> {
         let now = self
             .claim_sample(request.deadline)
             .map_err(ListingError::Publish)?;
-        drained.map_err(ListingError::Publish)?;
-        self.claim_evidence(tickets, now)?;
+        self.crossing_claim_evidence(tickets, request.cancel.as_ref(), now, drained, COMBINED)?;
         self.crossing_at(tickets, request.cancel.as_ref(), Some(now))?;
         self.check(Server::File, None, false)
             .map_err(|cause| ListingError::Publish(PublishError::Refused(cause)))
@@ -513,6 +551,7 @@ pub(crate) enum CrossingOperation {
     Information(ObjectKind),
     OpenDirectory,
     ReadDirectory(Option<(DataVersion, usize)>),
+    KeptDirectory(ironafs_vfs::Cookie),
     Read { offset: u64, length: u64 },
     Link,
 }
@@ -562,6 +601,7 @@ impl CrossingOperation {
             Self::Information(_)
             | Self::Lookup
             | Self::ReadDirectory(_)
+            | Self::KeptDirectory(_)
             | Self::Read { .. }
             | Self::Link => Err(ListingError::VolumeMismatch),
         }
@@ -578,6 +618,7 @@ impl CrossingOperation {
             | Self::Information(_)
             | Self::OpenDirectory
             | Self::ReadDirectory(_)
+            | Self::KeptDirectory(_)
             | Self::Read { .. }
             | Self::Link => None,
         }
@@ -602,9 +643,11 @@ pub(super) fn directory_plan(
     record: StatusRecord,
     replay: bool,
     single: bool,
+    revalidation: bool,
 ) -> Result<(StatusReply, FetchPlan), ListingError> {
+    super::require_extent(record)?;
     let status = known_status(record, replay)?;
-    if replay && status.status.kind() != ObjectKind::Directory {
+    if (replay || revalidation) && status.status.kind() != ObjectKind::Directory {
         return Err(ListingError::VolumeMismatch);
     }
     require_kind(status, ObjectKind::Directory, single)?;
@@ -657,12 +700,16 @@ pub(crate) struct CrossingClaim {
 
 pub(crate) struct CrossingInput<'a> {
     pub(crate) second: &'a [u8],
+    pub(crate) name: Option<&'a Name>,
     pub(crate) binding_root: FileId,
     pub(crate) file: FileId,
     pub(crate) operation: CrossingOperation,
     pub(crate) replay: Vec<Edge>,
     pub(crate) opening: bool,
+    pub(crate) prospective_open: Option<HandleId>,
+    pub(crate) page_handle: Option<HandleId>,
     pub(crate) handle: Option<Locations>,
+    pub(crate) tables: Option<&'a crate::mount_tables::MountTables>,
 }
 
 pub(crate) struct CrossingOutcome<T> {
@@ -670,6 +717,7 @@ pub(crate) struct CrossingOutcome<T> {
     pub(crate) check: Option<CrossingCheck>,
     pub(crate) locations: [Option<LocationEvidence>; 2],
     pub(crate) finished: bool,
+    pub(crate) retired: bool,
 }
 
 pub(crate) struct CrossingCheck {
@@ -681,92 +729,252 @@ pub(crate) struct CrossingCheck {
     tickets: Vec<Ticket>,
     replay: Vec<Edge>,
     binding_root: FileId,
+    request: Option<ironafs_vfs::RequestId>,
+    #[cfg(test)]
+    pub(crate) disposed: DisposalFlag,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct DisposalFlag(pub(crate) Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(test)]
+impl Drop for DisposalFlag {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl CrossingCheck {
+    pub(crate) fn bind_request(&mut self, request: ironafs_vfs::RequestId) {
+        self.request = Some(request);
+    }
+
+    pub(crate) fn matches_request(&self, request: ironafs_vfs::RequestId) -> bool {
+        self.request == Some(request)
+    }
+
     pub(crate) fn kind_tickets(&self) -> &[Ticket] {
         &self.tickets
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_files(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            FileId,
+            StatusRecord,
+            Option<ironafs_cache::proof::Fence>,
+            Option<(Operation, ironafs_cache::directory::ObservationUse)>,
+        ),
+    > + '_ {
+        self.ledger
+            .test_files()
+            .map(|(ticket, file)| (file.fid, file.record, ticket.file_fence(), file.observed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_open_values(&self) -> &[ironafs_cache::routes::RouteValues] {
+        &self.ledger.opens
     }
 }
 
 impl<D: Datagram> Owner<'_, D> {
+    /// Drains and funds the walk before selecting a retained or fresh parent.
+    fn begin_crossing(
+        &mut self,
+        request: &ListingRequest<'_>,
+        input: &CrossingInput<'_>,
+        tickets: &mut Vec<Ticket>,
+        ledger: &mut Ledger,
+        tables: Option<&crate::mount_tables::MountTables>,
+    ) -> Result<(), ListingError> {
+        if self.single_trial() {
+            if let CrossingOperation::Read { length, .. } = input.operation {
+                check_range(length)?;
+            }
+            fs::FetchStatus::new(input.file)?;
+        }
+        self.begin_listing(request)?;
+        self.begin_routes(request.deadline)?;
+        if let Some(trial) = &mut self.trial {
+            trial.page_handle = input
+                .page_handle
+                .filter(|_| input.operation == CrossingOperation::ReadDirectory(None));
+        }
+        if self.combined_trial() {
+            let tables = tables
+                .or(input.tables)
+                .ok_or(ListingError::VolumeMismatch)?;
+            ledger.reserve_combined(tickets, tables, input.binding_root.volume, &input.replay)?;
+        } else {
+            ledger.reserve_workspace(tickets, input.operation, input.replay.len())?;
+        }
+        ledger.qualification = if self.combined_trial() {
+            Qualification::Combined
+        } else if self.has_trial() {
+            Qualification::Routes
+        } else {
+            Qualification::Fresh
+        };
+        if self.combined_trial()
+            && let Some(name) = input.name
+            && let Some((child, values)) =
+                self.select_kept_name(input.file, name, request.cancel.as_ref())?
+        {
+            ledger.opens.push(values);
+            ledger.origin = Origin::KeptName(child);
+        }
+        Ok(())
+    }
+
+    fn crossing_binding(
+        &mut self,
+        request: &ListingRequest<'_>,
+        input: &CrossingInput<'_>,
+        tickets: &mut Vec<Ticket>,
+        ledger: &mut Ledger,
+    ) -> Result<Location, ListingError> {
+        let [fixed] = request.file_addresses else {
+            return Err(offline(Procedure::GetAddrs, "fixed fileserver address"));
+        };
+        let context = EntryContext {
+            slot: VolumeSlot::Binding,
+            binding: None,
+            expected: Some(input.binding_root),
+            opening: input.opening,
+            handle: input.handle,
+        };
+        self.qualify_crossing(
+            request,
+            request.volume,
+            *fixed,
+            None,
+            (tickets, Some((ledger, context))),
+        )
+    }
+
     pub(crate) fn prepare_crossing<T>(
         &mut self,
         request: &ListingRequest<'_>,
         input: CrossingInput<'_>,
-        operation: impl FnOnce(&mut Self, &mut VolumeRead<'_>) -> Result<T, ListingError>,
+        operation: impl FnMut(&mut Self, &mut VolumeRead<'_>) -> Result<T, ListingError>,
+    ) -> CrossingOutcome<T> {
+        self.prepare_crossing_with_local(request, input, operation, |_, _| Ok(None), None)
+    }
+
+    pub(crate) fn prepare_crossing_with_local<T>(
+        &mut self,
+        request: &ListingRequest<'_>,
+        input: CrossingInput<'_>,
+        mut operation: impl FnMut(&mut Self, &mut VolumeRead<'_>) -> Result<T, ListingError>,
+        mut local: impl FnMut(
+            &mut Self,
+            &mut crate::mount_tables::MountTables,
+        ) -> Result<Option<T>, ListingError>,
+        mut tables: Option<&mut crate::mount_tables::MountTables>,
     ) -> CrossingOutcome<T> {
         self.pending_read = None;
         let mut tickets = Vec::new();
         let mut ledger = Ledger::new(request.volume, input.second);
         ledger.kind = Some(input.operation);
+        ledger.prospective_open = input.prospective_open;
         let mut locations = [None; 2];
-        let binding = (|| {
-            if self.single_trial() {
-                if let CrossingOperation::Read { length, .. } = input.operation {
-                    check_range(length)?;
+        let mut ready = self.begin_crossing(
+            request,
+            &input,
+            &mut tickets,
+            &mut ledger,
+            tables.as_deref(),
+        );
+        let answer = loop {
+            let current = ready.and_then(|()| {
+                if ledger.origin == Origin::KeptName(None) {
+                    ledger.checked = true;
+                    return Err(ListingError::NameAbsent);
                 }
-                fs::FetchStatus::new(input.file)?;
-            }
-            self.begin_listing(request)?;
-            self.begin_routes(request.deadline)?;
-            ledger.reserve_workspace(&mut tickets, input.operation, input.replay.len())?;
-            ledger.trial = self.has_trial();
-            let [fixed] = request.file_addresses else {
-                return Err(offline(Procedure::GetAddrs, "fixed fileserver address"));
-            };
-            let context = EntryContext {
-                slot: VolumeSlot::Binding,
-                binding: None,
-                expected: Some(input.binding_root),
-                opening: input.opening,
-                handle: input.handle,
-            };
-            self.qualify_crossing(
-                request,
-                request.volume,
-                *fixed,
-                None,
-                (&mut tickets, Some((&mut ledger, context))),
-            )
-        })();
-        let answer = match binding {
-            Ok(binding) => {
+                if let Some(tables) = tables.as_deref_mut() {
+                    let prepared = local(self, tables);
+                    if self.kept_page_active() {
+                        let handle = input.page_handle.ok_or(ListingError::VolumeMismatch)?;
+                        ledger.origin =
+                            if matches!(input.operation, CrossingOperation::KeptDirectory(_)) {
+                                Origin::KeptPage(handle)
+                            } else {
+                                Origin::KeptStart(handle)
+                            };
+                    }
+                    if let Some(value) = prepared? {
+                        ledger.checked = true;
+                        return Ok(value);
+                    }
+                }
+                let binding = self.crossing_binding(request, &input, &mut tickets, &mut ledger)?;
                 ledger.checked = false;
-                match self.listing_connection(
+                let connection = self.listing_connection(
                     Procedure::FetchStatus,
                     binding.address,
                     Some(binding.site.server),
-                ) {
-                    Ok(connection) => {
-                        let mut read =
-                            VolumeRead::new(request, ReadMode::Mount, binding, connection, tickets);
-                        read.crossing = Some(ledger);
-                        let answer = read
-                            .replay_crossing(self, &input, binding, binding.address)
-                            .and_then(|()| {
-                                read.ledger()?.begin_operation(input.file);
-                                operation(self, &mut read)
-                            });
-                        tickets = read.tickets;
-                        let Some(proof) = read.crossing else {
-                            return CrossingOutcome {
-                                answer: Err(ListingError::VolumeMismatch),
-                                check: None,
-                                locations,
-                                finished: false,
-                            };
-                        };
-                        ledger = proof;
-                        locations = ledger.locations();
-                        answer
-                    }
-                    Err(error) => Err(error),
-                }
+                )?;
+                let mut read = VolumeRead::new(
+                    request,
+                    ReadMode::Mount,
+                    binding,
+                    connection,
+                    core::mem::take(&mut tickets),
+                );
+                read.crossing = Some(core::mem::replace(
+                    &mut ledger,
+                    Ledger::new(request.volume, input.second),
+                ));
+                let answer = read
+                    .replay_crossing(self, &input, binding, binding.address)
+                    .and_then(|()| {
+                        read.ledger()?.begin_operation(input.file);
+                        operation(self, &mut read)
+                    });
+                tickets = read.tickets;
+                ledger = read.crossing.ok_or(ListingError::VolumeMismatch)?;
+                locations = ledger.locations();
+                answer
+            });
+            if !matches!(
+                ledger.origin,
+                Origin::KeptName(_) | Origin::KeptStart(_) | Origin::KeptPage(_)
+            ) || !matches!(
+                current,
+                Err(ListingError::Stale(_) | ListingError::Publish(PublishError::Stale))
+            ) {
+                break current;
             }
-            Err(error) => Err(error),
+            ready = match self.retry_kept_name(request.deadline, request.cancel.as_ref()) {
+                Ok(false) => break current,
+                result => result.map(|_| ()),
+            };
+            tickets.clear();
+            ledger.retry();
+            locations = [None; 2];
         };
+        if input.operation == CrossingOperation::Lookup
+            && ledger.origin == Origin::Server
+            && !matches!(answer, Ok(_) | Err(ListingError::NameAbsent))
+        {
+            self.discard_directory_work();
+        }
+        self.finish_crossing(request, input, (tickets, ledger, locations), answer)
+    }
+
+    /// Seals the reached prefix and request identity for the single claim.
+    fn finish_crossing<T>(
+        &mut self,
+        request: &ListingRequest<'_>,
+        input: CrossingInput<'_>,
+        (tickets, ledger, locations): (Vec<Ticket>, Ledger, [Option<LocationEvidence>; 2]),
+        answer: Result<T, ListingError>,
+    ) -> CrossingOutcome<T> {
         let finished = ledger.finished;
+        let retired = ledger.retired();
         let check = if ledger.checked
             && !matches!(
                 answer,
@@ -782,6 +990,9 @@ impl<D: Datagram> Owner<'_, D> {
                 tickets,
                 replay: input.replay,
                 binding_root: input.binding_root,
+                request: None,
+                #[cfg(test)]
+                disposed: DisposalFlag::default(),
             })
         } else {
             // A generic failure has no deciding prefix left to replay.
@@ -795,7 +1006,15 @@ impl<D: Datagram> Owner<'_, D> {
             check,
             locations,
             finished,
+            retired,
         }
+    }
+
+    pub(crate) fn guard_prepared_page(
+        &mut self,
+        check: &CrossingCheck,
+    ) -> Result<(), PublishError> {
+        self.crossing_fence(&check.tickets, check.cancel.as_ref())
     }
 
     pub(crate) fn check_crossing(
@@ -805,19 +1024,24 @@ impl<D: Datagram> Owner<'_, D> {
         names: (&[u8], &[u8]),
         address: Ipv4Addr,
         claim: &CrossingClaim,
-        admission: impl FnOnce() -> Result<(), PublishError>,
+        admission: impl FnOnce() -> Result<Option<HandleId>, PublishError>,
     ) -> Result<(), PublishError> {
         let (deadline, deadline_checked) = deadline;
         let drained = self.drain(&check.tickets, check.cancel.as_ref(), Some(deadline));
         let current = self.pending_read == Some(check.sequence);
         let now = self.claim_sample(deadline)?;
         *deadline_checked = true;
-        drained?;
-        self.claim_evidence(&check.tickets, now)?;
+        self.crossing_claim_evidence(
+            &check.tickets,
+            check.cancel.as_ref(),
+            now,
+            drained,
+            self.combined_trial(),
+        )?;
         if !current || !Arc::ptr_eq(&check.owner, &self.identity) || check.deadline != deadline {
             return Err(PublishError::Stale);
         }
-        admission()?;
+        let open_right = admission()?;
         if check
             .tickets
             .iter()
@@ -826,7 +1050,36 @@ impl<D: Datagram> Owner<'_, D> {
             return Err(PublishError::Stale);
         }
         self.crossing_at(&check.tickets, check.cancel.as_ref(), Some(now))?;
-        self.recheck_routes(&check.ledger, now)?;
+        let finding = self.trial.as_ref().and_then(|trial| trial.finding);
+        if check.ledger.retired() != finding.is_some()
+            || finding.is_some_and(|finding| match finding.prefix {
+                FindingPrefix::Entry(call) => {
+                    !matches!(check.tickets.as_slice(), [ticket] if ticket.call == call)
+                }
+                FindingPrefix::Borrowed(_) => !check.tickets.is_empty(),
+                FindingPrefix::File(call) => {
+                    check.ledger.retiring_file() != Some(call)
+                        || check
+                            .tickets
+                            .last()
+                            .is_none_or(|ticket| ticket.call != call)
+                }
+            })
+        {
+            return Err(PublishError::Stale);
+        }
+        let live = self.recheck_routes(&check.ledger, now)?;
+        self.claim_page_origin(&check.ledger, claim, (live.as_ref(), open_right))?;
+        if let Origin::KeptName(child) = check.ledger.origin {
+            self.claim_kept_name(
+                live.as_ref().ok_or(PublishError::Stale)?,
+                (claim.decision.file, claim.decision.component.as_ref()),
+                child,
+                child.is_none()
+                    || claim.decision.outcome.is_ok()
+                    || check.ledger.kept_child_recorded(),
+            )?;
+        }
         self.check(Server::File, None, false)
             .map_err(PublishError::Refused)?;
         let fixed = self.server_peer(Server::File, address);
@@ -839,11 +1092,58 @@ impl<D: Datagram> Owner<'_, D> {
             check.binding_root,
             claim,
         );
+        if result.is_ok()
+            && check.ledger.origin == Origin::Server
+            && claim.decision.operation == CrossingOperation::Lookup
+            && matches!(
+                claim.decision.outcome,
+                Ok(()) | Err(ListingError::NameAbsent)
+            )
+        {
+            self.claim_directory_fill(live.as_ref(), None);
+        }
+        if result.is_ok()
+            && claim.decision.outcome.is_ok()
+            && claim.decision.operation == CrossingOperation::OpenDirectory
+        {
+            self.claim_provisional_open(live.as_ref(), open_right);
+        }
+        if result.is_ok()
+            && claim.decision.outcome.is_ok()
+            && matches!(
+                claim.decision.operation,
+                CrossingOperation::ReadDirectory(None)
+            )
+            && !matches!(
+                check.ledger.origin,
+                Origin::KeptStart(_) | Origin::KeptPage(_)
+            )
+        {
+            self.claim_directory_fill(live.as_ref(), open_right);
+        }
         drop(check);
         result
     }
 
+    fn crossing_claim_evidence(
+        &self,
+        tickets: &[Ticket],
+        cancel: &dyn ironafs_time::Watch,
+        now: ironafs_time::Stamp,
+        drained: Result<(), PublishError>,
+        combined: bool,
+    ) -> Result<(), PublishError> {
+        if combined {
+            self.publication_fence(&[], cancel, false)?;
+            self.check(Server::File, None, false)
+                .map_err(PublishError::Refused)?;
+        }
+        drained?;
+        self.claim_evidence(tickets, now)
+    }
+
     pub(crate) fn settle_crossing(&mut self) {
+        self.deferred_after_unbind = false;
         if let Some(id) = self.deferred_file_retirement.take() {
             let _ = self.retire(id);
         }
@@ -873,7 +1173,13 @@ impl VolumeRead<'_> {
         name: &[u8],
     ) -> Result<(FileId, Status, Option<Edge>), ListingError> {
         super::check_path(&[name])?;
-        let child = self.crossing_lookup(owner, parent, name, None)?;
+        let child = if let Origin::KeptName(child) = self.ledger()?.origin {
+            let (status, _, _) =
+                self.status_record(owner, child.ok_or(ListingError::VolumeMismatch)?)?;
+            known_status(status, false)?
+        } else {
+            self.crossing_lookup(owner, parent, name, None)?
+        };
         if !self.ledger()?.follows(child.status) {
             check_attributes(child.status)?;
             return Ok((child.fid, child.status, None));
@@ -896,7 +1202,10 @@ impl VolumeRead<'_> {
     ) -> Result<StatusReply, ListingError> {
         self.ledger()?.start_edge(holder, name, recorded)?;
         let (directory, _, _) = self.directory(owner, holder, Operation::Lookup, false)?;
+        #[cfg(test)]
+        let directory = super::tests::SelectedDirectory(directory);
         let selected = directory.lookup(name)?.map(|entry| entry.id);
+        drop(directory);
         self.ledger()?.selected(selected);
         let child = selected_child(selected, recorded)?;
         let (status, _, _) = self.status_record(owner, child)?;
@@ -922,7 +1231,13 @@ impl VolumeRead<'_> {
             .ok_or(ListingError::VolumeMismatch)?
             .clone();
         let (mut result, _) = self.data(owner, plan, &planning, |_| true)?;
-        let fetched = self.decode_crossing_data(owner, plan, &planning, &mut result)?;
+        let fetched = self.decode_crossing_data(
+            owner,
+            plan,
+            &planning,
+            &mut result,
+            Operation::ReadMountText,
+        )?;
         self.observe_grant(Operation::ReadMountText, false)?;
         let text = MountText::inspect(fetched.data());
         let nul = matches!(text, MountText::Nul);

@@ -7,19 +7,6 @@ use super::*;
 
 const UNAVAILABLE_ENTRY_PATCHES: [(usize, u32); 3] = [(992, 0), (996, 0), (1008, 0x5000)];
 
-fn crossed(rig: &Rig, mount: &mut Runner<'_, '_>) -> NodeId {
-    queue_edge(rig, &second_entry(rig, VOLUME + 2));
-    let node = entry(lookup(rig, mount, ROOT));
-    finish(mount, HeldReply::Answer, ACCEPTED);
-    node
-}
-
-fn directory_open(rig: &Rig, mount: &mut Runner<'_, '_>, node: NodeId) -> HandleCap {
-    queue_edge(rig, &second_entry(rig, VOLUME + 2));
-    rig.fs(&rig.directory(31).0);
-    rig.open_prepared_directory(mount, node)
-}
-
 fn file_open(rig: &Rig, mount: &mut Runner<'_, '_>, root: NodeId) -> (NodeId, HandleCap) {
     queue_edge(rig, &second_entry(rig, VOLUME + 2));
     let (status, contents) = rig.directory(31);
@@ -105,16 +92,7 @@ fn each_incarnation_value_in_either_volume_finishes_only_the_used_handle() {
                     finish(&mut mount, HeldReply::Answer, ACCEPTED);
                     Cookie::START
                 } else {
-                    let page = listing(rig.page(&mut mount, &handle, node, Cookie::START));
-                    let last = page.entries().last().unwrap().next;
-                    finish(
-                        &mut mount,
-                        HeldReply::Answer,
-                        SettledReply::Accepted {
-                            entries: page.entries().len(),
-                        },
-                    );
-                    last
+                    accept_cookie(&rig, &mut mount, &handle, node)
                 };
                 let mut changed = if second_slot {
                     second_entry(&rig, VOLUME + 2)
@@ -209,15 +187,7 @@ fn missing_values_binding_failure_and_rights_recover_with_cookies() {
             let (status, contents) = rig.directory(31);
             rig.fs(&status);
             rig.fs(&contents);
-            let page = listing(rig.page(&mut mount, &handle, root, Cookie::START));
-            let cookie = page.entries().last().unwrap().next;
-            finish(
-                &mut mount,
-                HeldReply::Answer,
-                SettledReply::Accepted {
-                    entries: page.entries().len(),
-                },
-            );
+            let cookie = accept_cookie(&rig, &mut mount, &handle, root);
             queue_unavailable_entry(&rig, second_slot, offset, value);
             refused(
                 rig.page(&mut mount, &handle, root, cookie),
@@ -773,26 +743,44 @@ fn a_break_during_each_later_file_call_stops_at_that_call() {
 }
 
 #[test]
-fn a_broken_prefix_cannot_finish_a_handle_on_the_target_entry() {
-    let rig = Rig::new();
-    let mut owner = rig.owner();
-    qualified_start(&rig);
-    let mut mount = start(&rig, &mut owner).unwrap();
-    let node = crossed(&rig, &mut mount);
-    let handle = directory_open(&rig, &mut mount, node);
-    queue_selection(&rig);
-    rig.script.read(suspect());
-    rig.queue_location(&second_entry(&rig, VOLUME + 4), None);
-    let before = rig.calls().len();
-    refused(rig.information(&mut mount, &handle, node), VfsError::Stale);
-    assert_eq!(rig.calls().len() - before, 7);
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
-    queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
-    rig.fs(&rig.directory(31).0);
-    assert!(matches!(
-        rig.information(&mut mount, &handle, node).outcome,
-        Ok(Reply::Attributes(_))
-    ));
-    finish(&mut mount, HeldReply::Answer, ACCEPTED);
-    assert_eq!(mount.release(HandleKind::Directory, node, &handle), Ok(()));
+fn a_broken_prefix_without_idle_service_still_compares_the_target_entry() {
+    for limited in [false, true] {
+        for changed in [false, true] {
+            let rig = Rig::new();
+            let mut owner = if limited {
+                rig.limited_owner(&UnexpectedCutoff)
+            } else {
+                rig.owner()
+            };
+            qualified_start(&rig);
+            let mut mount = start(&rig, &mut owner).unwrap();
+            let node = crossed(&rig, &mut mount);
+            let handle = directory_open(&rig, &mut mount, node);
+            queue_selection(&rig);
+            rig.script.read(suspect());
+            rig.queue_location(
+                &second_entry(&rig, VOLUME + if changed { 4 } else { 2 }),
+                None,
+            );
+            let before = rig.calls().len();
+            refused(rig.information(&mut mount, &handle, node), VfsError::Stale);
+            assert_eq!(
+                &rig.calls()[before..],
+                [527, 533, 132, 65537, 132, 65537, 527]
+            );
+            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+            queue_edge(&rig, &second_entry(&rig, VOLUME + 2));
+            rig.fs(&rig.directory(31).0);
+            let before = rig.calls().len();
+            let again = rig.information(&mut mount, &handle, node);
+            if changed {
+                refused(again, VfsError::Stale);
+                assert_eq!(rig.calls().len(), before);
+            } else {
+                assert!(matches!(again.outcome, Ok(Reply::Attributes(_))));
+            }
+            finish(&mut mount, HeldReply::Answer, ACCEPTED);
+            assert_eq!(mount.release(HandleKind::Directory, node, &handle), Ok(()));
+        }
+    }
 }

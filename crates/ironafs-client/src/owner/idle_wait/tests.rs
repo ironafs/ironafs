@@ -138,7 +138,7 @@ fn boot_doubt_at_the_receive_guard_starts_recovery_before_returning() {
     let (batch, _) = owner.start_batch(&[]).unwrap();
     site.clock.regress(ClockKind::Boot, PAUSE).unwrap();
 
-    assert_eq!(owner.receive_after(batch), Ok(None));
+    assert_eq!(owner.receive_after(batch, &[]), Ok(None));
     assert_eq!(
         owner.acceptor.due().0,
         Some(BootInstant::from_nanos(1_999_000_000))

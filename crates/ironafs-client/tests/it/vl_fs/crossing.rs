@@ -6,7 +6,7 @@
 use super::super::client::{Cutoff, MountConfig, Owner, SendLimit};
 use super::*;
 use ironafs_time::{BootInstant, Clock};
-use ironafs_vfs::{BindingId, ContextId, CredentialGeneration};
+use ironafs_vfs::{BindingId, ContextId, CredentialGeneration, NodeId, Open, OpenTarget};
 use std::net::SocketAddrV4;
 
 pub(crate) const NAMES: &[&str] = &["vol.only1", "vol.only2"];
@@ -14,6 +14,10 @@ pub(crate) const ROOM: usize = 96 << 20;
 // Independent expectation from the listing workspace in the byte account.
 pub(crate) const FRESH: usize = 2_440_344;
 pub(crate) const RX_LIVE_SLOT: usize = 1_392;
+
+pub(crate) fn regular_open(node: NodeId) -> Open {
+    ironafs_test_support::read_only_open(OpenTarget::Node(node)).unwrap()
+}
 
 pub(crate) fn trial_config(volume: &[u8], binding: BindingId) -> MountConfig<'_> {
     MountConfig {

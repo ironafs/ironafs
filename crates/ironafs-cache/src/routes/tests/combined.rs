@@ -4,10 +4,10 @@
 //! Combined route and directory evidence and teardown.
 
 use super::*;
-use crate::directory::tests::install_lookup;
+use crate::directory::tests::{assert_active_record_retires_then_keeps, install_lookup};
 use crate::directory::{
-    CheckedDirectoryStatus, CombinedDirectories, CombinedFillReply, DirectoryStatus, IndexRecord,
-    LiveProofs, NameAnswer, ObservationUse,
+    CheckedDirectoryStatus, CombinedDirectories, CombinedFillReply, DirectoryStatus, FillInput,
+    IndexRecord, LiveProofs, NameAnswer, ObservationUse,
 };
 use crate::location::{LOCATION_WORDS, LocationUse};
 use crate::proof::tests::{bind_evidence, evidence, with_data};
@@ -104,7 +104,7 @@ fn a_later_request_builds_and_installs_a_proof_with_the_original_pair() {
     let first = live(3 * SECOND);
     let serial = keep_combined_route(&account, &mut dirs, &mut routes, &first);
     let route_key = key(ROOT);
-    drop(dirs.end_request(&mut routes, &first));
+    drop(dirs.end_request(&mut routes, Some(&first)));
 
     let current = live(5 * SECOND);
     let mut request = start_combined_route_request(&mut routes, account.reserve(1).unwrap());
@@ -156,11 +156,11 @@ fn a_later_request_builds_and_installs_a_proof_with_the_original_pair() {
     let name = Name::new(b"a").unwrap();
     let child = child_file(status);
     assert!(matches!(
-        dirs.kept_name(status.incarnation, &name, &live_dir),
+        dirs.kept_name_with(status.incarnation, &name, &live_dir),
         NameAnswer::Found(id, end) if id == child && end == deadline(8 * SECOND)
     ));
 
-    let fresh = dirs.end_request(&mut routes, &shortened).unwrap();
+    let fresh = dirs.end_request(&mut routes, Some(&shortened)).unwrap();
     let mut request = start_combined_route_request(&mut routes, fresh);
     let edge = live(8 * SECOND - 1);
     assert_eq!(
@@ -170,7 +170,7 @@ fn a_later_request_builds_and_installs_a_proof_with_the_original_pair() {
             .end(),
         deadline(8 * SECOND)
     );
-    drop(dirs.end_request(&mut routes, &edge));
+    drop(dirs.end_request(&mut routes, Some(&edge)));
     let at_end = live(8 * SECOND);
     let mut request = start_combined_route_request(&mut routes, account.reserve(1).unwrap());
     assert!(matches!(
@@ -179,7 +179,7 @@ fn a_later_request_builds_and_installs_a_proof_with_the_original_pair() {
     ));
     let (_, live_dir) = directory_evidence(&at_end, None);
     assert!(matches!(
-        dirs.kept_name(status.incarnation, &name, &live_dir),
+        dirs.kept_name_with(status.incarnation, &name, &live_dir),
         NameAnswer::AskFresh
     ));
 }
@@ -204,7 +204,7 @@ fn an_expired_parent_refuses_a_claim_while_the_child_still_lives() {
     );
     let name = Name::new(b"a").unwrap();
     assert!(matches!(
-        dirs.kept_name(status.incarnation, &name, &child_live),
+        dirs.kept_name_with(status.incarnation, &name, &child_live),
         NameAnswer::Found(..)
     ));
     let child_status = Observation {
@@ -266,10 +266,10 @@ fn an_installed_route_bound_image_refuses_a_replaced_serial() {
     stage_image(&mut dirs, &mut routes, status, live_dir, &proof, &[], b'a');
     let name = Name::new(b"a").unwrap();
     assert!(matches!(
-        dirs.kept_name(status.incarnation, &name, &live_dir),
+        dirs.kept_name_with(status.incarnation, &name, &live_dir),
         NameAnswer::Absent(..)
     ));
-    drop(dirs.end_request(&mut routes, &current));
+    drop(dirs.end_request(&mut routes, Some(&current)));
 
     let later = live(8 * SECOND);
     let replacement = install_combined_route(&account, &mut routes, &later, 6 * SECOND);
@@ -284,7 +284,7 @@ fn an_installed_route_bound_image_refuses_a_replaced_serial() {
         .unwrap();
     let (_, live_dir) = directory_evidence(&later, Some(token));
     assert!(matches!(
-        dirs.kept_name(status.incarnation, &name, &live_dir),
+        dirs.kept_name_with(status.incarnation, &name, &live_dir),
         NameAnswer::AskFresh
     ));
 }
@@ -309,7 +309,7 @@ fn a_selected_child_route_only_needs_to_be_live_at_handoff() {
     );
     let name = Name::new(b"a").unwrap();
     assert!(matches!(
-        dirs.kept_name(status.incarnation, &name, &live_dir),
+        dirs.kept_name_with(status.incarnation, &name, &live_dir),
         NameAnswer::Found(..)
     ));
     assert_eq!(
@@ -382,15 +382,15 @@ fn a_bare_route_holds_the_raw_record_even_after_a_count_advance() {
     let current = live(3 * SECOND);
     keep_combined_route(&account, &mut dirs, &mut routes, &current);
 
-    assert!(dirs.end_request(&mut routes, &current).is_some());
+    assert!(dirs.end_request(&mut routes, Some(&current)).is_some());
     assert!(matches!(routes.request(), Err(VfsError::Stale)));
 
     let mut later = live(4 * SECOND);
     later.fence.count += 1;
-    dirs.end_request(&mut routes, &later);
+    dirs.reclaim_expired(&mut routes, &later, later.sample.unwrap().boot);
     assert!(dirs.has_location());
     later = live(31 * SECOND);
-    dirs.end_request(&mut routes, &later);
+    dirs.reclaim_expired(&mut routes, &later, later.sample.unwrap().boot);
     assert!(!dirs.has_location());
 }
 
@@ -432,7 +432,7 @@ fn checked_location_difference_retires_the_route_before_any_settlement() {
         dirs.observe_location(&mut routes, &current, Some(&changed), true, false),
         LocationUse::Fresh
     );
-    drop(dirs.end_request(&mut routes, &current));
+    drop(dirs.end_request(&mut routes, Some(&current)));
 
     let mut request = start_combined_route_request(&mut routes, account.reserve(1).unwrap());
     assert_eq!(
@@ -521,7 +521,7 @@ fn t7_and_t8_retire_the_route_in_the_finding_request() {
         }
         assert!(!dirs.settle_fill(false));
         assert!(!dirs.has_location());
-        let fresh = dirs.end_request(&mut routes, &later).unwrap();
+        let fresh = dirs.end_request(&mut routes, Some(&later)).unwrap();
         let mut next = start_combined_route_request(&mut routes, fresh);
         assert_eq!(
             next.select(
@@ -703,6 +703,668 @@ fn directory_file_proof(live: &LiveProofs, grant_end: BootDeadline) -> FileProof
     }
 }
 
+fn streaming_fill(
+    account: &Account,
+) -> (
+    CombinedDirectories<'_>,
+    Routes<'_, 'static, 1>,
+    LiveRoute,
+    LiveProofs,
+    FillInput<'static>,
+) {
+    let (mut dirs, mut routes) = combined_owner(account);
+    let at = live(5 * SECOND);
+    let serial = keep_combined_route(account, &mut dirs, &mut routes, &at);
+    let (status, live) = directory_evidence(&at, None);
+    let cutoff = deadline(90 * SECOND);
+    let reply = FillInput {
+        open_right: false,
+        checked: allowed_directory(status),
+        op: Operation::Lookup,
+        bytes: b"ab",
+        offer: (
+            key(ROOT),
+            serial,
+            cutoff,
+            directory_file_proof(&live, cutoff),
+        ),
+        other: None,
+    };
+    (dirs, routes, at, live, reply)
+}
+
+type FileOffer<'a> = (RouteKey<'a>, RouteSerial, BootDeadline, FileProofInput);
+
+fn status_only_offer((key, serial, cutoff, file): FileOffer<'_>) -> FileOffer<'_> {
+    (
+        key,
+        serial,
+        cutoff,
+        FileProofInput {
+            operation: Operation::ReadDirectory,
+            data: None,
+            ..file
+        },
+    )
+}
+
+fn kept_fixture(
+    account: &Account,
+    listing: bool,
+) -> (
+    CombinedDirectories<'_>,
+    Routes<'_, 'static, 1>,
+    DirectoryStatus,
+    RouteSerial,
+) {
+    use ironafs_vfs::HandleId;
+    let (mut dirs, mut routes, at, live, mut reply) = streaming_fill(account);
+    let (_, serial, cutoff, _) = reply.offer;
+    if listing {
+        reply.open_right = live.open_right;
+        reply.op = Operation::ReadDirectory;
+        reply.offer.3.operation = reply.op;
+        assert_eq!(
+            dirs.admit_open(
+                HandleId(1),
+                reply.checked,
+                &mut routes,
+                at.fence,
+                &at,
+                Some(status_only_offer(reply.offer))
+            ),
+            ObservationUse::Proceed
+        );
+    }
+    let mut claim = live;
+    claim.current.route = routes
+        .request()
+        .unwrap()
+        .retained_route(serial, &at, cutoff)
+        .ok();
+    if listing {
+        assert!(dirs.begin_page_fill(HandleId(1), &claim));
+    } else {
+        assert!(dirs.begin_lookup_fill(reply.checked.status, &claim));
+    }
+    dirs.fresh_bytes()[..2].copy_from_slice(reply.bytes);
+    assert_eq!(
+        dirs.stage_fill_from(&mut routes, reply, at.fence, &at, || Some((
+            CHILD_INDEX.len(),
+            CHILD_INDEX.into_iter().map(Some)
+        ))),
+        ObservationUse::Proceed
+    );
+    assert!(dirs.check_fill(&claim));
+    assert!(dirs.settle_fill(true));
+    let fresh = dirs.end_request(&mut routes, Some(&at)).unwrap();
+    start_combined_route_request(&mut routes, fresh);
+    (dirs, routes, reply.checked.status, serial)
+}
+
+#[test]
+fn kept_names_borrow_before_exposing_presence_or_absence() {
+    let cutoff = deadline(90 * SECOND);
+    for component in [b"a".as_slice(), b"missing"] {
+        let account = Account::new(249 * 1024);
+        let (mut dirs, mut routes, status, serial) = kept_fixture(&account, false);
+        let at = live(29 * SECOND);
+        let name = Name::new(component).unwrap();
+        let child = (component == b"a").then(|| child_file(status));
+        assert!(routes.request().unwrap().borrowed_serial().is_none());
+        match dirs
+            .kept_name(
+                status.incarnation,
+                &name,
+                status.key,
+                &mut routes,
+                &at,
+                cutoff,
+            )
+            .unwrap()
+        {
+            NameAnswer::Found(file, end) => {
+                assert_eq!(Some(file), child);
+                assert_eq!(end, deadline(31 * SECOND));
+            }
+            NameAnswer::Absent(_, end) => {
+                assert_eq!(child, None);
+                assert_eq!(end, deadline(31 * SECOND));
+            }
+            NameAnswer::AskFresh => panic!("the fresh sample still has a live kept name"),
+        }
+        assert_eq!(routes.request().unwrap().borrowed_serial(), Some(serial));
+        let token = routes
+            .request()
+            .unwrap()
+            .retained_route(serial, &at, cutoff)
+            .unwrap();
+        let (_, current) = directory_evidence(&at, Some(token));
+        assert!(dirs.check_selection(status.incarnation, &name, &current, child));
+        let other = if child.is_some() {
+            None
+        } else {
+            Some(child_file(status))
+        };
+        assert!(!dirs.check_selection(status.incarnation, &name, &current, other));
+        assert!(!dirs.check_selection(
+            status.incarnation,
+            &Name::new(b"another").unwrap(),
+            &current,
+            child
+        ));
+    }
+}
+
+#[test]
+fn retained_name_misses_leave_the_slot_free_and_the_end_untouched() {
+    let cutoff = deadline(90 * SECOND);
+    let at = live(8 * SECOND);
+    for case in 0..11 {
+        let account = Account::new(249 * 1024);
+        let (mut dirs, mut routes, status, _) = kept_fixture(&account, false);
+        let mut current = at;
+        let mut key = status.key;
+        let mut incarnation = status.incarnation;
+        match case {
+            0 => key.configuration[15] ^= 1,
+            1 => key.file.volume = VolumeId(99),
+            2 => current.fence.count += 1,
+            3 => current.fence.period += 1,
+            4 => current.location.as_mut().unwrap().identity.permit += 1,
+            5 => current.file.as_mut().unwrap().link.expires = deadline(8 * SECOND),
+            6 => incarnation += 1,
+            7 => current.endpoint += 1,
+            8 => current.network += 1,
+            9 => current.sample.as_mut().unwrap().doubt.boot += 1,
+            _ => current.file.as_mut().unwrap().server = OTHER_SITE,
+        }
+        let name = Name::new(b"a").unwrap();
+        if case != 6 {
+            assert_eq!(
+                routes
+                    .request()
+                    .unwrap()
+                    .preview_route(key, &current, cutoff),
+                Ok(None),
+                "case {case}"
+            );
+        }
+        assert!(
+            matches!(
+                dirs.kept_name(incarnation, &name, key, &mut routes, &current, cutoff),
+                Ok(NameAnswer::AskFresh)
+            ),
+            "case {case}"
+        );
+        let mut request = routes.request().unwrap();
+        assert_eq!(request.borrowed_serial(), None, "case {case}");
+        assert_eq!(request.active.end, None, "case {case}");
+        let replacement = replies(ROOT, 1, 6 * SECOND);
+        stage_combined_entry(&mut request, &replacement.entry, &at);
+        assert!(
+            request
+                .admit_directory(&replacement, &at, cutoff, LocationUse::Kept)
+                .unwrap(),
+            "case {case}"
+        );
+    }
+    let account = Account::new(249 * 1024);
+    let (mut dirs, mut routes, status, serial) = kept_fixture(&account, false);
+    routes
+        .request()
+        .unwrap()
+        .retained_route(serial, &at, cutoff)
+        .unwrap();
+    let mut short = at;
+    short.file.as_mut().unwrap().link.expires = deadline(9 * SECOND);
+    assert!(matches!(
+        dirs.kept_name(
+            status.incarnation + 1,
+            &Name::new(b"a").unwrap(),
+            status.key,
+            &mut routes,
+            &short,
+            cutoff
+        ),
+        Ok(NameAnswer::AskFresh)
+    ));
+    let request = routes.request().unwrap();
+    assert_eq!(request.borrowed_serial(), Some(serial));
+    assert_eq!(request.active.end, Some(deadline(31 * SECOND)));
+}
+
+#[test]
+fn the_kept_name_entry_point_requires_a_route_bound_image() {
+    let account = Account::new(249 * 1024);
+    let (mut dirs, mut routes, at, _, _) = streaming_fill(&account);
+    let request = routes.request().unwrap();
+    assert!(request.active.admitted.is_some());
+    assert_eq!(request.borrowed_serial(), None);
+    let status = install_combined_test_image(&mut dirs, &mut routes, &at);
+    assert!(matches!(
+        dirs.kept_name(
+            status.incarnation,
+            &Name::new(b"missing").unwrap(),
+            status.key,
+            &mut routes,
+            &at,
+            deadline(90 * SECOND)
+        ),
+        Ok(NameAnswer::AskFresh)
+    ));
+    assert_eq!(routes.request().unwrap().borrowed_serial(), None);
+}
+
+#[test]
+fn kept_start_and_continuation_only_borrow_for_a_live_page() {
+    use crate::directory::LocalPage;
+    use ironafs_vfs::HandleId;
+    let account = Account::new(249 * 1024);
+    let (mut dirs, mut routes, status, serial) = kept_fixture(&account, true);
+    let at = live(29 * SECOND);
+    let cutoff = deadline(90 * SECOND);
+    let handle = HandleId(1);
+    assert!(
+        !dirs
+            .begin_page_reuse(handle, status.key, false, &mut routes, &at, cutoff)
+            .unwrap()
+    );
+    assert!(matches!(
+        dirs.local_page(handle, status.key, false, &mut routes, &at, cutoff),
+        Ok(LocalPage::Revalidate)
+    ));
+    assert!(matches!(
+        dirs.local_page(HandleId(2), status.key, true, &mut routes, &at, cutoff),
+        Ok(LocalPage::Stale)
+    ));
+    assert_eq!(routes.request().unwrap().borrowed_serial(), None);
+    let mut crossed = at;
+    crossed.fence.count += 1;
+    assert!(matches!(
+        dirs.local_page(handle, status.key, true, &mut routes, &crossed, cutoff),
+        Ok(LocalPage::Revalidate)
+    ));
+    assert_eq!(routes.request().unwrap().active.end, None);
+    assert!(
+        dirs.begin_page_reuse(handle, status.key, true, &mut routes, &at, cutoff)
+            .unwrap()
+    );
+    assert_eq!(routes.request().unwrap().borrowed_serial(), Some(serial));
+    let route = routes
+        .request()
+        .unwrap()
+        .retained_route(serial, &at, cutoff)
+        .unwrap();
+    let (_, page_live) = directory_evidence(&at, Some(route));
+    assert_eq!(
+        dirs.staged_page(&page_live).unwrap().end(),
+        deadline(31 * SECOND)
+    );
+    assert!(dirs.check_fill(&page_live));
+    assert!(dirs.settle_fill(true));
+    let fresh = dirs.end_request(&mut routes, Some(&at)).unwrap();
+    start_combined_route_request(&mut routes, fresh);
+    assert!(
+        matches!(dirs.local_page(handle, status.key, true, &mut routes, &at, cutoff),
+        Ok(LocalPage::Page(page)) if page.bytes() == b"ab" && page.end() == deadline(31 * SECOND))
+    );
+    assert_eq!(routes.request().unwrap().borrowed_serial(), Some(serial));
+}
+
+#[test]
+fn retained_preview_propagates_request_and_deadline_refusals() {
+    use ironafs_vfs::HandleId;
+    let account = Account::new(249 * 1024);
+    let (mut dirs, mut routes, status, _) = kept_fixture(&account, false);
+    let at = live(8 * SECOND);
+    let name = Name::new(b"a").unwrap();
+    let cutoff = deadline(90 * SECOND);
+    assert!(matches!(
+        dirs.kept_name(
+            status.incarnation,
+            &name,
+            status.key,
+            &mut routes,
+            &at,
+            deadline(8 * SECOND)
+        ),
+        Err(VfsError::TimedOut)
+    ));
+    let mut absent = at;
+    absent.sample = None;
+    assert!(matches!(
+        dirs.local_page(HandleId(2), status.key, true, &mut routes, &absent, cutoff),
+        Err(VfsError::TimedOut)
+    ));
+    routes.request().unwrap().active.defeat();
+    assert_eq!(
+        dirs.begin_page_reuse(HandleId(2), status.key, true, &mut routes, &at, cutoff),
+        Err(VfsError::Stale)
+    );
+    routes.close();
+    assert!(matches!(
+        dirs.kept_name(
+            status.incarnation,
+            &name,
+            status.key,
+            &mut routes,
+            &at,
+            cutoff
+        ),
+        Err(VfsError::Interrupted)
+    ));
+    assert!(matches!(
+        dirs.kept_name(
+            status.incarnation,
+            &name,
+            status.key,
+            &mut routes,
+            &at,
+            deadline(8 * SECOND)
+        ),
+        Err(VfsError::TimedOut)
+    ));
+}
+
+#[test]
+fn streaming_index_is_checked_in_funded_room_before_borrowing() {
+    let account = Account::new(249 * 1024);
+    let (mut dirs, mut routes, at, live, reply) = streaming_fill(&account);
+    let good = Some(CHILD_INDEX[0]);
+    let outside = Some(IndexRecord {
+        offset: 2,
+        ..CHILD_INDEX[0]
+    });
+    for (count, records) in [
+        (5, &[good][..]),
+        (2, &[good][..]),
+        (1, &[good, good][..]),
+        (2, &[good, None][..]),
+        (2, &[good, outside][..]),
+    ] {
+        assert!(dirs.begin_lookup_fill(reply.checked.status, &live));
+        dirs.fresh_bytes()[..2].copy_from_slice(reply.bytes);
+        let reserved = account.reserved();
+        let consumed = core::cell::Cell::new(0);
+        assert_eq!(
+            dirs.stage_fill_from(&mut routes, reply, at.fence, &at, || {
+                Some((
+                    count,
+                    records
+                        .iter()
+                        .copied()
+                        .inspect(|_| consumed.set(consumed.get() + 1)),
+                ))
+            }),
+            ObservationUse::FreshOnly,
+            "count {count}, {records:?}"
+        );
+        if count == 5 {
+            assert_eq!(consumed.get(), 0);
+        }
+        assert!(routes.store.places[0].borrow.is_none());
+        assert!(!dirs.settle_fill(true));
+        assert_eq!(account.reserved(), reserved);
+    }
+
+    // A route preview can succeed even when the file ticket precedes its address.
+    let mut out_of_order = reply;
+    out_of_order.offer.3.status.observation.first_sent = BootInstant::from_nanos(0);
+    assert!(dirs.begin_lookup_fill(reply.checked.status, &live));
+    dirs.fresh_bytes()[..2].copy_from_slice(reply.bytes);
+    let produced = core::cell::Cell::new(false);
+    assert_eq!(
+        dirs.stage_fill_from(&mut routes, out_of_order, at.fence, &at, || {
+            produced.set(true);
+            Some((1, [good].into_iter()))
+        }),
+        ObservationUse::FreshOnly
+    );
+    assert!(produced.get());
+    assert!(!dirs.settle_fill(true));
+
+    assert!(dirs.begin_lookup_fill(reply.checked.status, &live));
+    dirs.fresh_bytes()[..2].copy_from_slice(reply.bytes);
+    let reserved = account.reserved();
+    assert_eq!(
+        dirs.stage_fill_from(&mut routes, reply, at.fence, &at, || {
+            Some((1, [good].into_iter()))
+        }),
+        ObservationUse::Proceed
+    );
+    let mut claim = live;
+    claim.current.route = routes
+        .request()
+        .unwrap()
+        .retained_route(reply.offer.1, &at, reply.offer.2)
+        .ok();
+    assert!(dirs.fill_live(&claim));
+    assert!(!dirs.settle_fill(true));
+    assert!(dirs.begin_lookup_fill(reply.checked.status, &live));
+    dirs.fresh_bytes()[..2].copy_from_slice(reply.bytes);
+    assert_eq!(
+        dirs.stage_fill_from(&mut routes, reply, at.fence, &at, || {
+            Some((1, [good].into_iter()))
+        }),
+        ObservationUse::Proceed
+    );
+    assert!(dirs.check_fill(&claim));
+    assert!(dirs.settle_fill(true));
+    assert_eq!(account.reserved(), reserved);
+    let status = reply.checked.status;
+    assert!(
+        matches!(dirs.kept_name_with(status.incarnation, &Name::new(b"a").unwrap(), &claim), NameAnswer::Found(id, _) if id == child_file(status))
+    );
+}
+
+#[test]
+fn streaming_offer_checks_its_fence_and_staged_bytes_before_producing() {
+    let account = Account::new(249 * 1024);
+    let (mut dirs, mut routes, at, live, reply) = streaming_fill(&account);
+    let advanced = Fence {
+        count: at.fence.count + 1,
+        ..at.fence
+    };
+    let mut denial = reply;
+    denial.checked.lookup = Decision::Denied;
+    let mut unproved = reply;
+    unproved.offer.3.status.decision = Decision::Undecided;
+    let mut unproved_data = reply;
+    unproved_data.offer.3.data.as_mut().unwrap().decision = Decision::Undecided;
+    let mut wrong_operation = reply;
+    wrong_operation.op = Operation::ReadDirectory;
+    wrong_operation.offer.3.operation = Operation::ReadDirectory;
+    for (reply, bytes, fence, expected) in [
+        (reply, b"ba", at.fence, ObservationUse::FreshOnly),
+        (reply, b"ab", advanced, ObservationUse::FreshOnly),
+        (unproved, b"ab", at.fence, ObservationUse::FreshOnly),
+        (unproved_data, b"ab", at.fence, ObservationUse::FreshOnly),
+        (wrong_operation, b"ab", at.fence, ObservationUse::FreshOnly),
+        (
+            denial,
+            b"ab",
+            at.fence,
+            ObservationUse::Reject(VfsError::Access),
+        ),
+    ] {
+        assert!(dirs.begin_lookup_fill(reply.checked.status, &live));
+        dirs.fresh_bytes()[..2].copy_from_slice(bytes);
+        let called = core::cell::Cell::new(false);
+        assert_eq!(
+            dirs.stage_fill_from(&mut routes, reply, fence, &at, || {
+                called.set(true);
+                Some((1, [Some(CHILD_INDEX[0])].into_iter()))
+            }),
+            expected
+        );
+        assert!(!called.get());
+        assert!(routes.store.places[0].borrow.is_none());
+    }
+}
+
+#[test]
+fn a_stream_observes_whole_bytes_even_without_matching_fill_work() {
+    let account = Account::new(249 * 1024);
+    let (mut dirs, mut routes, at, _, reply) = streaming_fill(&account);
+    assert_eq!(
+        install_combined_test_image(&mut dirs, &mut routes, &at),
+        reply.checked.status
+    );
+    assert_eq!(
+        dirs.stage_fill_from(
+            &mut routes,
+            reply,
+            at.fence,
+            &at,
+            || -> Option<(usize, core::iter::Empty<Option<IndexRecord>>)> {
+                panic!("retirement precedes index production")
+            }
+        ),
+        ObservationUse::Retire
+    );
+    assert!(!dirs.has_location());
+}
+
+#[test]
+fn streaming_secondary_grants_must_come_from_the_same_replies() {
+    use ironafs_vfs::HandleId;
+    for different_ticket in [false, true] {
+        let account = Account::new(249 * 1024);
+        let (mut dirs, mut routes, at, mut live, mut reply) = streaming_fill(&account);
+        let (_, serial, cutoff, primary) = reply.offer;
+        let listing = FileProofInput {
+            operation: Operation::ReadDirectory,
+            ..primary
+        };
+        assert_eq!(
+            dirs.admit_open(
+                HandleId(1),
+                reply.checked,
+                &mut routes,
+                at.fence,
+                &at,
+                Some(status_only_offer(reply.offer))
+            ),
+            ObservationUse::Proceed
+        );
+        let mut secondary = listing;
+        if different_ticket {
+            secondary.data.as_mut().unwrap().observation.ticket.call += 1;
+        }
+        reply.other = Some(secondary);
+        assert!(dirs.begin_lookup_fill(reply.checked.status, &live));
+        dirs.fresh_bytes()[..2].copy_from_slice(reply.bytes);
+        assert_eq!(
+            dirs.stage_fill_from(&mut routes, reply, at.fence, &at, || {
+                Some((1, CHILD_INDEX.into_iter().map(Some)))
+            }),
+            ObservationUse::Proceed
+        );
+        live.current.route = routes
+            .request()
+            .unwrap()
+            .retained_route(serial, &at, cutoff)
+            .ok();
+        assert!(dirs.check_fill(&live));
+        assert!(dirs.settle_fill(true));
+        assert_eq!(
+            dirs.begin_page_reuse_with(HandleId(1), &live),
+            !different_ticket
+        );
+    }
+}
+
+#[test]
+fn open_offer_requires_reply_fence_status_only_and_room_before_binding() {
+    use ironafs_vfs::HandleId;
+    let account = Account::new(249 * 1024);
+    let (mut dirs, mut routes, at, mut live, reply) = streaming_fill(&account);
+    let (key, serial, cutoff, file) = reply.offer;
+    let file = FileProofInput {
+        operation: Operation::ReadDirectory,
+        ..file
+    };
+    let open = FileProofInput { data: None, ..file };
+    let advanced = Fence {
+        count: at.fence.count + 1,
+        ..at.fence
+    };
+    for (fence, input) in [(at.fence, file), (advanced, open)] {
+        assert_eq!(
+            dirs.admit_open(
+                HandleId(1),
+                reply.checked,
+                &mut routes,
+                fence,
+                &at,
+                Some((key, serial, cutoff, input))
+            ),
+            ObservationUse::FreshOnly
+        );
+        assert!(routes.store.places[0].borrow.is_none());
+    }
+    let offer = Some(status_only_offer(reply.offer));
+    for id in [1, 2] {
+        assert_eq!(
+            dirs.admit_open(
+                HandleId(id),
+                reply.checked,
+                &mut routes,
+                at.fence,
+                &at,
+                offer
+            ),
+            ObservationUse::Proceed
+        );
+    }
+    live.current.route = routes
+        .request()
+        .unwrap()
+        .retained_route(serial, &at, cutoff)
+        .ok();
+    assert!(dirs.check_open(HandleId(1), &live));
+    drop(dirs.end_request(&mut routes, Some(&at)));
+    let at = super::live(8 * SECOND);
+    let serial = install_combined_route(&account, &mut routes, &at, 6 * SECOND);
+    let (_, live) = directory_evidence(&at, None);
+    let proof = directory_file_proof(&live, cutoff);
+    let offer = Some(status_only_offer((key, serial, cutoff, proof)));
+    assert_eq!(
+        dirs.admit_open(
+            HandleId(3),
+            reply.checked,
+            &mut routes,
+            at.fence,
+            &at,
+            offer
+        ),
+        ObservationUse::FreshOnly
+    );
+    assert!(routes.store.places[0].borrow.is_none());
+}
+
+#[test]
+fn a_live_handle_is_admitted_only_once() {
+    use ironafs_vfs::HandleId;
+    let account = Account::new(249 * 1024);
+    let (mut dirs, mut routes, at, mut live, reply) = streaming_fill(&account);
+    let (_, serial, cutoff, _) = reply.offer;
+    let offer = Some(status_only_offer(reply.offer));
+    let mut admit =
+        |handle| dirs.admit_open(handle, reply.checked, &mut routes, at.fence, &at, offer);
+    assert_eq!(admit(HandleId(1)), ObservationUse::Proceed);
+    assert_eq!(admit(HandleId(1)), ObservationUse::FreshOnly);
+    assert_eq!(admit(HandleId(2)), ObservationUse::Proceed);
+    live.current.route = routes
+        .request()
+        .unwrap()
+        .retained_route(serial, &at, cutoff)
+        .ok();
+    assert!(dirs.check_open(HandleId(1), &live));
+    assert!(dirs.check_open(HandleId(2), &live));
+}
+
 fn install_combined_test_image(
     dirs: &mut CombinedDirectories<'_>,
     routes: &mut Routes<'_, '_, 1>,
@@ -744,6 +1406,7 @@ fn stage_image(
             length: 2,
             index,
             proof: *proof,
+            fence: live.current.fence,
             live,
         },
         byte,
@@ -788,12 +1451,13 @@ fn a_live_borrowed_route_cannot_observe_a_child_past_its_first_send_cap() {
             length: 2,
             index: &[],
             proof: fresh_directory_proof(&child_live, operation, true),
+            fence: child_live.current.fence,
             live: child_live,
         },
         None,
     );
     assert!(matches!(
-        dirs.kept_name(parent.incarnation, &Name::new(b"a").unwrap(), &parent_live),
+        dirs.kept_name_with(parent.incarnation, &Name::new(b"a").unwrap(), &parent_live),
         NameAnswer::Found(..)
     ));
 
@@ -824,7 +1488,7 @@ fn a_live_borrowed_route_cannot_observe_a_child_past_its_first_send_cap() {
         ObservationUse::Reject(VfsError::Stale)
     );
     assert!(matches!(
-        dirs.local_page(
+        dirs.local_page_with(
             handle,
             &LiveProofs {
                 now: parent_live.now,
@@ -852,7 +1516,14 @@ fn stage_listing_image(
     other: Option<&RetainedProof>,
 ) {
     assert_eq!(
-        dirs.admit_open(handle, reply.checked, routes, Some(*open), &reply.live),
+        dirs.admit_open_with(
+            handle,
+            reply.checked,
+            routes,
+            reply.fence,
+            Some(open),
+            &reply.live
+        ),
         ObservationUse::Proceed
     );
     assert!(dirs.begin_page_fill(handle, &reply.live));
@@ -924,11 +1595,12 @@ fn install_route_bound_slot(
             length: 2,
             index: &[],
             proof: image,
+            fence: live.current.fence,
             live,
         },
         Some(&lookup),
     );
-    dirs.release(handle, routes, current);
+    dirs.release_handle(handle);
     assert_eq!(
         dirs.observe_status(
             routes,
@@ -983,7 +1655,7 @@ fn fresh_fill_orders_route_bound_images_by_their_own_proofs() {
                 current.fence,
             );
         }
-        drop(dirs.end_request(&mut routes, &current));
+        drop(dirs.end_request(&mut routes, Some(&current)));
 
         let near = live(29 * SECOND);
         dirs.begin_request(
@@ -1023,7 +1695,7 @@ fn fresh_fill_orders_route_bound_images_by_their_own_proofs() {
         let name = Name::new(b"a").unwrap();
         assert!(
             matches!(
-                dirs.kept_name(bound.incarnation, &name, &bound_live),
+                dirs.kept_name_with(bound.incarnation, &name, &bound_live),
                 NameAnswer::Absent(..)
             ),
             "defeated fresh: {defeat_fresh}, supplemental: {supplemental}"
@@ -1065,7 +1737,7 @@ fn a_recorded_id_difference_on_a_borrowed_hit_retires_both_stores() {
     let status = install_combined_test_image(&mut dirs, &mut routes, &current);
     let (_, dir_live) = directory_evidence(&current, None);
     assert!(matches!(
-        dirs.kept_name(status.incarnation, &Name::new(b"miss").unwrap(), &dir_live),
+        dirs.kept_name_with(status.incarnation, &Name::new(b"miss").unwrap(), &dir_live),
         NameAnswer::Absent(..)
     ));
     assert_eq!(
@@ -1088,7 +1760,7 @@ fn a_recorded_id_difference_on_a_borrowed_hit_retires_both_stores() {
     );
     assert!(!dirs.has_location());
     assert!(matches!(
-        dirs.kept_name(status.incarnation, &Name::new(b"miss").unwrap(), &dir_live),
+        dirs.kept_name_with(status.incarnation, &Name::new(b"miss").unwrap(), &dir_live),
         NameAnswer::AskFresh
     ));
     assert_eq!(
@@ -1098,7 +1770,7 @@ fn a_recorded_id_difference_on_a_borrowed_hit_retires_both_stores() {
             .check(&current, deadline(90 * SECOND)),
         Ok(deadline(31 * SECOND))
     );
-    let fresh = dirs.end_request(&mut routes, &current).unwrap();
+    let fresh = dirs.end_request(&mut routes, Some(&current)).unwrap();
     start_combined_route_request(&mut routes, fresh);
     assert_eq!(
         select_combined_root(&mut dirs, &mut routes, &current),
@@ -1135,7 +1807,7 @@ fn an_expired_route_cannot_leave_a_record_for_the_next_entry_comparison() {
                 .admit_directory(&replies, &current, deadline(90 * SECOND), record)
                 .unwrap()
         );
-        let fresh = dirs.end_request(&mut routes, &current).unwrap();
+        let fresh = dirs.end_request(&mut routes, Some(&current)).unwrap();
         assert!(dirs.has_location());
         let expired = live(31 * SECOND);
         if reap {
@@ -1165,6 +1837,40 @@ fn an_expired_route_cannot_leave_a_record_for_the_next_entry_comparison() {
             LocationUse::Retire
         );
     }
+}
+
+#[test]
+fn the_active_record_outlasts_its_last_unborrowed_pair() {
+    let account = Account::new(249 * 1024);
+    let (mut dirs, mut routes) = combined_owner(&account);
+    let current = live(4 * SECOND);
+    keep_combined_route(&account, &mut dirs, &mut routes, &current);
+    let fresh = dirs.end_request(&mut routes, Some(&current)).unwrap();
+    dirs.begin_request(&mut routes, fresh, RequestMode::Serving, &current)
+        .unwrap();
+    assert!(dirs.has_location());
+    assert!(routes.request().unwrap().borrowed_serial().is_none());
+
+    let expired = live(31 * SECOND);
+    routes.reap(&expired);
+    dirs.reclaim_expired(&mut routes, &expired, expired.sample.unwrap().boot);
+    assert!(dirs.has_location());
+    let mut request = routes.request().unwrap();
+    let entry = replies(ROOT, 3, 31 * SECOND).entry;
+    assert!(
+        request
+            .select(
+                entry.key,
+                IdentityCheck::new(false),
+                &expired,
+                deadline(90 * SECOND)
+            )
+            .unwrap()
+            .is_none()
+    );
+    stage_combined_entry(&mut request, &entry, &expired);
+
+    assert_active_record_retires_then_keeps(&mut dirs, &mut routes, &expired);
 }
 
 #[test]
@@ -1210,25 +1916,47 @@ fn binding_refuses_wrong_scope_volume_and_out_of_order_file_statuses() {
     status.status.observation.first_sent = stamp(2 * SECOND - 1).boot;
     let mut data = file;
     data.data.as_mut().unwrap().observation.first_sent = stamp(4 * SECOND).boot;
+    let mut link = file;
+    link.status.observation.ticket.link.permit += 1;
+    let mut expired = file;
+    expired.status.grant_end = deadline(5 * SECOND);
+    let mut wrong_fence = file;
+    wrong_fence.status.observation.fence.count += 1;
+    let mut short = current;
+    short.file.as_mut().unwrap().link.expires = deadline(9 * SECOND);
+    let end = request.active.end;
+    assert!(matches!(
+        request.bind_retained(key(OTHER), serial, &short, deadline(90 * SECOND), file),
+        Err(VfsError::Stale)
+    ));
+    assert_eq!(request.borrowed_serial(), None);
+    assert_eq!(request.active.end, end);
     for (input, reason) in [
         (scope, "scope"),
         (volume, "volume"),
         (status, "status order"),
         (data, "data order"),
+        (link, "file permit"),
+        (expired, "grant end"),
+        (wrong_fence, "file fence"),
     ] {
         assert!(
             matches!(
-                request.bind_retained(key(ROOT), serial, &current, deadline(90 * SECOND), input),
+                request.bind_retained(key(ROOT), serial, &short, deadline(90 * SECOND), input),
                 Err(VfsError::Stale)
             ),
             "{reason}"
         );
+        assert_eq!(request.borrowed_serial(), None, "{reason}");
+        assert_eq!(request.active.end, end, "{reason}");
     }
     assert!(
         request
             .bind_retained(key(ROOT), serial, &current, deadline(90 * SECOND), file)
             .is_ok()
     );
+    assert_eq!(request.borrowed_serial(), None);
+    assert_eq!(request.active.end, end);
 }
 
 fn retire_on_first_combined_hit<'a>(
@@ -1258,6 +1986,285 @@ fn retire_on_first_combined_hit<'a>(
     serial
 }
 
+fn borrow_combined(
+    account: &Account,
+    retained: bool,
+) -> (
+    CombinedDirectories<'_>,
+    Routes<'_, 'static, 1>,
+    RouteSerial,
+    LiveRoute,
+) {
+    let (mut dirs, mut routes) = combined_owner(account);
+    let original = live(4 * SECOND);
+    let serial = keep_combined_route(account, &mut dirs, &mut routes, &original);
+    assert_eq!(
+        select_combined_root(&mut dirs, &mut routes, &original),
+        Ok(Some(serial))
+    );
+    let cutoff = deadline(90 * SECOND);
+    if retained {
+        routes
+            .request()
+            .unwrap()
+            .retained_route(serial, &original, cutoff)
+            .unwrap();
+    }
+    (dirs, routes, serial, original)
+}
+
+fn retired_ordinary_borrow(
+    account: &Account,
+    retained: bool,
+) -> (
+    CombinedDirectories<'_>,
+    Routes<'_, 'static, 1>,
+    RouteSerial,
+    LiveRoute,
+    Option<Fence>,
+) {
+    let (mut dirs, mut routes, serial, original) = borrow_combined(account, retained);
+    let cutoff = deadline(90 * SECOND);
+    let expected = retained.then_some(original.fence);
+    assert_eq!(
+        dirs.check_retired_borrow(&mut routes, key(ROOT), serial, expected, &original, cutoff),
+        Err(VfsError::Stale)
+    );
+    assert_eq!(
+        dirs.observe_location(
+            &mut routes,
+            &original,
+            Some(&[8; LOCATION_WORDS]),
+            true,
+            false
+        ),
+        LocationUse::Retire
+    );
+    let mut at = live(5 * SECOND);
+    at.fence.count += 1;
+    (dirs, routes, serial, at, expected)
+}
+
+#[test]
+fn retired_borrow_checks_the_original_fence_and_never_restores_work() {
+    let cutoff = deadline(90 * SECOND);
+    for retained in [false, true] {
+        let account = Account::new(249 * 1024);
+        let (mut dirs, mut routes, serial, at, expected) =
+            retired_ordinary_borrow(&account, retained);
+        assert_eq!(
+            routes.check_retired_borrow(key(ROOT), serial, expected, &at, cutoff, false),
+            Err(VfsError::Stale)
+        );
+        assert_eq!(
+            dirs.check_retired_borrow(&mut routes, key(ROOT), serial, expected, &at, cutoff),
+            Ok(deadline(31 * SECOND))
+        );
+        let pre = live(4 * SECOND).fence;
+        assert_eq!(
+            dirs.check_retired_request(&mut routes, key(ROOT), (pre, None), &at, cutoff),
+            Ok(Some(deadline(31 * SECOND)))
+        );
+        assert_eq!(
+            dirs.check_retired_request(&mut routes, key(ROOT), (pre, Some(serial)), &at, cutoff),
+            Err(VfsError::Stale),
+            "an ordinary borrow cannot witness an explicit identity refusal"
+        );
+        let different_authority = if retained {
+            None
+        } else {
+            Some(live(4 * SECOND).fence)
+        };
+        let mut wrong_owner = at;
+        wrong_owner.owner += 1;
+        let mut wrong_period = at;
+        wrong_period.fence.period += 1;
+        let mut lost_link = at;
+        lost_link.location = None;
+        for (name, serial, expected, sample) in [
+            (OTHER, serial, expected, at),
+            (ROOT, RouteSerial(serial.0 + 1), expected, at),
+            (ROOT, serial, Some(at.fence), at),
+            (ROOT, serial, different_authority, at),
+            (ROOT, serial, expected, wrong_owner),
+            (ROOT, serial, expected, wrong_period),
+            (ROOT, serial, expected, lost_link),
+        ] {
+            assert_eq!(
+                dirs.check_retired_borrow(
+                    &mut routes,
+                    key(name),
+                    serial,
+                    expected,
+                    &sample,
+                    cutoff
+                ),
+                Err(VfsError::Stale)
+            );
+        }
+        assert!(matches!(
+            routes
+                .request()
+                .unwrap()
+                .pair(key(ROOT), serial, &at, cutoff),
+            Err(VfsError::Stale)
+        ));
+        assert_eq!(
+            select_combined_root(&mut dirs, &mut routes, &at),
+            Err(RouteError::Request(VfsError::Stale))
+        );
+        drop(dirs.end_request(&mut routes, None));
+        assert!(routes.store.places.first().unwrap().pair().is_none());
+    }
+}
+
+#[test]
+fn retired_borrow_preserves_shortening_and_deadline_priority() {
+    let cutoff = deadline(90 * SECOND);
+    for retained in [false, true] {
+        let account = Account::new(249 * 1024);
+        let (dirs, mut routes, serial, at, expected) = retired_ordinary_borrow(&account, retained);
+        let pair_end = deadline(10 * SECOND);
+        routes
+            .store
+            .places
+            .first_mut()
+            .unwrap()
+            .kept
+            .as_mut()
+            .unwrap()
+            .slot
+            .storage
+            .first_mut()
+            .unwrap()
+            .end = pair_end;
+        assert_eq!(
+            dirs.check_retired_borrow(&mut routes, key(ROOT), serial, expected, &at, cutoff),
+            Ok(pair_end)
+        );
+        assert_eq!(routes.active.as_ref().unwrap().end, Some(pair_end));
+        let mut short = at;
+        short.file.as_mut().unwrap().link.expires = deadline(6 * SECOND);
+        let mut equality = live(6 * SECOND);
+        equality.fence = at.fence;
+        for (sample, deadline, result) in [
+            (at, deadline(9 * SECOND), Ok(deadline(9 * SECOND))),
+            (short, cutoff, Ok(deadline(6 * SECOND))),
+            (at, cutoff, Ok(deadline(6 * SECOND))),
+            (equality, cutoff, Err(VfsError::Stale)),
+        ] {
+            assert_eq!(
+                dirs.check_retired_borrow(
+                    &mut routes,
+                    key(ROOT),
+                    serial,
+                    expected,
+                    &sample,
+                    deadline
+                ),
+                result
+            );
+        }
+        routes.close();
+        let mut absent = at;
+        absent.sample = None;
+        for (sample, deadline, error) in [
+            (at, cutoff, VfsError::Interrupted),
+            (at, deadline(5 * SECOND), VfsError::TimedOut),
+            (absent, cutoff, VfsError::TimedOut),
+        ] {
+            assert_eq!(
+                dirs.check_retired_borrow(
+                    &mut routes,
+                    key(ROOT),
+                    serial,
+                    expected,
+                    &sample,
+                    deadline
+                ),
+                Err(error)
+            );
+        }
+    }
+}
+
+#[test]
+fn retired_borrow_cannot_regain_an_expired_shortening() {
+    for retained in [false, true] {
+        for file in [false, true] {
+            let account = Account::new(249 * 1024);
+            let (dirs, mut routes, serial, at, expected) =
+                retired_ordinary_borrow(&account, retained);
+            let cutoff = deadline(90 * SECOND);
+            let end = BootDeadline::at(at.sample.unwrap().boot);
+            let shortened = with_permit_end(at, file, end);
+            let mut restored = live(6 * SECOND);
+            restored.fence = at.fence;
+            for sample in [shortened, restored] {
+                assert_eq!(
+                    dirs.check_retired_borrow(
+                        &mut routes,
+                        key(ROOT),
+                        serial,
+                        expected,
+                        &sample,
+                        cutoff
+                    ),
+                    Err(VfsError::Stale)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_retirement_uses_the_actual_bare_or_retained_borrow() {
+    for retained in [false, true] {
+        let account = Account::new(249 * 1024);
+        let (mut dirs, mut routes, serial, current) = borrow_combined(&account, retained);
+        let cutoff = deadline(90 * SECOND);
+        let identity = IdentityCheck {
+            recorded: &[VolumeId(99)],
+            ..IdentityCheck::new(false)
+        };
+        assert_eq!(
+            dirs.select_route(&mut routes, key(ROOT), identity, &current, cutoff),
+            Err(RouteError::Identity(IdentityRefusal::Recorded))
+        );
+        let mut at = live(5 * SECOND);
+        at.fence.count += 1;
+        for (pre, deciding, expected) in [
+            (current.fence, serial, Ok(Some(deadline(31 * SECOND)))),
+            (
+                current.fence,
+                RouteSerial(serial.0 + 1),
+                Err(VfsError::Stale),
+            ),
+            (
+                at.fence,
+                serial,
+                if retained {
+                    Err(VfsError::Stale)
+                } else {
+                    Ok(Some(deadline(31 * SECOND)))
+                },
+            ),
+        ] {
+            assert_eq!(
+                dirs.check_retired_request(
+                    &mut routes,
+                    key(ROOT),
+                    (pre, Some(deciding)),
+                    &at,
+                    cutoff
+                ),
+                expected,
+                "retained={retained}, pre={pre:?}, deciding={deciding:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn retired_refusal_pair_only_supports_claim_until_teardown() {
     let account = Account::new(249 * 1024);
@@ -1266,6 +2273,16 @@ fn retired_refusal_pair_only_supports_claim_until_teardown() {
     let live = live(5 * SECOND);
     let cutoff = deadline(90 * SECOND);
     let (status, directory) = directory_evidence(&live, None);
+    assert_eq!(
+        dirs.check_retired_request(
+            &mut routes,
+            key(ROOT),
+            (live.fence, Some(serial)),
+            &live,
+            cutoff
+        ),
+        Ok(Some(deadline(31 * SECOND)))
+    );
     let mut request = routes.request().unwrap();
     assert_eq!(request.check(&live, cutoff), Ok(deadline(31 * SECOND)));
     assert_eq!(
@@ -1293,7 +2310,7 @@ fn retired_refusal_pair_only_supports_claim_until_teardown() {
         Ok(deadline(31 * SECOND))
     );
     let held_bytes = account.reserved();
-    let fresh = dirs.end_request(&mut routes, &live).unwrap();
+    let fresh = dirs.end_request(&mut routes, Some(&live)).unwrap();
     assert!(routes.store.places.first().unwrap().pair().is_none());
     assert_eq!(account.reserved(), held_bytes - SLOT_BYTES);
     let mut later = start_combined_route_request(&mut routes, fresh);
@@ -1408,6 +2425,14 @@ fn combined_admission_carries_forward_the_first_short_bound() {
             let current = live(7 * SECOND);
             let (_, proof_live) = directory_evidence(&current, None);
             let file = directory_file_proof(&proof_live, deadline(90 * SECOND));
+            assert!(matches!(
+                request.bind_retained(key(ROOT), serial, &current, deadline(90 * SECOND), file),
+                Err(VfsError::Stale)
+            ));
+            assert_eq!(request.borrowed_serial(), None);
+            request
+                .retained_route(serial, &current, deadline(90 * SECOND))
+                .unwrap();
             let proof = request
                 .bind_retained(key(ROOT), serial, &current, deadline(90 * SECOND), file)
                 .unwrap();
@@ -1575,4 +2600,110 @@ fn populated_route_slots_refuse_the_other_request_mode() {
             "combined pair: {combined}"
         );
     }
+}
+
+#[test]
+fn a_start_fill_carries_the_checked_right_through_staging_and_claim() {
+    use ironafs_vfs::HandleId;
+    for right_at_stage in [false, true] {
+        let account = Account::new(249 * 1024);
+        let (mut dirs, mut routes, at, live, mut reply) = streaming_fill(&account);
+        let (key, serial, cutoff, _) = reply.offer;
+        let handle = HandleId(2);
+        assert_eq!(
+            dirs.admit_open(
+                handle,
+                reply.checked,
+                &mut routes,
+                at.fence,
+                &at,
+                Some(status_only_offer(reply.offer))
+            ),
+            ObservationUse::Proceed
+        );
+        for right in [None, Some(HandleId(1))] {
+            assert!(!dirs.begin_offered_page_fill(
+                handle,
+                &mut routes,
+                (key, serial, live.key),
+                &at,
+                cutoff,
+                right
+            ));
+            assert!(routes.request().unwrap().borrowed_serial().is_none());
+        }
+        assert!(dirs.begin_offered_page_fill(
+            handle,
+            &mut routes,
+            (key, serial, live.key),
+            &at,
+            cutoff,
+            Some(handle)
+        ));
+        reply.op = Operation::ReadDirectory;
+        reply.offer.3.operation = reply.op;
+        reply.open_right = right_at_stage;
+        dirs.fresh_bytes()[..2].copy_from_slice(reply.bytes);
+        assert_eq!(
+            dirs.stage_fill_from(&mut routes, reply, at.fence, &at, || Some((
+                CHILD_INDEX.len(),
+                CHILD_INDEX.into_iter().map(Some)
+            ))),
+            if right_at_stage {
+                ObservationUse::Proceed
+            } else {
+                ObservationUse::FreshOnly
+            }
+        );
+        for right in [None, Some(HandleId(1)), Some(handle)] {
+            assert_eq!(
+                dirs.check_offered_page(
+                    &mut routes,
+                    (key, serial, live.key),
+                    &at,
+                    cutoff,
+                    right,
+                    true
+                )
+                .is_some(),
+                right_at_stage && right == Some(handle)
+            );
+            assert!(routes.request().unwrap().borrowed_serial().is_none());
+        }
+        assert_eq!(dirs.settle_fill(true), right_at_stage);
+        assert_eq!(dirs.has_pin(handle), right_at_stage);
+    }
+}
+
+#[test]
+fn a_plain_request_refuses_a_kept_page_without_leaving_work() {
+    let account = Account::new(249 * 1024);
+    let (mut dirs, mut routes, at, live, reply) = streaming_fill(&account);
+    assert_ne!(routes.test_other_serial(), reply.offer.1);
+    routes.test_combined_mode(false);
+    assert_eq!(
+        dirs.begin_page_reuse(
+            ironafs_vfs::HandleId(9),
+            live.key,
+            live.open_right,
+            &mut routes,
+            &at,
+            reply.offer.2
+        ),
+        Err(VfsError::Stale)
+    );
+    routes.test_combined_mode(true);
+    assert_eq!(
+        dirs.begin_page_reuse(
+            ironafs_vfs::HandleId(9),
+            live.key,
+            live.open_right,
+            &mut routes,
+            &at,
+            reply.offer.2
+        ),
+        Ok(false)
+    );
+    assert!(routes.request().unwrap().borrowed_serial().is_none());
+    assert!(!dirs.fill_live(&live));
 }

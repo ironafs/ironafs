@@ -158,8 +158,16 @@ impl Model {
                 (HandleState::Directory(Some(state)), Some(listing)) => {
                     assert!(!expected.finished, "{trace}");
                     assert_eq!(
-                        (state.mark, state.version.0, state.count),
-                        (listing.mark, listing.version, listing.count),
+                        (
+                            state.mark,
+                            match state.source {
+                                super::super::listing::Source::Fresh { version, count } =>
+                                    (version.0, count),
+                                super::super::listing::Source::Kept =>
+                                    panic!("unexpected kept snapshot"),
+                            }
+                        ),
+                        (listing.mark, (listing.version, listing.count)),
                         "{trace}"
                     );
                     let furthest = listing.cookies.last().map_or(0, |cookie| cookie % 65_536);
@@ -299,7 +307,7 @@ impl Run {
             .handle(BINDING, HandleId(id), u128::try_from(slot).unwrap());
         assert_eq!(
             self.tables.release(kind, NodeId(node), &cap),
-            Ok(()),
+            Ok(live.as_ref().map(|open| HandleId(open.id))),
             "{trace}"
         );
         live.is_some()

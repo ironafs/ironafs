@@ -768,7 +768,8 @@ fn a_cancel_during_a_read_outranks_the_datagram_it_returns() {
         ("reply over the cap", reply(1, &[7; 65])),
         ("abort", abort()),
     ] {
-        let (time, draw, cell, script) = (Time::new(), Draw::new(), cell(), Script::default());
+        let time = std::sync::Arc::new(Time::new());
+        let (draw, cell, script) = (Draw::new(), cell(), Script::default());
         let mut site = owner(&time, &draw, &cell, script.clone());
         let fs = open(&mut site, Server::File);
         let cancel = std::sync::Arc::new(Flag::default());
@@ -776,7 +777,8 @@ fn a_cancel_during_a_read_outranks_the_datagram_it_returns() {
         read.cancel = cancel.clone();
         site.begin(read).unwrap();
         script.read(bytes);
-        script.during_next_read(move || cancel.fire());
+        let clock = time.clone();
+        script.during_next_read(move || clock.scripted([Sample::Fire(Duration::ZERO, cancel)]));
         site.turn();
         assert_eq!(
             site.take().unwrap().unwrap_err(),

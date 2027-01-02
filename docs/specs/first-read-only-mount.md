@@ -1187,6 +1187,17 @@ See the [run evidence](../reviews/2026-12-28-613-lab-mount-evidence-renewal.md).
    asking for the fetch's grant. A denial or missing
    grant then gives `Access`. Decode only after a grant. Invalid contents
    give checked `Protocol` and require retirement under 5.10, point 2.
+
+   In the combined build, observe a checked planning status under
+   [cache §5.6.2](cache.md#562-evidence-and-comparison) before applying
+   kind, data bound and grant checks in that order. On revalidation use
+   [cache §5.6.3 point 2](cache.md#563-pages) for the version decision.
+   For a whole directory fetch apply point 7's framing, count, extent,
+   kind and required length checks. Observe a qualified changed kind
+   before giving `Stale`. For a structurally agreeing fetch, apply the
+   cache comparisons and any required retirement before deciding the
+   grant. Require the requested operation's grant, then version
+   agreement, then decode the directory.
 3. **Reading** `[ADR 0004 C46.4: Working]`. Take the file length and
    data version from this READ's own planning status. Clip the count
    to the bytes remaining from the requested offset through the end of
@@ -1766,10 +1777,13 @@ real-server permission.
    identifies its mode and follows the gates in ADR 0021. The combined build
    also follows ADR 0022 and is limited to one volume without crossing replay.
    A separate build is a Cargo program target of its own over the shared
-   library. Compilation fixes its retention mode: fresh, kept routes, or
-   in later trials, listings under ADR 0019 or the combined build under
-   ADR 0022. No argument, environment variable, feature or configuration
-   changes that mode.
+   library. Compilation fixes the mode for `ironafs-rx-mount`,
+   `ironafs-rx-mount-routes`, and `ironafs-rx-mount-combined`. The combined
+   program accepts one read/write name on the timed idle path. It names its
+   mode before mounting and in the serving child, where the promise
+   supplier always returns None. Only the test model supplies qualified
+   directory promises. Program arguments, environment and features have no
+   mode selector.
 4. **User documentation** `[ADR 0016, point 2: Firm]` comes with the mount
    program. It says that access and change times are not known; that every reply
    has the modification time in their place; that STATX also marks them as

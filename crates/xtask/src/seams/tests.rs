@@ -18,6 +18,12 @@ fn core_file(source: &str) -> SourceFile {
     fixtures::core("core-crate", source).unwrap()
 }
 
+#[test]
+fn function_inventory_ignores_bodyless_declarations() {
+    let file = core_file("trait Clock { fn deadline_after(); } fn other() {}");
+    assert!(super::definitions(&file.tokens, "deadline_after").is_empty());
+}
+
 const CONTROL: &str = "
 #[expect(clippy::disallowed_methods, reason = \"the one sampling function\")]
 pub fn deadline_after(clock: &dyn Clock, from: &Stamp, d: Duration) -> Result<Deadline, DeadlineError> {

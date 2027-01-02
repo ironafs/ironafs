@@ -10,40 +10,7 @@ use std::time::Duration;
 
 const STATUS: CrossingOperation = CrossingOperation::Status;
 
-struct TrialFixture {
-    time: Arc<Time>,
-    draw: Draw,
-    cell: ironafs_config::CellName,
-    io: Script,
-    account: Account,
-    frames: Frames,
-}
-
-impl TrialFixture {
-    fn new() -> Self {
-        Self {
-            time: Arc::new(Time::new()),
-            draw: Draw::new(),
-            cell: cell(),
-            io: fixture::driver(),
-            account: Account::new(ROOM),
-            frames: Frames::new(0),
-        }
-    }
-
-    fn owner(&self) -> Owner<'_, Script> {
-        owner_with_budget(&self.time, &self.draw, &self.cell, self.io.clone(), 300_000)
-    }
-
-    fn trial_owner(&self) -> Owner<'_, Script> {
-        fixture::crossing::trial_owner(
-            self.owner(),
-            &self.time,
-            &self.account,
-            &crate::owner::tests::Stop,
-        )
-    }
-}
+use crate::owner::prepared::TrialFixture;
 
 fn service(
     test: impl for<'a> FnOnce(
@@ -90,10 +57,10 @@ fn service_for(
         ..cfg
     };
     assert_eq!(
-        owner.bind_routes(&many, NAMES, (17, 11)),
+        owner.bind_routes::<false>(&many, NAMES, (17, 11)),
         Err(VfsError::OutOfRange)
     );
-    owner.bind_routes(&cfg, names, (17, 11)).unwrap();
+    owner.bind_routes::<false>(&cfg, names, (17, 11)).unwrap();
     queue_start(
         &fixture.io,
         &fixture.frames,
@@ -101,12 +68,14 @@ fn service_for(
         &fixture.frames.replies[2],
     );
     owner
-        .start_crossing(
+        .start_crossing::<false>(
             &inputs(&fixture.time, &fixture.frames, Arc::new(Flag::default())),
             names.get(1).map_or(&[], |name| name.as_bytes()),
         )
         .unwrap();
-    owner.install_routes().unwrap();
+    owner
+        .install_routes::<false>(super::super::super::volume_root(VolumeId(VOLUME)))
+        .unwrap();
     test(
         &mut owner,
         &fixture.time,
@@ -159,15 +128,11 @@ fn prepare_status(
     let root = volume_root(VolumeId(volume));
     owner.prepare_crossing(
         &inputs(time, frames, Arc::new(Flag::default())),
-        CrossingInput {
-            second: if owner.single_trial() { &[] } else { SECOND },
-            binding_root: root,
-            file: root,
-            operation: STATUS,
-            replay: vec![],
-            opening: false,
-            handle: None,
-        },
+        crossing_input(
+            root,
+            STATUS,
+            if owner.single_trial() { &[] } else { SECOND },
+        ),
         |owner, read| read.mount_status(owner, root, STATUS).map(|_| ()),
     )
 }
@@ -386,15 +351,11 @@ fn borrowed_listing_period_is_checked_at_claim() {
             let operation = CrossingOperation::ReadDirectory(None);
             let outcome = owner.prepare_crossing(
                 &inputs(time, frames, Arc::new(Flag::default())),
-                CrossingInput {
-                    second: if owner.single_trial() { &[] } else { SECOND },
-                    binding_root: root,
-                    file: root,
+                crossing_input(
+                    root,
                     operation,
-                    replay: vec![],
-                    opening: false,
-                    handle: None,
-                },
+                    if owner.single_trial() { &[] } else { SECOND },
+                ),
                 |owner, read| read.list(owner, root, false, |_, _| Ok(())),
             );
             let mut check = outcome.check.unwrap();
@@ -447,7 +408,7 @@ fn verify_destination_before_status_or_fetch() {
         let before = owner.io.writes();
         let _ = owner.page_kinds(
             &[volume_root(wrong)],
-            &check.tickets,
+            crate::owner::PageEvidence::Server(&check.tickets),
             check.deadline,
             &check.cancel,
         );
@@ -484,18 +445,7 @@ fn staged_failures_outlive_route_expiry() {
                     RpcError::NoReply(NoReplyCause::ReplyTooLarge)
                 }
             } else {
-                owner.io.read_at(
-                    endpoint(2).0,
-                    script::LOCAL,
-                    false,
-                    script::packet(
-                        [42, 8, 5, 0, 1],
-                        4,
-                        0,
-                        endpoint(2).1,
-                        &(-1i32).to_be_bytes(),
-                    ),
-                );
+                fixture::queue_abort(&owner.io, 5, endpoint(2), -1);
                 owner.turn();
                 assert!(matches!(
                     owner.active.as_ref().unwrap().outcome,
@@ -539,7 +489,7 @@ fn post_and_wait_cancel_before_the_next_turn() {
                 time.advance(Duration::from_nanos(2_999_999_999));
                 owner.drain_sends(&[]);
                 let _ = owner.receive(None);
-                owner.poll(&Flag::default()).unwrap();
+                owner.poll(&Flag::default(), &[]).unwrap();
                 assert_eq!(
                     time.sample().unwrap().boot,
                     BootInstant::from_nanos(30_000_000_000)
@@ -610,9 +560,9 @@ fn stop_closes_before_unlink_and_clock_cutoff_wins() {
             time.advance(Duration::from_secs(3));
             if clock {
                 time.samples([None]);
-                crate::owner::transport::tests::send_limit::stopped(
+                crate::owner::stopped(
                     || {
-                        let _ = owner.poll(&Flag::default());
+                        let _ = owner.poll(&Flag::default(), &[]);
                     },
                     crate::SendCutoff::Clock,
                 );
@@ -690,7 +640,9 @@ fn second_hit_preserves_the_earliest_guard() {
             );
             check.ledger.routes.swap(0, 1);
             assert_eq!(
-                owner.recheck_routes(&check.ledger, time.sample().unwrap()),
+                owner
+                    .recheck_routes(&check.ledger, time.sample().unwrap())
+                    .map(|_| ()),
                 Err(PublishError::Stale)
             );
             drop(check);
@@ -898,7 +850,7 @@ fn check_binding(names: &'static [&'static str], stop: bool) {
     if stop {
         watch.arm();
         assert_eq!(
-            owner.bind_routes(&cfg, names, (17, 11)),
+            owner.bind_routes::<false>(&cfg, names, (17, 11)),
             Err(VfsError::Stale)
         );
         assert_eq!(io.reads(), 0);
@@ -1041,7 +993,7 @@ fn on_time_kinds_recheck_the_fresh_location_prefix() {
             let before = owner.io.writes().len();
             let (hints, cause) = owner.page_kinds(
                 &[check.binding_root],
-                &check.tickets,
+                crate::owner::PageEvidence::Server(&check.tickets),
                 check.deadline,
                 &check.cancel,
             );
@@ -1118,7 +1070,9 @@ fn replay_needs_the_pending_refusal_or_original_borrow() {
             let check = outcome.check.unwrap();
             assert_eq!(check.tickets.len(), usize::from(!hit));
             assert_eq!(
-                owner.recheck_routes(&check.ledger, time.sample().unwrap()),
+                owner
+                    .recheck_routes(&check.ledger, time.sample().unwrap())
+                    .map(|_| ()),
                 Ok(())
             );
             if hit {
@@ -1127,7 +1081,9 @@ fn replay_needs_the_pending_refusal_or_original_borrow() {
                 owner.trial.as_mut().unwrap().cancel_candidate();
             }
             assert_eq!(
-                owner.recheck_routes(&check.ledger, time.sample().unwrap()),
+                owner
+                    .recheck_routes(&check.ledger, time.sample().unwrap())
+                    .map(|_| ()),
                 Err(PublishError::Stale),
                 "hit {hit}"
             );
@@ -1138,10 +1094,14 @@ fn replay_needs_the_pending_refusal_or_original_borrow() {
 #[test]
 fn installation_requires_the_startup_file_link() {
     service(|owner, _, _, account, _| {
+        assert!(!owner.test_combined_location(None));
         let base = account.reserved();
         owner.trial.as_mut().unwrap().store = None;
         owner.close(Close::Connection(owner.file_connection.unwrap().0));
-        assert_eq!(owner.install_routes(), Err(VfsError::Stale));
+        assert_eq!(
+            owner.install_routes::<false>(super::super::super::volume_root(VolumeId(VOLUME))),
+            Err(VfsError::Stale)
+        );
         assert!(owner.trial.as_ref().unwrap().store.is_none());
         assert_eq!(account.reserved(), base);
     });
@@ -1211,17 +1171,12 @@ fn single_plans_range_and_id_before_qualification() {
             let outcome = owner.prepare_crossing(
                 &inputs(time, frames, Arc::new(Flag::default())),
                 CrossingInput {
-                    second: &[],
-                    binding_root: root,
                     file: if length == 0 {
                         volume_root(VolumeId(0))
                     } else {
                         root
                     },
-                    operation: CrossingOperation::Read { offset: 0, length },
-                    replay: vec![],
-                    opening: false,
-                    handle: None,
+                    ..crossing_input(root, CrossingOperation::Read { offset: 0, length }, &[])
                 },
                 |_, _| Ok(()),
             );
@@ -1243,7 +1198,7 @@ fn single_drops_old_choices_and_rejects_a_missing_one() {
         check.ledger.routes = [None; 2];
         let now = time.sample().unwrap();
         assert_eq!(
-            owner.recheck_routes(&check.ledger, now),
+            owner.recheck_routes(&check.ledger, now).map(|_| ()),
             Err(PublishError::Stale)
         );
     });
@@ -1507,6 +1462,20 @@ fn kind_veto(cause: &str) {
         let Reply::DirectoryOpened(handle) = mount.answer(&env, open).outcome.unwrap() else {
             panic!("expected directory open");
         };
+        assert_eq!(
+            mount.test_crossing_tickets()[0]
+                .test_location_send()
+                .unwrap()
+                .1,
+            None
+        );
+        assert_eq!(mount.test_crossing_check().test_open_values(), []);
+        assert!(
+            mount
+                .test_crossing_check()
+                .test_files()
+                .all(|(_, _, _, observed)| observed.is_none())
+        );
         assert_eq!(mount.check_idle(HeldReply::Answer), Ok(None));
         mount.settle(accepted);
         assert!(!mount.end());
