@@ -3,11 +3,11 @@
 
 //! Kept-route decisions under caller-supplied samples and checked replies.
 
+mod combined;
 mod lifecycle;
 mod qualification;
 
 use super::*;
-use crate::proof::TicketIdentity;
 use ironafs_time::{AwakeInstant, Doubt, WallTime};
 
 const SECOND: u64 = 1_000_000_000;
@@ -146,7 +146,21 @@ fn start_request<'r, 'a, 'names, const N: usize>(
     fresh: Reservation<'a>,
     mode: RequestMode,
 ) -> Request<'r, 'a, 'names, N> {
-    routes.begin_request(fresh, mode).unwrap();
+    start_request_in(routes, fresh, mode, false)
+}
+
+#[track_caller]
+fn start_request_in<'r, 'a, 'names, const N: usize>(
+    routes: &'r mut Routes<'a, 'names, N>,
+    fresh: Reservation<'a>,
+    mode: RequestMode,
+    combined: bool,
+) -> Request<'r, 'a, 'names, N> {
+    if combined {
+        routes.begin(fresh, mode, true).unwrap();
+    } else {
+        routes.begin_request(fresh, mode).unwrap();
+    }
     routes.request().unwrap()
 }
 

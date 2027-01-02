@@ -49,6 +49,7 @@ pub(crate) fn current_fence() -> LiveFence {
             permit: 14,
             peer: 16,
         },
+        route: None,
     }
 }
 
@@ -88,6 +89,22 @@ pub(crate) fn with_data(mut input: ProofInput) -> ProofInput {
     data.observation.ticket.call = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
     input.data = Some(data);
     input
+}
+
+pub(crate) fn bind_evidence(input: &mut ProofInput, live: &LiveFence, elapsed: Duration) {
+    let bind = |observation: &mut Observation, link| {
+        observation.first_sent = observation.first_sent.checked_add(elapsed).unwrap();
+        observation.fence = live.fence;
+        observation.ticket.owner = live.owner;
+        observation.ticket.endpoint = live.endpoint;
+        observation.ticket.link = link;
+    };
+    bind(&mut input.entry, live.location);
+    bind(&mut input.address, live.location);
+    bind(&mut input.status.observation, live.file);
+    if let Some(data) = &mut input.data {
+        bind(&mut data.observation, live.file);
+    }
 }
 
 #[test]

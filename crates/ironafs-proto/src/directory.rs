@@ -4,6 +4,7 @@
 //! Whole-object AFS directory decoding and exact byte lookup.
 
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 use core::fmt;
 use core::ops::Range;
 
@@ -166,10 +167,15 @@ impl Directory {
     fn find(&self, name: &[u8]) -> Result<usize, usize> {
         self.by_name.binary_search_by(|&record| {
             self.record_entry(record)
-                .map(|entry| entry.name)
-                .cmp(&Some(name))
+                .map_or(Ordering::Less, |entry| compare_names(entry.name, name))
         })
     }
+}
+
+/// Orders complete raw directory names for an exact match.
+#[must_use]
+pub fn compare_names(candidate: &[u8], requested: &[u8]) -> Ordering {
+    candidate.cmp(requested)
 }
 
 fn decode_with_budget(

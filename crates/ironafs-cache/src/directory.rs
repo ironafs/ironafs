@@ -7,15 +7,22 @@ use core::mem::size_of;
 use core::time::Duration;
 use ironafs_budget::{Account, Reservation};
 use ironafs_proto::{DataVersion, Decision, FileId, ObjectKind, Operation, Uniquifier, Vnode};
-use ironafs_time::BootInstant;
+use ironafs_time::{BootDeadline, BootInstant};
 use ironafs_vfs::{BindingId, ContextId, HandleId, VfsError};
 
 use crate::funded::Funded;
 use crate::location::{LOCATION_WORDS, LocationUse, TrialLocation};
 use crate::proof::{CacheKey, Fence, LiveFence, RetainedProof};
+use crate::routes::Routes;
+
+mod combined;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+pub use combined::{
+    CheckedDirectoryStatus, CombinedDirectories, CombinedFillReply, DirectoryLimits, NameAnswer,
+};
 
 /// Total trial byte allowance, including the fresh comparison buffer.
 pub const TRIAL_BYTES: usize = 224 * 1024;
@@ -46,8 +53,26 @@ impl DirectoryStatus {
         self.key == other.key && self.incarnation == other.incarnation
     }
 
+    fn conflicts(self, observed: Self, decision: Decision) -> bool {
+        self.same_object(observed) && (self != observed || decision != Decision::Granted)
+    }
+
     fn comparable(self, other: Self) -> bool {
         self.same_object(other) && self.version == other.version
+    }
+
+    fn data_proof(
+        self,
+        proof: &RetainedProof,
+        operation: Operation,
+        live: &LiveProofs,
+        cap: Duration,
+    ) -> Option<RetainedProof> {
+        let proof = proof.with_first_send_cap(cap, live.now)?;
+        (proof.has_data()
+            && proof.is_for(self.incarnation, self.version)
+            && proof.matches(live.key, operation, &live.current, live.now))
+        .then_some(proof)
     }
 }
 
@@ -65,12 +90,16 @@ pub struct IndexRecord {
 }
 
 impl IndexRecord {
+    fn range(self) -> Option<core::ops::Range<usize>> {
+        if self.length == 0 {
+            return None;
+        }
+        let start = usize::try_from(self.offset).ok()?;
+        Some(start..start.checked_add(usize::from(self.length))?)
+    }
+
     fn fits(self, length: usize) -> bool {
-        self.length != 0
-            && usize::try_from(self.offset)
-                .ok()
-                .and_then(|start| start.checked_add(usize::from(self.length)))
-                .is_some_and(|end| end <= length)
+        self.range().is_some_and(|range| range.end <= length)
     }
 }
 
@@ -188,9 +217,16 @@ pub struct FillReply<'a> {
 pub struct ImageView<'a> {
     bytes: &'a [u8],
     index: &'a [IndexRecord],
+    end: BootDeadline,
 }
 
 impl ImageView<'_> {
+    /// The earliest applicable retained bound for this view.
+    #[must_use]
+    pub const fn end(&self) -> BootDeadline {
+        self.end
+    }
+
     /// The checked directory bytes.
     #[must_use]
     pub const fn bytes(&self) -> &[u8] {
@@ -215,25 +251,72 @@ struct Image<'a> {
 }
 
 impl Image<'_> {
+    fn comparison(&self) -> Comparison<'_> {
+        Comparison {
+            status: self.status,
+            fence: self.proof.fence(),
+            bytes: &self.bytes.storage,
+        }
+    }
+
     fn view(&self) -> ImageView<'_> {
         ImageView {
             bytes: &self.bytes.storage,
             index: &self.index.storage,
+            end: self.proof.expires(),
         }
     }
 
     fn eligible(&self, open: &Open, live: &LiveProofs) -> bool {
-        open.status == self.status && self.is_live(live)
+        open.status == self.status
+            && self.proof.operation() == Operation::ReadDirectory
+            && self.is_live(live)
     }
 
     fn is_live(&self, live: &LiveProofs) -> bool {
         !self.defeated
             && self.proof.matches(
                 self.status.key,
-                Operation::ReadDirectory,
+                self.proof.operation(),
                 &live.current,
                 live.now,
             )
+    }
+}
+
+struct Comparison<'a> {
+    status: DirectoryStatus,
+    fence: Fence,
+    bytes: &'a [u8],
+}
+
+impl Comparison<'_> {
+    fn check(
+        stored: impl Iterator<Item = Self>,
+        status: DirectoryStatus,
+        fence: Fence,
+        bytes: Result<Option<&[u8]>, ObservationUse>,
+    ) -> Result<bool, ObservationUse> {
+        let mut lower = false;
+        let mut different = false;
+        for image in stored {
+            if image.status.same_object(status) && status.version.0 < image.status.version.0 {
+                if image.fence != fence {
+                    return Err(ObservationUse::Retire);
+                }
+                lower = true;
+            }
+            if let Ok(Some(bytes)) = bytes
+                && image.status.comparable(status)
+                && (image.status.extent != status.extent || image.bytes != bytes)
+            {
+                different = true;
+            }
+        }
+        if different {
+            return Err(ObservationUse::Retire);
+        }
+        bytes.map(|_| lower)
     }
 }
 
@@ -243,6 +326,14 @@ struct Open {
     status: DirectoryStatus,
     proof: RetainedProof,
     defeated: bool,
+}
+
+impl Open {
+    fn page_end(&self, image: &RetainedProof, live: &LiveProofs) -> BootDeadline {
+        self.proof
+            .live_bound(&live.current)
+            .min(image.live_bound(&live.current))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -355,14 +446,32 @@ impl<'a> DirectoryStore<'a> {
             .min(account.ceiling())
             .checked_sub(base)
             .ok_or(VfsError::Busy)?;
+        Self::fund_fresh(
+            account,
+            context,
+            binding,
+            MAX_IMAGE_BYTES,
+            metadata,
+            2.min(room / IMAGE_BYTES),
+        )
+    }
+
+    fn fund_fresh(
+        account: &'a Account,
+        context: ContextId,
+        binding: BindingId,
+        bytes: usize,
+        metadata: usize,
+        image_slots: usize,
+    ) -> Result<Self, VfsError> {
         let fixed = account.reserve(metadata)?;
-        let mut fresh = Funded::new(account, MAX_IMAGE_BYTES)?;
-        fresh.storage.resize(MAX_IMAGE_BYTES, 0);
+        let mut fresh = Funded::new(account, bytes)?;
+        fresh.storage.resize(bytes, 0);
         Ok(Self {
             account,
             context,
             binding,
-            image_slots: 2.min(room / IMAGE_BYTES),
+            image_slots,
             age: 0,
             chosen: None,
             location: TrialLocation::default(),
@@ -453,6 +562,16 @@ impl<'a> DirectoryStore<'a> {
         if result != ObservationUse::Proceed {
             return result;
         }
+        self.keep_open(handle, status, proof.as_ref(), live)
+    }
+
+    fn keep_open(
+        &mut self,
+        handle: HandleId,
+        status: DirectoryStatus,
+        proof: Option<&RetainedProof>,
+        live: &LiveProofs,
+    ) -> ObservationUse {
         let Some(proof) = proof else {
             return ObservationUse::FreshOnly;
         };
@@ -500,13 +619,17 @@ impl<'a> DirectoryStore<'a> {
         if matches!(self.attempt, Some(Attempt::Start { pin, .. }) if pin.handle == handle) {
             self.settle_start(false);
         }
+        self.release_open(handle);
+        self.clear_unused_location();
+    }
+
+    fn release_open(&mut self, handle: HandleId) {
         self.end_snapshot(handle);
         for open in &mut self.opens {
             if open.is_some_and(|open| open.handle == handle) {
                 *open = None;
             }
         }
-        self.clear_unused_location();
     }
 
     /// Ends a snapshot. End its cookies in the owner too. Call this after
@@ -569,17 +692,7 @@ impl<'a> DirectoryStore<'a> {
         let Some(open) = self.can_start(handle, live) else {
             return false;
         };
-        let slots = || self.images.iter().take(self.image_slots).enumerate();
-        let slot = slots()
-            .find_map(|(slot, image)| image.is_none().then_some(slot))
-            .or_else(|| {
-                slots()
-                    .filter(|(slot, _)| !self.is_pinned(*slot))
-                    .filter_map(|(slot, image)| image.as_ref().map(|image| (slot, image)))
-                    .filter(|(_, image)| !image.is_live(live))
-                    .min_by_key(|(_, image)| image.age)
-                    .map(|(slot, _)| slot)
-            });
+        let slot = self.fill_slot(open.status, live, false, &[], None);
         let Some(slot) = slot else { return false };
         self.attempt = Some(Attempt::Fill {
             handle,
@@ -587,6 +700,71 @@ impl<'a> DirectoryStore<'a> {
             plan: open.status,
         });
         true
+    }
+
+    /// Chooses a destination without reserving it or changing installation order.
+    fn fill_slot(
+        &self,
+        status: DirectoryStatus,
+        live: &LiveProofs,
+        combined: bool,
+        other: &[Option<RetainedProof>],
+        routes: Option<&Routes<'_, '_, 1>>,
+    ) -> Option<usize> {
+        let slots = || self.images.iter().take(self.image_slots).enumerate();
+        let protected = |slot| {
+            self.is_pinned(slot)
+                || match self.attempt {
+                    Some(Attempt::Fill { slot: reserved, .. }) => reserved == Some(slot),
+                    Some(Attempt::Start { pin, .. }) => pin.slot == slot,
+                    None => false,
+                }
+        };
+        if combined
+            && let Some((slot, _)) = slots().find(|(_, image)| {
+                image
+                    .as_ref()
+                    .is_some_and(|image| image.status.same_object(status))
+            })
+        {
+            return (!protected(slot)).then_some(slot);
+        }
+        let current_for = |proof: &RetainedProof| LiveFence {
+            route: routes.map_or(live.current.route, |routes| {
+                proof.route_serial().and_then(|serial| {
+                    routes.image_route(serial, proof.key(), &live.current, live.now)
+                })
+            }),
+            ..live.current
+        };
+        slots()
+            .filter(|(slot, _)| !protected(*slot))
+            .filter_map(|(slot, image)| {
+                let Some(image) = image else {
+                    return Some((0, 0, slot));
+                };
+                if image.is_live(&LiveProofs {
+                    current: current_for(&image.proof),
+                    ..*live
+                }) || other
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|proof| {
+                        proof.matches(
+                            image.status.key,
+                            proof.operation(),
+                            &current_for(proof),
+                            live.now,
+                        )
+                    })
+                {
+                    combined.then_some((2, image.age, slot))
+                } else {
+                    Some((1, image.age, slot))
+                }
+            })
+            .min()
+            .map(|(_, _, slot)| slot)
     }
 
     /// Submit each ticket-checked status before using or refusing it,
@@ -698,7 +876,7 @@ impl<'a> DirectoryStore<'a> {
         let Attempt::Start { pin, .. } = self.attempt? else {
             return None;
         };
-        self.eligible_pin(pin, live).map(Image::view)
+        self.eligible_pin(pin, live)
     }
 
     /// Checks both proofs again at claim with the final live sample. The
@@ -737,11 +915,7 @@ impl<'a> DirectoryStore<'a> {
                 .filter(|image| !image.defeated)
                 .map(|image| image.status.key)
         {
-            let target = self
-                .pins
-                .iter()
-                .position(|item| item.is_some_and(|item| item.handle == pin.handle))
-                .or_else(|| self.pins.iter().position(Option::is_none));
+            let target = self.pin_target(pin.handle, MAX_PINS);
             if let Some(target) = target.and_then(|target| self.pins.get_mut(target)) {
                 *target = Some(pin);
                 self.chosen = Some(key);
@@ -770,7 +944,7 @@ impl<'a> DirectoryStore<'a> {
             return LocalPage::Stale;
         };
         self.eligible_pin(pin, live)
-            .map_or(LocalPage::Revalidate, |image| LocalPage::Page(image.view()))
+            .map_or(LocalPage::Revalidate, LocalPage::Page)
     }
 
     /// Reclaim unpinned expired images in idle work with a valid boot
@@ -827,14 +1001,26 @@ impl<'a> DirectoryStore<'a> {
             .find(|pin| pin.handle == handle)
     }
 
+    fn pin_target(&self, handle: HandleId, limit: usize) -> Option<usize> {
+        let pins = || self.pins.iter().take(limit);
+        pins()
+            .position(|item| item.is_some_and(|item| item.handle == handle))
+            .or_else(|| pins().position(Option::is_none))
+    }
+
     fn is_pinned(&self, slot: usize) -> bool {
         self.pins.iter().flatten().any(|pin| pin.slot == slot)
     }
 
-    fn eligible_pin(&self, pin: Pin, live: &LiveProofs) -> Option<&Image<'a>> {
+    fn eligible_pin(&self, pin: Pin, live: &LiveProofs) -> Option<ImageView<'_>> {
         let open = self.open(pin.handle, live)?;
-        self.image(pin.slot)
-            .filter(|image| image.eligible(open, live))
+        let image = self
+            .image(pin.slot)
+            .filter(|image| image.eligible(open, live))?;
+        Some(ImageView {
+            end: open.page_end(&image.proof, live),
+            ..image.view()
+        })
     }
 
     fn clear_unused_location(&mut self) {
@@ -866,37 +1052,45 @@ impl<'a> DirectoryStore<'a> {
         decision: Decision,
         fence: Fence,
     ) -> ObservationUse {
-        let mut lower = false;
-        for image in self.images.iter().flatten() {
-            if image.status.same_object(status) && status.version.0 < image.status.version.0 {
-                if image.proof.fence() != fence {
+        let lower = match Comparison::check(
+            self.images.iter().flatten().map(Image::comparison),
+            status,
+            fence,
+            Self::whole_bytes(status, phase, decision, &self.fresh.storage),
+        ) {
+            Ok(lower) => lower,
+            Err(result) => {
+                if result == ObservationUse::Retire {
                     self.retire();
-                    return ObservationUse::Retire;
                 }
-                lower = true;
+                return result;
             }
-        }
+        };
+        self.apply_status(status, phase, decision, lower)
+    }
+
+    fn whole_bytes(
+        status: DirectoryStatus,
+        phase: StatusPhase,
+        decision: Decision,
+        buffer: &[u8],
+    ) -> Result<Option<&[u8]>, ObservationUse> {
         if let StatusPhase::Data {
             operation, length, ..
         } = phase
             && decision == Decision::Granted
             && status.kind == Some(ObjectKind::Directory)
         {
-            let Some(bytes) = self.fresh.storage.get(..length).filter(|_| {
-                usize::try_from(status.extent) == Ok(length)
-                    && matches!(operation, Operation::Lookup | Operation::ReadDirectory)
-            }) else {
-                return ObservationUse::Reject(VfsError::Protocol);
-            };
-            if self.images.iter().flatten().any(|image| {
-                image.status.comparable(status)
-                    && (image.status.extent != status.extent || image.bytes.storage != bytes)
-            }) {
-                self.retire();
-                return ObservationUse::Retire;
-            }
+            return buffer
+                .get(..length)
+                .filter(|_| {
+                    usize::try_from(status.extent) == Ok(length)
+                        && matches!(operation, Operation::Lookup | Operation::ReadDirectory)
+                })
+                .map(Some)
+                .ok_or(ObservationUse::Reject(VfsError::Protocol));
         }
-        self.apply_status(status, phase, decision, lower)
+        Ok(None)
     }
 
     fn apply_status(
@@ -906,14 +1100,28 @@ impl<'a> DirectoryStore<'a> {
         decision: Decision,
         lower: bool,
     ) -> ObservationUse {
-        let conflicts = |kept: DirectoryStatus| {
-            kept.same_object(status) && (kept != status || decision != Decision::Granted)
-        };
+        self.apply_for(status, phase, decision, lower, None)
+    }
+
+    fn apply_for(
+        &mut self,
+        status: DirectoryStatus,
+        phase: StatusPhase,
+        decision: Decision,
+        lower: bool,
+        checked: Option<CheckedDirectoryStatus>,
+    ) -> ObservationUse {
+        let for_operation =
+            |operation| checked.map_or(decision, |checked| checked.decision(operation));
         for image in self.images.iter_mut().flatten() {
-            image.defeated |= conflicts(image.status);
+            image.defeated |= image
+                .status
+                .conflicts(status, for_operation(image.proof.operation()));
         }
         for open in self.opens.iter_mut().flatten() {
-            open.defeated |= conflicts(open.status);
+            open.defeated |= open
+                .status
+                .conflicts(status, for_operation(Operation::ReadDirectory));
         }
         let pinned = phase.continuation().and_then(|handle| {
             let pinned = self
@@ -936,10 +1144,14 @@ impl<'a> DirectoryStore<'a> {
                             *pin = None;
                         }
                     }
-                    self.discard_slot(slot);
+                    if checked.is_none() {
+                        self.discard_slot(slot);
+                    }
                 }
             }
-            self.clear_unused_location();
+            if checked.is_none() {
+                self.clear_unused_location();
+            }
         }
         if matches!(phase, StatusPhase::Data { .. }) && status.kind != Some(ObjectKind::Directory) {
             ObservationUse::Reject(VfsError::Stale)
@@ -969,27 +1181,21 @@ impl<'a> DirectoryStore<'a> {
         plan: DirectoryStatus,
         reply: &FillReply<'_>,
     ) -> bool {
-        let Some(proof) = reply
-            .proof
-            .with_first_send_cap(FIRST_SEND_CAP, reply.live.now)
-        else {
-            return false;
-        };
         if reply.status != plan
             || reply.index.len() > MAX_INDEX
             || !reply.index.iter().all(|record| record.fits(reply.length))
             || self.open(handle, &reply.live).is_none()
-            || !proof.has_data()
-            || !proof.is_for(reply.status.incarnation, reply.status.version)
-            || !proof.matches(
-                reply.live.key,
-                Operation::ReadDirectory,
-                &reply.live.current,
-                reply.live.now,
-            )
         {
             return false;
         }
+        let Some(proof) = reply.status.data_proof(
+            &reply.proof,
+            Operation::ReadDirectory,
+            &reply.live,
+            FIRST_SEND_CAP,
+        ) else {
+            return false;
+        };
         let Some(age) = self.age.checked_add(1) else {
             return false;
         };
