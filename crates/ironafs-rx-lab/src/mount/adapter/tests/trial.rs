@@ -91,8 +91,8 @@ pub(super) fn with_trial_model<T>(
         runner.observe.0 = observe;
         assert_eq!(
             account.reserved(),
-            fixed,
-            "{trial:?} startup keeps zero pairs"
+            fixed + 2 * RX_LIVE_SLOT,
+            "{trial:?} startup funds two slots and keeps zero pairs"
         );
         Ok(run(runner, storage))
     })

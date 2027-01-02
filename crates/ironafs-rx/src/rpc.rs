@@ -209,6 +209,8 @@ pub enum NotSentCause {
     Cancelled,
     /// A lane or the in-flight budget refused the call.
     Admission,
+    /// Local request storage could not be funded or allocated.
+    Resource,
     /// The connection or the daemon was closed.
     Closed,
     /// The deadline's clock could not be read, or its doubt is latched.
@@ -238,6 +240,8 @@ pub enum NoReplyCause {
     ClockFailed,
     /// The reply was over the call's cap: the peer ran the call.
     ReplyTooLarge,
+    /// Local reply storage could not be funded or allocated.
+    Resource,
     /// The reply failed the security object's check.
     Security(SecurityFailure),
     /// The local packet encoder refused a send.
@@ -277,6 +281,7 @@ const fn not_sent(cause: NotSentCause) -> &'static str {
         NotSentCause::Deadline => "deadline",
         NotSentCause::Cancelled => "cancelled",
         NotSentCause::Admission => "admission",
+        NotSentCause::Resource => "local resource",
         NotSentCause::Closed => "closed",
         NotSentCause::ClockFailed => "clock failed",
         NotSentCause::Security(_) => "security",
@@ -294,6 +299,7 @@ const fn no_reply(cause: NoReplyCause) -> &'static str {
         NoReplyCause::Closed => "closed",
         NoReplyCause::ClockFailed => "clock failed",
         NoReplyCause::ReplyTooLarge => "reply too large",
+        NoReplyCause::Resource => "local resource",
         NoReplyCause::Security(_) => "security",
         NoReplyCause::ProtocolViolation => "protocol violation",
     }

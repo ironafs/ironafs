@@ -20,6 +20,10 @@ use crate::{Context, Datagram, MountConfig, OwnerStop};
 
 // Maximum fresh listing workspace, including the crossing proof (byte account §5).
 const FRESH: usize = 2_440_344;
+// Old prefix plus gaps fit in one reply cap, and a replacement fits in a second.
+// The request receipt leaves before the first reply allocation.
+pub(super) const RX_PART: usize = 2 * 1_050_624;
+const _: () = assert!(RX_PART as u64 == 2 * ironafs_proto::fs::REPLY_MAX);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Pick {
@@ -239,7 +243,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
             && let Some(store) = &mut trial.store
         {
             with_store!(store, |store| store.reap(&live));
-            if let Some(room) = self.account.and_then(|a| a.reserve(FRESH).ok()) {
+            if let Some(mut room) = self.account.and_then(|a| a.reserve(FRESH).ok()) {
+                room.release(RX_PART)
+                    .map_err(|_| ListingError::Allocation)?;
                 let end = deadline.boot_at().ok_or(ListingError::VolumeMismatch)?;
                 store
                     .begin_request(room, RequestMode::Serving)
@@ -473,7 +479,12 @@ impl<D: Datagram> Owner<'_, D> {
         let trial = self.trial.as_mut().ok_or(ListingError::VolumeMismatch)?;
         let Some(Source::Borrowed(result)) = source else {
             let store = trial.store.as_mut().ok_or(ListingError::VolumeMismatch)?;
-            let _ = store.stage().map_err(refused)?;
+            if let Some(_rx) = self
+                .account
+                .and_then(|account| account.reserve(RX_PART).ok())
+            {
+                let _ = store.stage().map_err(refused)?;
+            }
             trial.pending = Some(context.slot);
             trial.serial = None;
             return Ok(None);
@@ -573,11 +584,16 @@ impl<D: Datagram> Owner<'_, D> {
             check: context.identity()?,
         };
         let store = trial.store.as_mut().ok_or(ListingError::VolumeMismatch)?;
-        match with_store!(store, |store| store
-            .request()
-            .map_err(refused)?
-            .admit(&replies, &live, deadline))
-        {
+        let rx = self
+            .account
+            .and_then(|account| account.reserve(RX_PART).ok());
+        match with_store!(store, |store| {
+            let mut request = store.request().map_err(refused)?;
+            if rx.is_none() {
+                request.release_staging();
+            }
+            request.admit(&replies, &live, deadline)
+        }) {
             Ok(_) if location.is_some() => Ok(()),
             Err(RouteError::Request(VfsError::Offline)) if location.is_none() => Ok(()),
             Err(RouteError::Request(e)) => Err(refused(e).into()),

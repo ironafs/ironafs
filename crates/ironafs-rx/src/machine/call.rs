@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::ops::{ControlFlow::Break, Deref};
 use core::time::Duration;
 
-use ironafs_budget::{Account, Allocation, ReserveError};
+use ironafs_budget::{Account, Allocation, Reservation, ReserveError};
 use ironafs_time::{AwakeInstant, Deadline, MonotonicDeadline, Stamp, Waited};
 
 use super::{CallId, Failure, Start};
@@ -162,7 +162,13 @@ impl<'a> Call<'a> {
         account: Option<&'a Account>,
     ) -> Result<Self, Failure> {
         let account = account.filter(|_| resend);
-        let bytes = Payload::copy(start.request, account).map_err(|_| Failure::StartRefused)?;
+        let bytes = Payload::copy(start.request, account).map_err(|_| {
+            if resend {
+                Failure::Resource
+            } else {
+                Failure::StartRefused
+            }
+        })?;
         Ok(Self {
             id: start.call,
             deadline: start.deadline,
@@ -182,6 +188,12 @@ impl<'a> Call<'a> {
                 prefix: Payload::default(),
                 account,
                 gaps: [const { None }; WINDOW as usize - 1],
+                gap_charge: None,
+                allocation_failure: if resend {
+                    Failure::Resource
+                } else {
+                    Failure::ReplyTooLarge
+                },
                 first: 1,
                 last_ack_first: 1,
                 last: None,
@@ -257,9 +269,9 @@ impl<'a> Call<'a> {
     }
 }
 
-struct Gap<'a> {
+struct Gap {
     sequence: u32,
-    bytes: Payload<'a>,
+    bytes: Vec<u8>,
 }
 
 pub(super) struct ReplyState<'a> {
@@ -267,7 +279,9 @@ pub(super) struct ReplyState<'a> {
     account: Option<&'a Account>,
     pub delay: Option<AwakeInstant>,
     pub last_ack_first: u32,
-    gaps: [Option<Gap<'a>>; WINDOW as usize - 1],
+    gaps: [Option<Gap>; WINDOW as usize - 1],
+    gap_charge: Option<Reservation<'a>>,
+    allocation_failure: Failure,
     first: u32,
     last: Option<u32>,
     held: usize,
@@ -344,16 +358,28 @@ impl<'a> ReplyState<'a> {
         }
         self.held = total;
         if sequence != self.first {
-            let payload = Payload::copy(bytes, self.account).map_err(|_| Failure::ReplyTooLarge)?;
             let slot = self
                 .gaps
                 .iter_mut()
                 .find(|slot| slot.is_none())
                 .ok_or(Failure::ProtocolViolation)?;
-            *slot = Some(Gap {
-                sequence,
-                bytes: payload,
-            });
+            let Payload {
+                bytes,
+                _charge: charge,
+            } = Payload::copy(bytes, self.account).map_err(|_| self.allocation_failure)?;
+            if let Some(charge) = charge {
+                let charge = charge.into_receipt();
+                if let Some(total) = &mut self.gap_charge {
+                    if let Err(charge) = total.merge(charge) {
+                        drop(bytes);
+                        drop(charge);
+                        return Err(self.allocation_failure);
+                    }
+                } else {
+                    self.gap_charge = Some(charge);
+                }
+            }
+            *slot = Some(Gap { sequence, bytes });
             return Ok((true, None));
         }
         self.append(bytes)?;
@@ -364,6 +390,13 @@ impl<'a> ReplyState<'a> {
             .and_then(Option::take)
         {
             self.append(&gap.bytes)?;
+            let capacity = gap.bytes.capacity();
+            drop(gap);
+            if let Some(charge) = &mut self.gap_charge {
+                charge
+                    .release(capacity)
+                    .map_err(|_| self.allocation_failure)?;
+            }
         }
         let gap_free = self.gaps.iter().all(Option::is_none);
         let ack = if gap_free && head.requests_ack() {
@@ -397,7 +430,7 @@ impl<'a> ReplyState<'a> {
             let target = needed.max(capacity.saturating_mul(2)).min(self.cap);
             self.prefix
                 .grow(target, self.account)
-                .map_err(|_| Failure::ReplyTooLarge)?;
+                .map_err(|_| self.allocation_failure)?;
         }
         self.prefix.bytes.extend_from_slice(bytes);
         self.first = self

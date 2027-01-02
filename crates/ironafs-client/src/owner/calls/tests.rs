@@ -22,7 +22,7 @@ use crate::{
     },
 };
 
-mod wait_read;
+pub(in crate::owner) mod wait_read;
 
 impl Ticket {
     pub(crate) fn test_previous_period(&mut self) {

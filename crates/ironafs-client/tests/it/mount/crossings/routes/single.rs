@@ -21,14 +21,14 @@ fn configured_name_keeps_spaces_and_colons() {
     let base = account.reserved();
     rig.queue(&[&rig.frames.replies[2]]);
     let mut mount = configured(&rig, &mut service, &[NAME]).unwrap();
-    assert_eq!(account.reserved(), base);
+    assert_eq!(account.reserved(), base + 2 * RX_LIVE_SLOT);
     fill(&rig, &mut mount);
-    assert_eq!(account.reserved(), base + 240);
+    assert_eq!(account.reserved(), base + 2 * RX_LIVE_SLOT + 240);
     warm(&rig);
     attributes(&rig, &mut mount).outcome.unwrap();
     assert_eq!(rig.calls(), [527, 533, 132, 527, 533, 132, 132]);
     drop(mount);
-    assert_eq!(account.reserved(), base);
+    assert_eq!(account.reserved(), base + 2 * RX_LIVE_SLOT);
 }
 
 #[test]
@@ -52,7 +52,7 @@ fn startup_claim_precedes_kind() {
             }
         );
         assert_eq!(rig.calls(), [527, 533, 132]);
-        assert_eq!(account.reserved(), base);
+        assert_eq!(account.reserved(), base + 2 * RX_LIVE_SLOT);
     }
 }
 

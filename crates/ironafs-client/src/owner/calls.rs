@@ -454,6 +454,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
                     call.handed = false;
                     call.accepted = None;
                     call.ticket = None;
+                    drop(outcome);
                     self.start(call);
                     return None;
                 }
@@ -1124,6 +1125,7 @@ pub(super) fn rpc(cause: NotSentCause, handed: bool) -> CallError {
             NotSentCause::Security(reason) => NoReplyCause::Security(reason),
             // The first hand-off of a startup repeat has its own socket-gap check.
             NotSentCause::SocketGap => return CallError::Rpc(RpcError::NotSent(cause)),
+            NotSentCause::Resource => NoReplyCause::Resource,
             NotSentCause::Admission | NotSentCause::ProtocolViolation => {
                 NoReplyCause::ProtocolViolation
             }
@@ -1149,6 +1151,7 @@ fn failed(failure: Failure, sent: bool) -> RpcError {
         }
         | Failure::DeadlineInvalid => NotSentCause::Deadline,
         Failure::StartRefused => NotSentCause::Admission,
+        Failure::Resource => NotSentCause::Resource,
         _ => NotSentCause::ProtocolViolation,
     };
     match rpc(cause, sent) {

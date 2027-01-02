@@ -706,3 +706,92 @@ fn seeded_model_recovers_request_or_reply_loss_and_passes_bc8() {
         }
     }
 }
+
+#[test]
+fn terminal_model_keeps_one_logical_call_when_every_reply_is_lost_or_acked_then_silent() {
+    use ironafs_rx::{
+        machine::Failure,
+        packet::{OutgoingAck, encode_ack},
+    };
+
+    for seed in 1..=4 {
+        for receipt in [false, true] {
+            let mut run = ModelCall::open(seed);
+            let first = run.hand_off(true);
+            let head = Header::decode(first.first_chunk().unwrap()).unwrap();
+            let mut discarded = [0; PACKET_MAX];
+            assert!(matches!(run.link.receive(&mut discarded), Io::Accepted(_)));
+            if receipt {
+                let mut ack = [0; PACKET_MAX];
+                let len = encode_ack(
+                    SendHeader {
+                        epoch: head.epoch,
+                        connection: head.connection,
+                        call: head.call,
+                        serial: 1,
+                        service: head.service,
+                    },
+                    OutgoingAck::Delay { first_packet: 2 },
+                    &mut ack,
+                )
+                .unwrap();
+                ack[21] &= !1;
+                run.machine
+                    .step(
+                        Some(run.clock.sample().unwrap()),
+                        Input::Read {
+                            local: LINK_ENDPOINT,
+                            peer: ENDPOINTS[0],
+                            bytes: &ack[..len],
+                        },
+                        &mut |_| panic!("receipt is not a reply"),
+                    )
+                    .unwrap();
+                assert!(
+                    run.machine
+                        .next_send(&mut discarded, &mut |_| panic!("early verdict"))
+                        .is_none()
+                );
+            } else {
+                for delay in [1, 2, 4, 8] {
+                    run.advance(Duration::from_secs(delay));
+                    let copy = run.hand_off(true);
+                    assert_eq!(copy[21], 0x07);
+                    assert_eq!(&copy[..16], &first[..16]);
+                    assert!(matches!(run.link.receive(&mut discarded), Io::Accepted(_)));
+                }
+            }
+            run.clock
+                .advance(Duration::from_secs(if receipt { 20 } else { 5 }))
+                .unwrap();
+            let mut notices = Vec::new();
+            run.machine
+                .step(Some(run.clock.sample().unwrap()), Input::Tick, &mut |n| {
+                    notices.push(n);
+                })
+                .unwrap();
+            assert_eq!(
+                notices,
+                [Notice::Call(
+                    CallId(1),
+                    Outcome::Failed(
+                        Failure::DeadlineExceeded {
+                            clock_failed: false
+                        },
+                        true
+                    )
+                )]
+            );
+            assert!(
+                run.machine
+                    .next_send(&mut discarded, &mut |_| panic!("second verdict"))
+                    .is_none()
+            );
+            assert_eq!(
+                run.machine.counts().request_retransmits,
+                if receipt { 0 } else { 4 }
+            );
+            assert_eq!(run.link.models.borrow().dispatches.get(), 1);
+        }
+    }
+}

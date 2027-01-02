@@ -37,7 +37,7 @@ enum SampleStep {
     Override(Result<Stamp, ClockError>),
 }
 
-struct ScriptClock<'a> {
+pub(in crate::owner) struct ScriptClock<'a> {
     inner: &'a SeededClock,
     samples: AtomicUsize,
     waits: AtomicUsize,
@@ -47,7 +47,7 @@ struct ScriptClock<'a> {
 }
 
 impl<'a> ScriptClock<'a> {
-    fn new(inner: &'a SeededClock) -> Self {
+    pub(in crate::owner) fn new(inner: &'a SeededClock) -> Self {
         Self {
             inner,
             samples: AtomicUsize::new(0),
@@ -66,7 +66,7 @@ impl<'a> ScriptClock<'a> {
         self.wait_results.lock().unwrap().push_back(waited);
     }
 
-    fn samples(&self) -> usize {
+    pub(in crate::owner) fn samples(&self) -> usize {
         self.samples.load(Ordering::SeqCst)
     }
 
@@ -74,7 +74,7 @@ impl<'a> ScriptClock<'a> {
         self.waits.load(Ordering::SeqCst)
     }
 
-    fn reset_counts(&self) {
+    pub(in crate::owner) fn reset_counts(&self) {
         self.samples.store(0, Ordering::SeqCst);
         self.waits.store(0, Ordering::SeqCst);
         *self.last_deadline.lock().unwrap() = None;
@@ -1383,4 +1383,163 @@ fn raw_begin_and_fetch_cannot_select_resends_by_opcode() {
         assert_eq!(owner.io.0.len(), 1);
         assert_eq!(owner.outgoing_counts().request_retransmits, 0);
     }
+}
+
+#[test]
+fn sponsored_failed_reply_stamp_counts_once_and_can_exhaust_the_fence() {
+    for exhausted in [false, true] {
+        let observations = [false, true].map(|resend| {
+            let site = Site::new();
+            let clock = ScriptClock::new(&site.clock);
+            let (mut owner, _) = if resend {
+                resend_call(&site, &clock)
+            } else {
+                live_handed(&site, &clock, true, Duration::from_secs(20), None)
+            };
+            let before = if exhausted { u64::MAX } else { owner.count };
+            owner.count = before;
+            let reply = reply_to(&owner.io.socket.0[0], b"ok");
+            owner.io.reads.push_back(Io::Accepted((
+                Received {
+                    len: reply.len(),
+                    cut: false,
+                    local: LOCAL,
+                    peer: Peer(FILE.into()),
+                },
+                reply,
+            )));
+            for _ in 0..=usize::from(resend) {
+                clock.push_sample(SampleStep::Advance(Duration::ZERO));
+            }
+            clock.push_sample(SampleStep::Override(Err(ClockError::new(
+                ironafs_time::ClockKind::Boot,
+            ))));
+            owner.turn();
+            (owner.count, owner.veto, owner.take().unwrap().unwrap_err())
+        });
+        assert_eq!(observations[0], observations[1]);
+        assert_eq!(observations[0].0, if exhausted { u64::MAX } else { 1 });
+        assert_eq!(observations[0].1, exhausted);
+    }
+}
+
+#[test]
+fn crossed_reply_releases_room_before_the_replacement_start() {
+    use ironafs_budget::{Account, PROCESS_BYTES};
+    use ironafs_proto::Procedure;
+
+    let site = Site::new();
+    let account = Account::new(PROCESS_BYTES);
+    let mut owner = site
+        .owner_with(WaitSocket::new(false))
+        .with_safety(&account)
+        .unwrap();
+    let connection = owner
+        .open(
+            Server::File,
+            Peer(FILE.into()),
+            ironafs_rx::ServiceId(1),
+            &ironafs_rx::NullClass,
+        )
+        .unwrap();
+    let _pressure = account
+        .reserve(account.ceiling() - account.reserved() - 4)
+        .unwrap();
+    owner
+        .begin_call(
+            site.read(connection, Server::File, Duration::from_secs(20)),
+            Some(Procedure::FetchStatus),
+            None,
+        )
+        .unwrap();
+    owner.turn();
+    let bytes = reply_to(&owner.io.socket.0[0], b"page");
+    owner.io.reads.push_back(Io::Accepted((
+        Received {
+            len: bytes.len(),
+            cut: false,
+            local: LOCAL,
+            peer: Peer(FILE.into()),
+        },
+        bytes,
+    )));
+    owner.turn();
+    assert_eq!(account.reserved(), account.ceiling());
+    assert!(owner.advance_count());
+    assert!(owner.take().is_none());
+    assert!(owner.active.as_ref().unwrap().outcome.is_none());
+    owner.turn();
+    assert_eq!(
+        owner.io.socket.0.len(),
+        3,
+        "request, completion ACK and replacement DATA"
+    );
+    assert_eq!(&owner.io.socket.0[2][8..12], &2_u32.to_be_bytes());
+}
+
+#[test]
+fn lost_replies_and_receipt_then_silence_end_without_a_replacement_call() {
+    use ironafs_rx::{
+        NoReplyCause, RpcError,
+        packet::{Header, OutgoingAck, PACKET_MAX, SendHeader, encode_ack},
+    };
+
+    let observations = [false, true].map(|receipt| {
+        let site = Site::new();
+        let clock = ScriptClock::new(&site.clock);
+        let (mut owner, _) = resend_call(&site, &clock);
+        let sequence = owner.sequence;
+        if receipt {
+            let head = Header::decode(owner.io.socket.0[0].first_chunk().unwrap()).unwrap();
+            let mut ack = [0; PACKET_MAX];
+            let len = encode_ack(
+                SendHeader {
+                    epoch: head.epoch,
+                    connection: head.connection,
+                    call: head.call,
+                    serial: 1,
+                    service: head.service,
+                },
+                OutgoingAck::Delay { first_packet: 2 },
+                &mut ack,
+            )
+            .unwrap();
+            ack[21] &= !1;
+            owner.io.reads.push_back(Io::Accepted((
+                Received {
+                    len,
+                    cut: false,
+                    local: LOCAL,
+                    peer: Peer(FILE.into()),
+                },
+                ack[..len].to_vec(),
+            )));
+            owner.turn();
+        }
+        for seconds in [1, 2, 4, 3] {
+            site.advance(Duration::from_secs(seconds));
+            owner.turn();
+        }
+        let verdict = owner.take().and_then(Result::err);
+        let same_call = owner
+            .io
+            .socket
+            .0
+            .iter()
+            .all(|bytes| bytes[8..12] == owner.io.socket.0[0][8..12]);
+        (
+            verdict,
+            owner.sequence - sequence,
+            owner.outgoing_counts().request_retransmits,
+            same_call,
+        )
+    });
+    let timeout = crate::CallError::Rpc(RpcError::NoReply(NoReplyCause::PeerLost));
+    assert_eq!(
+        observations,
+        [
+            (Some(timeout.clone()), 0, 3, true),
+            (Some(timeout), 0, 0, true)
+        ]
+    );
 }

@@ -71,6 +71,26 @@ impl<K: Ord, V> SortedMap<K, V> {
         reserve_bounded(&mut self.entries, limit)
     }
 
+    /// Reserves one insertion slot, keeping both tables funded through replacement.
+    ///
+    /// # Errors
+    ///
+    /// Returns a capacity or funding refusal without changing the table.
+    pub fn reserve_funded<'a>(
+        &mut self,
+        limit: usize,
+        account: &'a Account,
+        charge: &mut Option<Allocation<'a>>,
+    ) -> Result<(), ReserveError> {
+        if let Some(target) = growth_target(&self.entries, limit)? {
+            let (mut replacement, receipt) = Self::fixed(account, target)?;
+            replacement.entries.append(&mut self.entries);
+            *self = replacement;
+            *charge = Some(receipt);
+        }
+        Ok(())
+    }
+
     /// Iterates over entries in ascending key order.
     pub fn iter(&self) -> impl Iterator<Item = &(K, V)> {
         self.entries.iter()
@@ -140,15 +160,18 @@ impl<K: Ord, V> Default for SortedMap<K, V> {
 ///
 /// Returns Busy on allocation failure or a full table.
 pub fn reserve_bounded<T>(entries: &mut Vec<T>, limit: usize) -> Result<(), ReserveError> {
+    if let Some(target) = growth_target(entries, limit)? {
+        entries
+            .try_reserve_exact(target - entries.len())
+            .map_err(|_| ReserveError::Busy)?;
+    }
+    Ok(())
+}
+
+fn growth_target<T>(entries: &Vec<T>, limit: usize) -> Result<Option<usize>, ReserveError> {
     let len = entries.len();
     if len >= limit {
         return Err(ReserveError::Busy);
     }
-    if len == entries.capacity() {
-        let target = len.saturating_mul(2).max(1).min(limit);
-        entries
-            .try_reserve_exact(target - len)
-            .map_err(|_| ReserveError::Busy)?;
-    }
-    Ok(())
+    Ok((len == entries.capacity()).then(|| len.saturating_mul(2).max(1).min(limit)))
 }

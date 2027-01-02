@@ -21,6 +21,7 @@ pub(super) const fn listing_error(error: ListingError) -> VfsError {
             }
             NoReplyCause::Cancelled => VfsError::Interrupted,
             NoReplyCause::Closed => VfsError::Stale,
+            NoReplyCause::Resource => VfsError::Busy,
             NoReplyCause::NetworkChanged
             | NoReplyCause::ReplyTooLarge
             | NoReplyCause::Security(_)
@@ -73,6 +74,7 @@ pub(super) const fn not_sent(cause: NotSentCause) -> VfsError {
         NotSentCause::Deadline | NotSentCause::ClockFailed => VfsError::TimedOut,
         NotSentCause::Closed | NotSentCause::SocketGap => VfsError::Stale,
         NotSentCause::Cancelled => VfsError::Interrupted,
+        NotSentCause::Resource => VfsError::Busy,
         NotSentCause::Admission | NotSentCause::Security(_) | NotSentCause::ProtocolViolation => {
             VfsError::Protocol
         }

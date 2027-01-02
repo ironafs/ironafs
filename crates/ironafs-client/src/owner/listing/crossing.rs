@@ -177,6 +177,7 @@ impl<D: Datagram> Owner<'_, D> {
         self.fresh_after_decode(&ticket)?;
         self.crossing_fence(tickets, request.cancel.as_ref())?;
         let entry = EntryValues::decoded(&decoded);
+        drop(reply.reply);
         let evidence = entry.evidence;
         ticket.volume = evidence.read_write_id;
         let entry_index = tickets.len();

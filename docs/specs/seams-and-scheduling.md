@@ -1264,11 +1264,11 @@ encoding is the simulator's specification's.
      with no cancel, stop, fence or deferred retirement, T and the
      deadline are not reached and the hand-off margin is left, and every
      check of a first hand-off still passes against the original
-     tickets. Use the same guard for link and permit, planning and
-     earlier tickets, borrowed route, destination and mark. It consults
-     any additional proof that the first hand-off consults. Skip
-     socket-gap freshness for a resend. If a check fails, do not send, and turn
-     the timer off for the rest of the call. That alone settles nothing:
+     tickets: link and permit, planning and earlier tickets, borrowed
+     route and retained proof, destination and mark. Socket-gap
+     freshness is not needed. The resend uses the first hand-off's guard
+     and rechecks earlier tickets in both receive modes. If a check fails,
+     do not send, and turn the timer off for the rest of the call. That alone settles nothing:
      T, the deadline, a stop, a cutoff and the fences on the reply end
      the call by the rules they have without a resend. A resend is one
      owner attempt with no same-hold error repeat. A socket refusal before

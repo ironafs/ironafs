@@ -5,7 +5,7 @@ use super::*;
 use ironafs_budget::Account;
 
 use super::super::idle::root_attributes as attributes;
-use crossing::{FRESH, NAMES, ROOM};
+use crossing::{FRESH, FRESH_HELD, NAMES, ROOM, RX_LIVE_SLOT};
 
 mod admission;
 mod fences;
@@ -89,12 +89,13 @@ fn cold_then_borrow_then_drop_before_end() {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut owner = owner(&rig, &account);
-        let before = account.reserved();
+        let fixed = account.reserved();
         let mut mount = trial_for(&rig, &mut owner, single);
+        let before = fixed + 2 * RX_LIVE_SLOT;
         assert_eq!(account.reserved(), before);
         rig.queue(&[&rig.frames.replies[2]]);
         attributes(&rig, &mut mount).outcome.unwrap();
-        assert_eq!(account.reserved(), before + FRESH + 240);
+        assert_eq!(account.reserved(), before + FRESH_HELD + 240);
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         assert_eq!(account.reserved(), before + 240);
         warm(&rig);
@@ -193,7 +194,7 @@ fn binding_hit_second_miss_then_two_hits_and_replay() {
     let rig = Rig::new();
     let account = Account::new(ROOM);
     let mut owner = owner(&rig, &account);
-    let base = account.reserved();
+    let base = account.reserved() + 2 * RX_LIVE_SLOT;
     let mut mount = trial(&rig, &mut owner);
     fill(&rig, &mut mount);
     edge(&rig, true);
@@ -227,7 +228,7 @@ fn binding_hit_second_miss_then_two_hits_and_replay() {
     rig.script.would_block();
     rig.fs(&[0; 4]);
     refused(attributes(&rig, &mut mount), VfsError::Protocol);
-    assert_eq!(account.reserved(), base + FRESH);
+    assert_eq!(account.reserved(), base + FRESH_HELD);
 }
 
 #[test]
@@ -237,7 +238,7 @@ fn expiry_on_handoff_or_wait_cancels_and_retires() {
             let rig = Rig::new();
             let account = Account::new(ROOM);
             let mut owner = owner(&rig, &account);
-            let base = account.reserved();
+            let base = account.reserved() + 2 * RX_LIVE_SLOT;
             let mut mount = trial_for(&rig, &mut owner, single);
             fill(&rig, &mut mount);
             let before = rig.calls().len();
@@ -374,7 +375,10 @@ fn old_starts_keep_their_traces() {
         rig.script.would_block();
         rig.queue(&[&rig.directory(21).0]);
         rig.information(&mut mount, &handle, ROOT).outcome.unwrap();
-        assert_eq!(account.reserved(), base);
+        assert_eq!(
+            account.reserved(),
+            base + if mode == "plain" { 0 } else { 2 * RX_LIVE_SLOT }
+        );
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         assert_eq!(mount.release(HandleKind::Directory, ROOT, &handle), Ok(()));
         refused(rig.information(&mut mount, &handle, ROOT), VfsError::Stale);
@@ -409,7 +413,10 @@ fn old_starts_keep_their_traces() {
         );
         assert_eq!(rig.time.last_wait_kind(), Some(clock));
         assert_eq!(base, room);
-        assert_eq!(account.reserved(), base);
+        assert_eq!(
+            account.reserved(),
+            base + if mode == "plain" { 0 } else { 2 * RX_LIVE_SLOT }
+        );
     }
 }
 
@@ -464,39 +471,29 @@ fn kinds_reserve_a_second_of_the_borrow() {
 #[test]
 fn receipt_stage_slot_and_bypass_are_independent() {
     for single in [true, false] {
-        let rig = Rig::new();
-        let account = Account::new(ROOM);
-        let mut owner = owner(&rig, &account);
-        let mut mount = trial_for(&rig, &mut owner, single);
-        let base = account.reserved();
-        let reply = rig.frames.replies[0].len() * 2;
-
-        // The fresh envelope still fits, but a request funded separately
-        // from it cannot start at the ceiling.
-        let pressure = account.reserve(ROOM - base - FRESH).unwrap();
-        let before = rig.calls().len();
-        refused(attributes(&rig, &mut mount), VfsError::Protocol);
-        assert_eq!(rig.calls().len(), before);
-        assert_eq!(account.reserved(), ROOM);
-        finish(&mut mount, HeldReply::Answer, ACCEPTED);
-        drop(pressure);
-
-        // A candidate and slot fit alongside the independently funded Rx
-        // buffers. With one byte less than the fresh envelope, bypass still
-        // qualifies on the wire without using the kept slot.
-        let pressure = account.reserve(ROOM - base - FRESH - 480 - reply).unwrap();
-        fill(&rig, &mut mount);
-        drop(pressure);
-        assert_eq!(account.reserved(), base + 240);
-        let before = rig.calls().len();
-        let pressure = account.reserve(ROOM - base - 240 - FRESH + 1).unwrap();
-        fill(&rig, &mut mount);
-        assert_eq!(&rig.calls()[before..], [527, 533, 132]);
-        drop(pressure);
-        assert_eq!(account.reserved(), base + 240);
-        warm(&rig);
-        attributes(&rig, &mut mount).outcome.unwrap();
-        assert_eq!(&rig.calls()[before + 3..], [132]);
+        for extra in [0, 240, 480] {
+            let rig = Rig::new();
+            let account = Account::new(ROOM);
+            let mut owner = owner(&rig, &account);
+            let mut mount = trial_for(&rig, &mut owner, single);
+            let base = account.reserved();
+            let pressure = account.reserve(ROOM - base - FRESH - extra).unwrap();
+            fill(&rig, &mut mount);
+            let before = rig.calls().len();
+            drop(pressure);
+            let slot = if extra == 480 { 240 } else { 0 };
+            assert_eq!(account.reserved(), base + slot);
+            let pressure = account.reserve(ROOM - base - slot - FRESH + 1).unwrap();
+            fill(&rig, &mut mount);
+            assert_eq!(&rig.calls()[before..], [527, 533, 132]);
+            drop(pressure);
+            assert_eq!(account.reserved(), base + slot);
+            if slot != 0 {
+                warm(&rig);
+                attributes(&rig, &mut mount).outcome.unwrap();
+                assert_eq!(&rig.calls()[before + 3..], [132]);
+            }
+        }
     }
 }
 
@@ -506,7 +503,7 @@ fn no_room_held_on_local_refusal_failed_start_or_stopped_drop() {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut service = owner(&rig, &account);
-        let base = account.reserved();
+        let base = account.reserved() + 2 * RX_LIVE_SLOT;
         let mut mount = trial_for(&rig, &mut service, single);
         let (env, caller) = rig.caller(&mut mount);
         refused(
@@ -528,13 +525,13 @@ fn no_room_held_on_local_refusal_failed_start_or_stopped_drop() {
         rig.fs(&data);
         listing(rig.page(&mut mount, &handle, ROOT, Cookie::START));
         mount.stop(ironafs_client::OwnerStop::Shutdown, |_| {});
-        assert_eq!(account.reserved(), base + FRESH);
+        assert_eq!(account.reserved(), base + FRESH_HELD);
         drop(mount);
         assert_eq!(account.reserved(), base);
 
         let other = Rig::new();
         let mut service = owner(&other, &account);
-        let base = account.reserved();
+        let base = account.reserved() + 2 * RX_LIVE_SLOT;
         if single {
             other.queue(&[&other.file_status(4)]);
         } else {
@@ -559,15 +556,15 @@ fn deferred_kind_loss_survives_until_replacement_write() {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut owner = owner(&rig, &account);
-        let base = account.reserved();
+        let base = account.reserved() + 2 * RX_LIVE_SLOT;
         let mut mount = trial_for(&rig, &mut owner, single);
         let handle = rig.open_directory(&mut mount);
         page_at(&rig, &mut mount, &handle, 1100);
         assert_eq!(mount.directory_kinds(1), Ok(vec![None]));
         assert_eq!(mount.check(HeldReply::Error), Ok(()));
-        assert_eq!(account.reserved(), base + FRESH + 240);
+        assert_eq!(account.reserved(), base + FRESH_HELD + 240);
         mount.settle(SettledReply::NotAccepted);
-        assert_eq!(account.reserved(), base + FRESH);
+        assert_eq!(account.reserved(), base + FRESH_HELD);
         assert!(!mount.end());
         assert_eq!(account.reserved(), base);
     }
@@ -784,7 +781,7 @@ fn every_later_chunk_and_target_location_call_observes_the_end() {
                 VfsError::Stale,
             );
             assert_eq!(rig.calls().len() - before, chunk + 1);
-            assert_eq!(account.reserved(), base + FRESH);
+            assert_eq!(account.reserved(), base + FRESH_HELD);
         }
     }
     for call in [527, 533] {
@@ -974,7 +971,7 @@ fn aborted_entry_releases_candidate_before_error_write() {
             let rig = Rig::new();
             let account = Account::new(ROOM);
             let mut owner = owner(&rig, &account);
-            let base = account.reserved();
+            let base = account.reserved() + 2 * RX_LIVE_SLOT;
             let mut mount = trial_for(&rig, &mut owner, single);
             rig.script.would_block();
             if at_address {
@@ -982,7 +979,7 @@ fn aborted_entry_releases_candidate_before_error_write() {
             }
             rig.abort_location();
             refused(attributes(&rig, &mut mount), VfsError::Protocol);
-            assert_eq!(account.reserved(), base + FRESH);
+            assert_eq!(account.reserved(), base + FRESH_HELD);
             finish(&mut mount, HeldReply::Answer, ACCEPTED);
             assert_eq!(account.reserved(), base);
             let before = rig.calls().len();
@@ -998,7 +995,7 @@ fn failed_write_after_a_successful_claim_discards_the_request() {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut owner = owner(&rig, &account);
-        let base = account.reserved();
+        let base = account.reserved() + 2 * RX_LIVE_SLOT;
         let mut mount = trial_for(&rig, &mut owner, single);
         rig.queue(&[&rig.frames.replies[2]]);
         attributes(&rig, &mut mount).outcome.unwrap();

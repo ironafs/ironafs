@@ -2111,6 +2111,50 @@ fn resend_at_mark_never_calls_socket_but_post_mark_keeps_attempt_count() {
 }
 
 #[test]
+fn resend_cutoff_after_a_socket_attempt_does_not_sample_again() {
+    use crate::owner::calls::tests::wait_read::ScriptClock;
+
+    let samples = [false, true].map(|interrupt| {
+        let site = Site::new();
+        let clock = ScriptClock::new(&site.clock);
+        let mut owner = owner(&site, MARK);
+        owner.clock = &clock;
+        begin_eligible(&mut owner);
+        owner.turn();
+        site.advance(Duration::from_secs(1));
+        clock.reset_counts();
+        if interrupt {
+            owner.io.change_at_attempt = Some(2);
+            owner.io.before_socket = Change::Advance(4_000_000_000);
+        }
+        owner.io.outcomes.push_back(Attempt {
+            result: if interrupt {
+                Io::Error(ErrorKind::Interrupted)
+            } else {
+                Io::Accepted(())
+            },
+            after: if interrupt {
+                Change::None
+            } else {
+                Change::Advance(4_000_000_000)
+            },
+            after_sample: Change::None,
+        });
+        stopped(
+            || {
+                owner.turn();
+            },
+            SendCutoff::Mark,
+        );
+        assert_eq!(owner.io.attempted.len(), 2);
+        assert_eq!(owner.io.refused, usize::from(interrupt));
+        assert_eq!(owner.outgoing_counts().request_retransmits, 1);
+        clock.samples()
+    });
+    assert_eq!(samples, [5, 7]);
+}
+
+#[test]
 fn prepared_resend_refuses_t_cancel_retirement_and_wrong_destination() {
     for case in 0..4 {
         let site = Site::new();

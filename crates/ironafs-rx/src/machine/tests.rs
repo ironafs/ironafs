@@ -44,12 +44,16 @@ fn each_open_reservation_can_fail_without_spending_an_identity() {
     }
 }
 
+fn open_and_args() -> (Machine<'static>, Start<'static>) {
+    open_for_args(Machine::new())
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "rule 7: the test supplies its clock"
 )]
-fn open_and_args() -> (Machine<'static>, Start<'static>) {
-    let mut machine = Machine::new();
+fn open_for_args(machine: Machine<'_>) -> (Machine<'_>, Start<'static>) {
+    let mut machine = machine;
     let open = Open {
         handle: HANDLE,
         local: (AddrFamily::V4, EndpointGeneration(1)),
@@ -215,8 +219,7 @@ fn one_octet_data_grows_reply_geometrically_up_to_cap() {
 #[test]
 fn full_ack_queue_ends_the_call_instead_of_growing() {
     let account = Account::new(ironafs_budget::PROCESS_BYTES);
-    let (machine, args) = open_and_args();
-    let mut machine = machine.with_safety(&account).unwrap();
+    let (mut machine, args) = open_for_args(Machine::new().with_safety(&account).unwrap());
     assert_eq!(
         machine.start(
             Some(NOW),
@@ -488,4 +491,60 @@ fn resend_attempt_counter_saturates() {
         &mut |_| panic!("unexpected notice")
     ));
     assert_eq!(machine.counts.request_retransmits, u64::MAX);
+}
+
+#[test]
+fn used_machine_refuses_account_attachment() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let (mut machine, start) = open_and_args();
+    machine
+        .start(Some(NOW), start, true, &mut |_| panic!("start refused"))
+        .unwrap();
+    assert!(matches!(
+        machine.with_safety(&account),
+        Err(ReserveError::Busy)
+    ));
+    assert_eq!(account.reserved(), 0);
+}
+
+#[test]
+fn live_table_funds_old_and_replacement_capacity_before_opening() {
+    let account = Account::new(ironafs_budget::PROCESS_BYTES);
+    let (opened, _) = open_and_args();
+    let open = opened.live.get(&4).unwrap().open;
+    let mut machine = Machine::new().with_safety(&account).unwrap();
+    let safety = account.reserved();
+    let slot = size_of::<(u32, Connection<'_>)>();
+    assert!(slot <= 1_536, "gap receipts must fit the live table budget");
+    assert_eq!(machine.live.capacity(), 0);
+    let mut draw = |bytes: &mut [u8; 8]| {
+        *bytes = [0, 0, 0, 1, 0, 0, 0, 1];
+        true
+    };
+    machine.open(open, &mut draw).unwrap();
+    assert_eq!(account.reserved(), safety + slot);
+    let second = Open {
+        handle: ConnId(2),
+        ..open
+    };
+    let mut draw_second = |bytes: &mut [u8; 8]| {
+        *bytes = [0, 0, 0, 1, 0, 0, 0, 2];
+        true
+    };
+    let pressure = account
+        .reserve(account.ceiling() - account.reserved() - (2 * slot - 1))
+        .unwrap();
+    assert_eq!(
+        machine.open(second, &mut draw_second),
+        Err(OpenError::Allocation)
+    );
+    assert_eq!(machine.live.capacity(), 1);
+    assert_eq!(machine.pairs.len(), 1);
+    drop(pressure);
+    machine.open(second, &mut draw_second).unwrap();
+    assert_eq!(account.reserved(), safety + 2 * slot);
+    machine.close(HANDLE, &mut |_| {});
+    assert_eq!(account.reserved(), safety + 2 * slot);
+    drop(machine);
+    assert_eq!(account.reserved(), 0);
 }

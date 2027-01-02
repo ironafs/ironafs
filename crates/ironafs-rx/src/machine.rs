@@ -139,6 +139,7 @@ pub struct Machine<'a> {
     counts: Counts,
     safety: Option<Allocation<'a>>,
     account: Option<&'a Account>,
+    live_charge: Option<Allocation<'a>>,
     #[cfg(test)]
     open_limits: Option<[usize; 3]>,
 }
@@ -156,7 +157,7 @@ impl<'a> Machine<'a> {
     ///
     /// # Errors
     ///
-    /// Returns Busy if the queue is already allocated or the allocation is refused.
+    /// Returns Busy if the queue is already allocated or if a live table was allocated or funding is refused.
     pub fn with_safety<'account>(
         self,
         account: &'account Account,
@@ -165,7 +166,8 @@ impl<'a> Machine<'a> {
         'a: 'account,
     {
         let mut machine: Machine<'account> = self;
-        if machine.safety.is_some() || machine.acks.capacity() != 0 {
+        if machine.safety.is_some() || machine.acks.capacity() != 0 || machine.live.capacity() != 0
+        {
             return Err(ReserveError::Busy);
         }
         let (queue, charge) = account.fixed_queue(READ_BATCH + IDENTITIES)?;
@@ -344,7 +346,13 @@ impl<'a> Machine<'a> {
                 #[cfg(test)]
                 let limits = self.open_limits.unwrap_or(limits);
                 let [live_limit, handles_limit, pairs_limit] = limits;
-                if self.live.reserve_bounded(live_limit).is_err()
+                let live_room = if let Some(account) = self.account {
+                    self.live
+                        .reserve_funded(live_limit, account, &mut self.live_charge)
+                } else {
+                    self.live.reserve_bounded(live_limit)
+                };
+                if live_room.is_err()
                     || self.handles.reserve_bounded(handles_limit).is_err()
                     || self.pairs.reserve_bounded(pairs_limit).is_err()
                 {

@@ -370,10 +370,12 @@ impl<'a, D: Datagram> Owner<'a, D> {
                             };
                         }
                     }
-                    post = self.clock.sample().ok();
+                    if cutoff.is_none() {
+                        post = self.clock.sample().ok();
+                    }
                     (
                         ResendResult::Attempted(post.map(|stamp| stamp.awake)),
-                        post.is_none(),
+                        cutoff.is_none() && post.is_none(),
                     )
                 }
                 Some(CheckedSend::Refused(SendRefusal::Cutoff(reason))) => {
@@ -612,7 +614,7 @@ impl<'a, D: Datagram> Owner<'a, D> {
         if action.retransmission && self.machine.prepared_call_expired(now) {
             return Err(error(NotSentCause::Deadline));
         }
-        let check_prefix = self.idle.is_some() && (!call.handed || action.retransmission);
+        let check_prefix = action.retransmission || self.idle.is_some() && !call.handed;
         if action.kind == SendKind::Request && self.has_trial() {
             self.route_guard(action.call, now, margin, !action.retransmission)
                 .map_err(|e| (e, false))?;
@@ -1040,7 +1042,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         {
             **count += 1;
         }
-        let post = if let Some(pre) = pre {
+        let post = if let Some(pre) = pre
+            && (self.idle.is_some() || !matches!(received, Io::Accepted(_)))
+        {
             let sampled = self.sample_clock_for_bracket();
             // The transport has already reported this loss, even if the
             // return stamp fails and no packet can be classified.

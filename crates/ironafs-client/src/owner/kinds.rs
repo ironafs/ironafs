@@ -385,6 +385,9 @@ impl<'a, D: Datagram> Owner<'a, D> {
         {
             return Err(NotSentCause::ClockFailed);
         }
+        if matches!(outcome, Outcome::Failed(Failure::Resource, _)) {
+            return Err(NotSentCause::Resource);
+        }
         match call.refusal() {
             Some(CallError::Rpc(RpcError::NoReply(NoReplyCause::ClockFailed))) => {
                 Err(NotSentCause::ClockFailed)

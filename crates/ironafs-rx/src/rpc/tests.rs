@@ -49,6 +49,7 @@ table! {
         SocketGap => "not sent: socket gap",
         Cancelled => "not sent: cancelled",
         Admission => "not sent: admission",
+        Resource => "not sent: local resource",
         Closed => "not sent: closed",
         ClockFailed => "not sent: clock failed",
         Security(SecurityFailure::new()) as (_) => "not sent: security",
@@ -62,6 +63,7 @@ table! {
         Closed => "no reply: closed",
         ClockFailed => "no reply: clock failed",
         ReplyTooLarge => "no reply: reply too large",
+        Resource => "no reply: local resource",
         Security(SecurityFailure::new()) as (_) => "no reply: security",
         ProtocolViolation => "no reply: protocol violation",
     }

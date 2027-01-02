@@ -157,6 +157,8 @@ pub enum Outcome<'account> {
 pub enum Failure {
     /// The connection or request could not take this start.
     StartRefused,
+    /// An eligible call could not allocate its request or reply storage.
+    Resource,
     /// The deadline is too far ahead.
     DeadlineInvalid,
     /// The deadline has come or its clock could not be trusted.

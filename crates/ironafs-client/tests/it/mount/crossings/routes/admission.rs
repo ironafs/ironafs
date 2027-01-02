@@ -40,30 +40,19 @@ fn ended_storage_funds_the_fresh_receipt_even_when_the_new_entry_aborts() {
         let rig = Rig::new();
         let account = Account::new(ROOM);
         let mut service = owner(&rig, &account);
-        let base = account.reserved();
         let mut mount = trial_for(&rig, &mut service, single);
+        let base = account.reserved();
         fill(&rig, &mut mount);
         assert_eq!(account.reserved(), base + 240);
-        let request = ironafs_proto::vl::Lookup::new(
-            rig.frames.name,
-            rig.frames.name,
-            ironafs_proto::vl::Version::ReadWrite,
-        )
-        .unwrap()
-        .encode()
-        .unwrap()
-        .len();
-        let pressure = account
-            .reserve(ROOM - base - FRESH - 240 - request)
-            .unwrap();
-        assert_eq!(ROOM - account.reserved(), FRESH + request);
+        let pressure = account.reserve(ROOM - base - FRESH).unwrap();
+        assert_eq!(ROOM - account.reserved(), FRESH - 240);
         rig.time.advance(Duration::from_secs(30));
         rig.script.would_block();
         rig.abort_location();
         let before = rig.calls().len();
         refused(attributes(&rig, &mut mount), VfsError::Protocol);
         assert_eq!(&rig.calls()[before..], [527]);
-        assert_eq!(account.reserved(), ROOM - 240 - request);
+        assert_eq!(account.reserved(), ROOM - (FRESH - FRESH_HELD));
         finish(&mut mount, HeldReply::Answer, ACCEPTED);
         drop(pressure);
         assert_eq!(account.reserved(), base);

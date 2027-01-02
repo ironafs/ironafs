@@ -34,7 +34,7 @@ fn eligible_start_refuses_full_account_but_default_needs_no_charge() {
     let account = Account::new(PROCESS_BYTES);
     let (mut script, _occupied) = with_room(&account, 0);
     begin(&mut script, b"x");
-    script.outcome(CALL, Outcome::Failed(Failure::StartRefused, false));
+    script.outcome(CALL, Outcome::Failed(Failure::Resource, false));
     assert!(script.send().is_none());
 
     script.at(1, Input::Start(start(HANDLE, CALL)));
@@ -70,14 +70,14 @@ fn request_receipt_returns_before_prefix_or_gap_can_allocate() {
 }
 
 #[test]
-fn reply_allocation_refusal_has_existing_failure_and_returns_charges() {
+fn reply_allocation_refusal_is_local_and_returns_charges() {
     for sequence in [1, 2] {
         let account = Account::new(PROCESS_BYTES);
         let (mut script, occupied) = with_room(&account, 1);
         begin(&mut script, b"x");
         let request = script.handed(0, 0);
         script.read(1, &data(&request, sequence, 0, b"too large for account"));
-        script.outcome(CALL, Outcome::Failed(Failure::ReplyTooLarge, true));
+        script.outcome(CALL, Outcome::Failed(Failure::Resource, true));
         assert!(script.send().is_none());
         assert_eq!(account.reserved(), account.ceiling() - 1);
         drop((script, occupied));
@@ -109,7 +109,7 @@ fn prefix_replacement_requires_room_for_old_and_new() {
             );
             drop(reply);
         } else {
-            script.outcome(CALL, Outcome::Failed(Failure::ReplyTooLarge, true));
+            script.outcome(CALL, Outcome::Failed(Failure::Resource, true));
             assert_eq!(account.reserved(), account.ceiling() - room);
             drop((script, occupied));
         }
@@ -151,11 +151,32 @@ fn closing_a_gap_keeps_it_funded_during_prefix_replacement() {
             assert_eq!(account.reserved(), account.ceiling() - room + 4);
             drop(reply);
         } else {
-            script.outcome(CALL, Outcome::Failed(Failure::ReplyTooLarge, true));
+            script.outcome(CALL, Outcome::Failed(Failure::Resource, true));
         }
         assert_eq!(account.reserved(), account.ceiling() - room);
         drop((script, occupied));
         assert_eq!(account.reserved(), 0);
         assert_eq!(account.faults(), 0);
     }
+}
+
+#[test]
+fn closing_one_gap_returns_only_its_share_of_the_live_receipt() {
+    let account = Account::new(PROCESS_BYTES);
+    let (mut script, occupied) = with_room(&account, 10);
+    begin(&mut script, b"x");
+    let request = script.handed(0, 0);
+    let fixed = account.ceiling() - 10;
+    script.read(1, &data(&request, 2, 0, b"cd"));
+    script.read(2, &data(&request, 4, 0, b"gh"));
+    assert_eq!(account.reserved(), fixed + 4);
+    script.read(3, &data(&request, 1, 0, b"ab"));
+    assert_eq!(script.notices, []);
+    assert_eq!(
+        account.reserved(),
+        fixed + 6,
+        "a four-byte prefix and one two-byte gap stay funded"
+    );
+    drop((script, occupied));
+    assert_eq!(account.reserved(), 0);
 }

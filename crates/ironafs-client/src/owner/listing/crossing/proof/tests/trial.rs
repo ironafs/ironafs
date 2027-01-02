@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{OwnerStop, Policy};
-use fixture::crossing::{FRESH, NAMES, ROOM};
+use fixture::crossing::{FRESH_HELD, NAMES, ROOM, RX_LIVE_SLOT};
 use ironafs_budget::Account;
 use ironafs_time::{BootInstant, Clock};
 use std::time::Duration;
@@ -348,10 +348,10 @@ fn period_loss_and_unlink_invalidate_a_borrow() {
                 if close == "exhausted" {
                     assert_eq!(owner.stopped(), Some(OwnerStop::PeriodExhausted));
                 }
-                assert_eq!(account.reserved(), base + FRESH);
+                assert_eq!(account.reserved(), base + FRESH_HELD);
             } else if close == "unlink" {
                 owner.close(Close::Connection(owner.file_connection.unwrap().0));
-                assert_eq!(account.reserved(), base + FRESH);
+                assert_eq!(account.reserved(), base + FRESH_HELD);
             } else {
                 owner.period += 1;
             }
@@ -621,7 +621,7 @@ fn stop_closes_before_unlink_and_clock_cutoff_wins() {
                 );
             } else {
                 owner.latch(OwnerStop::Signal);
-                assert_eq!(account.reserved(), base + FRESH);
+                assert_eq!(account.reserved(), base + FRESH_HELD);
                 owner.cancel_route(time.sample().unwrap());
                 assert!(!owner.route_vetoed(owner.active.as_ref().unwrap().id));
             }
@@ -645,9 +645,9 @@ fn entering_closing_alone_releases_both_slot_and_candidate() {
                 .stage()
                 .unwrap()
         );
-        assert_eq!(account.reserved(), base + FRESH + 480);
+        assert_eq!(account.reserved(), base + FRESH_HELD + 480);
         owner.enter_closing();
-        assert_eq!(account.reserved(), base + FRESH);
+        assert_eq!(account.reserved(), base + FRESH_HELD);
     });
 }
 
@@ -756,7 +756,7 @@ fn crossed_repeat_retires_the_unanswered_file_call() {
         assert!(call.handed && owner.route_vetoed(call.id));
         assert_eq!(owner.take().unwrap().unwrap_err(), crate::CallError::Stale);
         assert!(!owner.machine.is_open(file));
-        assert_eq!(account.reserved(), base + FRESH);
+        assert_eq!(account.reserved(), base + FRESH_HELD);
     });
 }
 
@@ -783,7 +783,7 @@ fn file_admission_failure_discards_unpaired_address_and_stage() {
             ))
         );
         assert!(result.check.is_none());
-        assert_eq!(account.reserved(), base + FRESH);
+        assert_eq!(account.reserved(), base + FRESH_HELD);
     });
 }
 
@@ -926,7 +926,7 @@ fn check_binding(names: &'static [&'static str], stop: bool) {
         )
         .unwrap_err();
         assert_eq!(error, VfsError::TimedOut);
-        assert_eq!(fixture.account.reserved(), base);
+        assert_eq!(fixture.account.reserved(), base + RX_LIVE_SLOT);
     }
     assert!(owner.route_identity.is_none() && owner.trial.is_none());
 }
@@ -977,7 +977,7 @@ fn live_borrow_requires_both_clocks_network_and_location() {
                 }
                 _ => {
                     owner.close(Close::Connection(owner.location_connection.unwrap()));
-                    assert_eq!(account.reserved(), base + FRESH);
+                    assert_eq!(account.reserved(), base + FRESH_HELD);
                 }
             }
             assert_eq!(
@@ -1022,7 +1022,7 @@ fn network_crosses_claim_and_the_next_selection_discards_the_pair() {
         let outcome = prepare_status(owner, time, frames, VOLUME);
         outcome.answer.unwrap();
         assert_eq!(outcome.check.unwrap().tickets.len(), 3);
-        assert_eq!(account.reserved(), base + FRESH + 240);
+        assert_eq!(account.reserved(), base + FRESH_HELD + 240);
     });
 }
 
@@ -1607,4 +1607,22 @@ fn resend_obeys_borrowed_route_margin_without_vetoing_the_reply() {
             assert_eq!(owner.take().unwrap().unwrap_err(), crate::CallError::Stale);
         });
     }
+}
+
+#[test]
+fn route_transport_share_fits_request_and_maximum_reply_replacement() {
+    use ironafs_proto::fs::REPLY_MAX;
+    use ironafs_rx::packet::PAYLOAD_MAX;
+
+    let account = Account::new(super::super::super::routes::RX_PART);
+    let cap = usize::try_from(REPLY_MAX).unwrap();
+    // All 31 receive gaps fit alongside the old prefix within one reply cap.
+    let gaps = 31 * PAYLOAD_MAX;
+    let (request, charge) = account.fixed_vec::<u8>(PAYLOAD_MAX).unwrap();
+    drop(request);
+    drop(charge);
+    let (_prefix, _prefix_charge) = account.fixed_vec::<u8>(cap - gaps).unwrap();
+    let (_gaps, _gap_charge) = account.fixed_vec::<u8>(gaps).unwrap();
+    let (_replacement, _replacement_charge) = account.fixed_vec::<u8>(cap).unwrap();
+    assert_eq!(account.reserved(), account.ceiling());
 }

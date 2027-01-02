@@ -881,6 +881,7 @@ impl ClaimInput {
     }
 }
 
+const RX_LIVE_SLOT: usize = 1_472;
 const FETCH_STATUS: u32 = 132;
 const FETCH_DATA: u32 = 65_537;
 
@@ -2200,7 +2201,7 @@ fn f76_f80_f87_nested_model_pages_measure_calls_and_recover_after_one_silence() 
                 charges
                     .borrow()
                     .iter()
-                    .all(|&charge| charge - fixed == request_bytes)
+                    .all(|&charge| charge - fixed == 2 * RX_LIVE_SLOT + request_bytes)
             );
             assert_eq!(owner.outgoing_counts().request_retransmits, 0);
             Ok(())
@@ -2464,8 +2465,8 @@ fn funded_idle_loop_replies_and_closes_at_the_account_ceiling() {
             .with_idle_service(Arc::new(Flag::default()))
             .unwrap();
         let (mut owner, storage) = prepare(owner, &account).unwrap();
-        let reserved = account.reserved();
         let runner = start(&mut owner, model_config(UID), None, &random).unwrap();
+        let reserved = account.reserved();
         let device = Script::new([
             frame(18, 8, 1, &release_body(19)),
             frame(29, 9, 1, &release_body(20)),

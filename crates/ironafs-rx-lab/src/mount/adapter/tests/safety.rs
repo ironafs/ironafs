@@ -50,6 +50,7 @@ struct SafetyDevice {
     script: Script,
     armed: Arc<AtomicBool>,
     replies: Mutex<Vec<(u64, i32)>>,
+    pressure: Option<Arc<AtomicBool>>,
 }
 
 impl SafetyDevice {
@@ -58,6 +59,7 @@ impl SafetyDevice {
             script: Script::new(frames),
             armed,
             replies: Mutex::new(Vec::with_capacity(8)),
+            pressure: None,
         }
     }
 }
@@ -66,6 +68,12 @@ impl Device for SafetyDevice {
     fn receive(&self, bytes: &mut [u8]) -> io::Result<usize> {
         let len = self.script.receive(bytes)?;
         if len != 0 && word64(bytes, 8) == OBSERVED {
+            if let Some(pressure) = &self.pressure {
+                assert!(
+                    pressure.load(Ordering::Relaxed),
+                    "pressure must precede the safety operation"
+                );
+            }
             self.armed.store(true, Ordering::Relaxed);
         }
         Ok(len)
@@ -108,6 +116,8 @@ fn safety_frame(opcode: u32, node: u64, body: &[u8], expected: Option<i32>, caus
         ],
         Arc::new(AtomicBool::new(true)),
     );
+    let pressure = Arc::new(AtomicBool::new(false));
+    device.pressure = Some(pressure.clone());
     if cause == StopCause::Signal {
         let clock = clock.clone();
         device.script.on_receive = Some((
@@ -136,12 +146,14 @@ fn safety_frame(opcode: u32, node: u64, body: &[u8], expected: Option<i32>, caus
                 && !filled.replace(true)
             {
                 ceiling.fill();
+                pressure.store(true, Ordering::Relaxed);
             }
         };
         let mut runner = start(&mut owner, model_config(UID), None, &random).unwrap();
         runner.observe.0 = Some(&fill_before_safety);
 
         let ended = run_idle_prepared(&device, runner, IdleLink::close, storage).unwrap();
+        assert!(pressure.load(Ordering::Relaxed));
         assert_eq!(ended.stopped.cause, cause);
         assert!(ended.stopped.closing_clean && ended.writes_accepted);
         assert_eq!(closed.load(Ordering::Relaxed), 1);
