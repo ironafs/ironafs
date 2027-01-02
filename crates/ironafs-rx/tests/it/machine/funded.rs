@@ -4,10 +4,7 @@
 //! Request and reply storage under the mount's byte account.
 
 use ironafs_budget::{Account, PROCESS_BYTES, Reservation};
-use ironafs_rx::{
-    machine::{Failure, ResendResult},
-    packet::PAYLOAD_MAX,
-};
+use ironafs_rx::{machine::Failure, packet::PAYLOAD_MAX};
 
 use super::receive::peer_ack;
 use super::*;
@@ -90,10 +87,7 @@ fn retained_request_is_funded_until_the_first_kept_reply_fragment() {
         assert_eq!(account.reserved(), account.ceiling());
         let request = script.handed(0, 0);
         script.at(1_000, Input::Tick);
-        let copy = super::resend::resend(
-            &mut script,
-            ResendResult::Attempted(Some(stamp(1_000).awake)),
-        );
+        let copy = script.resend(ResendResult::Attempted(Some(stamp(1_000).awake)));
         assert_eq!(&copy[28..], &payload);
         assert_eq!(account.reserved(), account.ceiling());
 

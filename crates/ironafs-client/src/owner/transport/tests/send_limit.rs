@@ -19,7 +19,10 @@ use ironafs_rx::{
 };
 
 use super::*;
-use crate::{SendCutoff, SendLimit, owner::tests::Stop};
+use crate::{
+    SendCutoff, SendLimit,
+    owner::tests::{Stop, delay_ack_to},
+};
 
 pub(in crate::owner) const FILE: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7010);
 pub(in crate::owner) const LOCATION: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7011);
@@ -2261,17 +2264,10 @@ fn resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary() {
 fn prepared_resend_refuses_t_cancel_retirement_and_wrong_destination() {
     for case in 0..4 {
         let site = Site::new();
-        let mut owner = owner(&site, MARK);
-        owner.send_limit = Some(
-            SendLimit::new(
-                LOCATION,
-                FILE,
-                BootInstant::from_nanos(20_000_000_000),
-                BootInstant::from_nanos(25_000_000_000),
-                site.clock.sample().unwrap(),
-                &Stop,
-            )
-            .unwrap(),
+        let mut owner = owner_with_end(
+            &site,
+            BootInstant::from_nanos(20_000_000_000),
+            BootInstant::from_nanos(25_000_000_000),
         );
         let conn = begin_eligible(&mut owner);
         owner.turn();
@@ -2314,17 +2310,10 @@ fn prepared_resend_refuses_t_cancel_retirement_and_wrong_destination() {
 #[test]
 fn good_resend_post_sample_leaves_t_for_the_next_turn() {
     let site = Site::new();
-    let mut owner = owner(&site, MARK);
-    owner.send_limit = Some(
-        SendLimit::new(
-            LOCATION,
-            FILE,
-            BootInstant::from_nanos(20_000_000_000),
-            BootInstant::from_nanos(25_000_000_000),
-            site.clock.sample().unwrap(),
-            &Stop,
-        )
-        .unwrap(),
+    let mut owner = owner_with_end(
+        &site,
+        BootInstant::from_nanos(20_000_000_000),
+        BootInstant::from_nanos(25_000_000_000),
     );
     begin_eligible(&mut owner);
     owner.turn();
@@ -2457,8 +2446,6 @@ fn serial_resends_fit_the_shared_request_and_lab_mark_bounds() {
 
 #[test]
 fn blocked_first_sends_and_resends_share_the_request_attempt_bound() {
-    use ironafs_rx::packet::{Header, OutgoingAck, encode_ack};
-
     for (window, attempts, copies) in [(20, 9, 4), (60, 13, 8), (120, 19, 14)] {
         let site = Site::new();
         let mut owner = owner_with_end(
@@ -2487,29 +2474,15 @@ fn blocked_first_sends_and_resends_share_the_request_attempt_bound() {
         }
         for second in 0..=window {
             if matches!(second, 50 | 100) {
-                let head = Header::decode(owner.io.attempted[3].first_chunk().unwrap()).unwrap();
-                let mut ack = [0; PACKET_MAX];
-                let len = encode_ack(
-                    SendHeader {
-                        epoch: head.epoch,
-                        connection: head.connection,
-                        call: head.call,
-                        serial: 1,
-                        service: head.service,
-                    },
-                    OutgoingAck::Delay { first_packet: 1 },
-                    &mut ack,
-                )
-                .unwrap();
-                ack[21] &= !1;
+                let ack = delay_ack_to(&owner.io.attempted[3], 1);
                 owner.io.input.push_back((
                     Received {
-                        len,
+                        len: ack.len(),
                         cut: false,
                         local: owner.local,
                         peer: Peer(FILE.into()),
                     },
-                    ack[..len].to_vec(),
+                    ack,
                 ));
             }
             owner.turn();

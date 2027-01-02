@@ -13,9 +13,10 @@ use std::{
     },
 };
 
+use ironafs_budget::{Account, PROCESS_BYTES};
 use ironafs_proto::{FileId, Uniquifier, Vnode, VolumeId};
 use ironafs_rx::{
-    NotSentCause, Peer,
+    ConnId, NotSentCause, Peer,
     machine::{Local, remaining},
 };
 use ironafs_test_support::{Flag, SeededClock};
@@ -26,7 +27,7 @@ use ironafs_time::{
 use crate::{
     CheckedSend, Datagram, Io, Owner, Received, SendCutoff, SendLimit, Server, Ticket, WaitRead,
     owner::{
-        tests::{LOCAL, Site, Socket, Stop, reply_to, select_resend},
+        tests::{LOCAL, Site, Socket, Stop, delay_ack_to, reply_to, select_resend},
         transport::tests::send_limit::{FILE, LOCATION, checked_send, stopped},
     },
 };
@@ -238,14 +239,7 @@ fn queued_call<'a>(
         let send_limit = SendLimit::new(LOCATION, FILE, mark, end, now, &Stop).unwrap();
         owner = owner.with_send_limit(send_limit);
     }
-    let conn = owner
-        .open(
-            Server::File,
-            Peer(FILE.into()),
-            ironafs_rx::ServiceId(1),
-            &ironafs_rx::NullClass,
-        )
-        .unwrap();
+    let conn = open_wait_file(&mut owner);
     let mut call = site.read(conn, Server::File, duration);
     let cancel = Arc::new(Flag::default());
     call.cancel = cancel.clone();
@@ -254,8 +248,24 @@ fn queued_call<'a>(
 }
 
 #[track_caller]
-fn queue_page_reply(owner: &mut Owner<'_, WaitSocket<'_>>) {
-    let packet = reply_to(owner.io.socket.0.last().unwrap(), b"page");
+fn open_wait_file(owner: &mut Owner<'_, WaitSocket<'_>>) -> ConnId {
+    owner
+        .open(
+            Server::File,
+            Peer(FILE.into()),
+            ironafs_rx::ServiceId(1),
+            &ironafs_rx::NullClass,
+        )
+        .unwrap()
+}
+
+#[track_caller]
+fn queue_page_reply(owner: &mut Owner<'_, WaitSocket<'_>>, payload: &[u8]) {
+    let packet = reply_to(owner.io.socket.0.last().unwrap(), payload);
+    queue_file_packet(owner, packet);
+}
+
+fn queue_file_packet(owner: &mut Owner<'_, WaitSocket<'_>>, packet: Vec<u8>) {
     owner.io.reads.push_back(Io::Accepted((
         Received {
             len: packet.len(),
@@ -268,7 +278,7 @@ fn queue_page_reply(owner: &mut Owner<'_, WaitSocket<'_>>) {
 }
 
 fn finish_page_read(owner: &mut Owner<'_, WaitSocket<'_>>) -> Ticket {
-    queue_page_reply(owner);
+    queue_page_reply(owner, b"page");
     assert!(!owner.turn());
     owner.take().unwrap().unwrap().ticket.unwrap()
 }
@@ -772,15 +782,7 @@ fn schedule_delayed_ack(owner: &mut Owner<'_, WaitSocket<'_>>) {
     let mut partial = owner.io.socket.0.last().unwrap()[..28].to_vec();
     partial[21] = 0;
     partial.push(b'a');
-    owner.io.reads.push_back(Io::Accepted((
-        Received {
-            len: partial.len(),
-            cut: false,
-            local: LOCAL,
-            peer: Peer(FILE.into()),
-        },
-        partial,
-    )));
+    queue_file_packet(owner, partial);
     assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
 }
 
@@ -1123,16 +1125,7 @@ fn scheduled_resend_stops_sponsored_receive_before_a_queued_reply() {
     let site = Site::new();
     let clock = ScriptClock::new(&site.clock);
     let (mut owner, _) = resend_call(&site, &clock);
-    let reply = reply_to(&owner.io.socket.0[0], b"ok");
-    owner.io.reads.push_back(Io::Accepted((
-        Received {
-            len: reply.len(),
-            cut: false,
-            local: LOCAL,
-            peer: Peer(FILE.into()),
-        },
-        reply,
-    )));
+    queue_page_reply(&mut owner, b"ok");
     clock.push_sample(SampleStep::Advance(Duration::from_millis(999)));
     clock.push_sample(SampleStep::Advance(Duration::from_millis(1)));
     assert!(!owner.turn());
@@ -1243,16 +1236,7 @@ fn sponsored_default_receive_keeps_its_sample_sequence() {
     let site = Site::new();
     let clock = ScriptClock::new(&site.clock);
     let (mut owner, _) = live_handed(&site, &clock, true, Duration::from_secs(20), None);
-    let reply = reply_to(&owner.io.socket.0[0], b"ok");
-    owner.io.reads.push_back(Io::Accepted((
-        Received {
-            len: reply.len(),
-            cut: false,
-            local: LOCAL,
-            peer: Peer(FILE.into()),
-        },
-        reply,
-    )));
+    queue_page_reply(&mut owner, b"ok");
     owner.turn();
     assert_eq!(clock.samples(), 2);
     assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"ok");
@@ -1263,17 +1247,8 @@ fn sponsored_receive_yields_when_rto_elapses_during_the_socket_call() {
     let site = Site::new();
     let clock = ScriptClock::new(&site.clock);
     let (mut owner, _) = resend_call(&site, &clock);
-    let reply = reply_to(&owner.io.socket.0[0], b"ok");
     owner.io.reads.push_back(Io::Error(ErrorKind::Interrupted));
-    owner.io.reads.push_back(Io::Accepted((
-        Received {
-            len: reply.len(),
-            cut: false,
-            local: LOCAL,
-            peer: Peer(FILE.into()),
-        },
-        reply,
-    )));
+    queue_page_reply(&mut owner, b"ok");
     clock.push_sample(SampleStep::Advance(Duration::from_millis(998)));
     clock.push_sample(SampleStep::Advance(Duration::ZERO));
     clock.push_sample(SampleStep::Advance(Duration::from_millis(2)));
@@ -1285,9 +1260,23 @@ fn sponsored_receive_yields_when_rto_elapses_during_the_socket_call() {
     assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"ok");
 }
 
+fn funded_owner<'a>(
+    site: &'a Site,
+    clock: &'a dyn Clock,
+    account: &'a Account,
+    waits: bool,
+) -> (Owner<'a, WaitSocket<'a>>, ConnId) {
+    let mut owner = site
+        .owner_with(WaitSocket::new(waits))
+        .with_safety(account)
+        .unwrap();
+    owner.clock = clock;
+    let connection = open_wait_file(&mut owner);
+    (owner, connection)
+}
+
 #[test]
 fn typed_call_keeps_only_its_request_until_the_first_reply() {
-    use ironafs_budget::Account;
     use ironafs_proto::{Procedure, fs::FetchStatus};
 
     let fid = FileId {
@@ -1300,20 +1289,8 @@ fn typed_call_keeps_only_its_request_until_the_first_reply() {
     for typed in [false, true] {
         let site = Site::new();
         let clock = ScriptClock::new(&site.clock);
-        let account = Account::new(ironafs_budget::PROCESS_BYTES);
-        let mut owner = site
-            .owner_with(WaitSocket::new(true))
-            .with_safety(&account)
-            .unwrap();
-        owner.clock = &clock;
-        let conn = owner
-            .open(
-                Server::File,
-                Peer(FILE.into()),
-                ironafs_rx::ServiceId(1),
-                &ironafs_rx::NullClass,
-            )
-            .unwrap();
+        let account = Account::new(PROCESS_BYTES);
+        let (mut owner, conn) = funded_owner(&site, &clock, &account, true);
         let fixed = account.reserved();
         let call = crate::Call {
             bytes: &request,
@@ -1354,25 +1331,13 @@ fn typed_call_keeps_only_its_request_until_the_first_reply() {
 
 #[test]
 fn crossed_typed_replacement_decides_retention_with_its_own_room() {
-    use ironafs_budget::{Account, PROCESS_BYTES};
     use ironafs_proto::Procedure;
     use ironafs_rx::machine::ResendState;
 
     for first_funded in [false, true] {
         let site = Site::new();
         let account = Account::new(PROCESS_BYTES);
-        let mut owner = site
-            .owner_with(WaitSocket::new(false))
-            .with_safety(&account)
-            .unwrap();
-        let connection = owner
-            .open(
-                Server::File,
-                Peer(FILE.into()),
-                ironafs_rx::ServiceId(1),
-                &ironafs_rx::NullClass,
-            )
-            .unwrap();
+        let (mut owner, connection) = funded_owner(&site, &site.clock, &account, false);
         let base = account.reserved();
         let call = site.read(connection, Server::File, Duration::from_secs(20));
         let bytes = call.bytes.len();
@@ -1391,7 +1356,7 @@ fn crossed_typed_replacement_decides_retention_with_its_own_room() {
             owner.machine.resend_state(connection),
             first_funded.then_some(ResendState::Pending)
         );
-        queue_page_reply(&mut owner);
+        queue_page_reply(&mut owner, b"page");
         owner.turn();
         assert_eq!(
             account.reserved(),
@@ -1483,16 +1448,7 @@ fn sponsored_failed_reply_stamp_counts_once_and_can_exhaust_the_fence() {
             };
             let before = if exhausted { u64::MAX } else { owner.count };
             owner.count = before;
-            let reply = reply_to(&owner.io.socket.0[0], b"ok");
-            owner.io.reads.push_back(Io::Accepted((
-                Received {
-                    len: reply.len(),
-                    cut: false,
-                    local: LOCAL,
-                    peer: Peer(FILE.into()),
-                },
-                reply,
-            )));
+            queue_page_reply(&mut owner, b"ok");
             for _ in 0..=usize::from(resend) {
                 clock.push_sample(SampleStep::Advance(Duration::ZERO));
             }
@@ -1510,10 +1466,7 @@ fn sponsored_failed_reply_stamp_counts_once_and_can_exhaust_the_fence() {
 
 #[test]
 fn lost_replies_and_receipt_then_silence_end_without_a_replacement_call() {
-    use ironafs_rx::{
-        NoReplyCause, RpcError,
-        packet::{Header, OutgoingAck, PACKET_MAX, SendHeader, encode_ack},
-    };
+    use ironafs_rx::{NoReplyCause, RpcError};
 
     let observations = [false, true].map(|receipt| {
         let site = Site::new();
@@ -1521,30 +1474,8 @@ fn lost_replies_and_receipt_then_silence_end_without_a_replacement_call() {
         let (mut owner, _) = resend_call(&site, &clock);
         let sequence = owner.sequence;
         if receipt {
-            let head = Header::decode(owner.io.socket.0[0].first_chunk().unwrap()).unwrap();
-            let mut ack = [0; PACKET_MAX];
-            let len = encode_ack(
-                SendHeader {
-                    epoch: head.epoch,
-                    connection: head.connection,
-                    call: head.call,
-                    serial: 1,
-                    service: head.service,
-                },
-                OutgoingAck::Delay { first_packet: 2 },
-                &mut ack,
-            )
-            .unwrap();
-            ack[21] &= !1;
-            owner.io.reads.push_back(Io::Accepted((
-                Received {
-                    len,
-                    cut: false,
-                    local: LOCAL,
-                    peer: Peer(FILE.into()),
-                },
-                ack[..len].to_vec(),
-            )));
+            let ack = delay_ack_to(&owner.io.socket.0[0], 2);
+            queue_file_packet(&mut owner, ack);
             owner.turn();
         }
         for seconds in [1, 2, 4, 3] {

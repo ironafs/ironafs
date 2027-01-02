@@ -1039,15 +1039,12 @@ impl Datagram for IdleLink<'_> {
         endpoints: [Peer; 2],
         time: &mut dyn FnMut() -> Result<(), ironafs_client::SendCutoff>,
     ) -> ironafs_client::CheckedSend<Io<()>> {
+        use crate::model::trace::checked_send;
         use ironafs_client::{CheckedSend, SendRefusal};
-        assert_eq!(endpoints, ENDPOINTS);
-        assert!(endpoints.contains(&peer));
-        if let Err(reason) = time() {
-            return CheckedSend::Refused(SendRefusal::Cutoff(reason));
-        }
-        let result = self.send(local, peer, bytes);
-        let cutoff = time().err();
-        if let Some(read) = &self.late_read
+        let sent = checked_send(peer, endpoints, time, || self.send(local, peer, bytes));
+        assert_ne!(sent, CheckedSend::Refused(SendRefusal::Destination));
+        if let CheckedSend::Attempted { result, cutoff } = sent
+            && let Some(read) = &self.late_read
             && read.delay_reply
             && is_dependent_read(bytes)
             && bytes.get(21) == Some(&0x05)
@@ -1064,7 +1061,7 @@ impl Datagram for IdleLink<'_> {
                 "the retry post sample preceded the original deadline"
             );
         }
-        CheckedSend::Attempted { result, cutoff }
+        sent
     }
 
     fn wait_mount(&mut self, timeout_ms: i64) -> Result<WaitMount, io::ErrorKind> {

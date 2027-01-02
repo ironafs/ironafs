@@ -3,7 +3,7 @@
 
 //! Request DATA 1 retransmission through the outgoing machine.
 
-use ironafs_rx::machine::{Failure, ResendResult};
+use ironafs_rx::machine::Failure;
 use ironafs_rx::packet::DropReason;
 use ironafs_time::AwakeInstant;
 
@@ -28,15 +28,6 @@ fn handed(limit: u64) -> (Script<'static>, Vec<u8>) {
     begin(&mut script, limit, true);
     let request = script.handed(0, 0);
     (script, request)
-}
-
-#[track_caller]
-pub(super) fn resend(script: &mut Script<'_>, result: ResendResult) -> Vec<u8> {
-    let (action, bytes) = script.send().expect("ready request retransmission");
-    assert_eq!(action.kind, SendKind::Request);
-    assert!(action.retransmission);
-    script.sent(action, SendResult::RequestResend(result));
-    bytes
 }
 
 fn attempted(ms: u64) -> ResendResult {
@@ -69,7 +60,7 @@ fn first_copy_lost_resend_uses_same_call_and_payload_with_fresh_serial() {
     script.at(999, Input::Tick);
     assert!(script.send().is_none());
     script.at(1_000, Input::Tick);
-    let copy = resend(&mut script, attempted(1_000));
+    let copy = script.resend(attempted(1_000));
     let mut expected = request.clone();
     assert_eq!(expected[21], 0x05);
     expected[16..20].copy_from_slice(&2_u32.to_be_bytes());
@@ -92,7 +83,7 @@ fn resend_doubles_to_cap_without_extending_silence_or_deadline() {
             script.at(ms - 1, Input::Tick);
             assert!(script.send().is_none());
             script.at(ms, Input::Tick);
-            resend(&mut script, attempted(ms));
+            script.resend(attempted(ms));
         }
         script.at(end, Input::Tick);
         assert!(script.send().is_none());
@@ -176,7 +167,7 @@ fn receipt_stops_pending_and_ready_resends() {
 fn positive_report_for_original_copy_then_negative_keeps_timer_off() {
     let (mut script, request) = handed(120_000);
     script.at(1_000, Input::Tick);
-    resend(&mut script, attempted(1_000));
+    script.resend(attempted(1_000));
     let mut positive = peer_ack(&request, 1, 8, &[1]);
     positive[40..44].copy_from_slice(&request[16..20]);
     script.read(1_001, &positive);
@@ -197,7 +188,7 @@ fn only_accepted_reports_refresh_t_and_negative_reports_keep_resending() {
         assert_eq!(script.machine.due().1, Some(stamp(1_000).awake));
         for ms in [1_000, 3_000, 7_000, 15_000, 25_000, 35_000, 45_000, 55_000] {
             script.at(ms, Input::Tick);
-            resend(&mut script, attempted(ms));
+            script.resend(attempted(ms));
         }
         assert_eq!(
             script.machine.due().1,
@@ -223,7 +214,7 @@ fn out_of_window_data_and_unused_types_leave_resend_pending() {
     script.read(400, &hint);
     assert_eq!(script.machine.due().1, Some(stamp(1_000).awake));
     script.at(1_000, Input::Tick);
-    resend(&mut script, attempted(1_000));
+    script.resend(attempted(1_000));
 }
 
 #[test]
@@ -232,7 +223,7 @@ fn late_tick_clears_due_and_next_timer_uses_the_post_sample() {
     assert_eq!(script.machine.due().1, Some(stamp(1_000).awake));
     script.at(10_000, Input::Tick);
     assert_eq!(script.machine.due().1, Some(stamp(60_000).awake));
-    resend(&mut script, attempted(10_500));
+    script.resend(attempted(10_500));
     assert!(script.send().is_none());
     assert_eq!(script.machine.due().1, Some(stamp(12_500).awake));
 }
@@ -253,7 +244,7 @@ fn suspend_changes_boot_expiry_but_not_the_resend_clock() {
                 ..stamp(1_000)
             };
             script.step(Some(awake_due), Input::Tick);
-            resend(&mut script, ResendResult::Attempted(Some(awake_due.awake)));
+            script.resend(ResendResult::Attempted(Some(awake_due.awake)));
         } else {
             script.outcome(
                 CALL,
@@ -297,11 +288,11 @@ fn refusal_disarms_without_settling_and_attempts_wait_for_tick() {
     script.at(1_000, Input::Writable);
     assert!(script.send().is_none());
     script.at(1_000, Input::Tick);
-    resend(&mut script, attempted(1_010));
+    script.resend(attempted(1_010));
     script.at(3_010, Input::Writable);
     assert!(script.send().is_none());
     script.at(3_010, Input::Tick);
-    resend(&mut script, ResendResult::Refused);
+    script.resend(ResendResult::Refused);
     assert_eq!(script.notices, []);
     assert_eq!(script.machine.counts().request_retransmits, 1);
     assert_eq!(script.machine.due().1, Some(stamp(60_000).awake));
@@ -328,7 +319,7 @@ fn failed_resend_sample_counts_attempt_then_ends_live_calls() {
     script.at(0, Input::Start(start(second, CallId(2))));
     script.handed(0, 0);
     script.at(1_000, Input::Tick);
-    resend(&mut script, ResendResult::Attempted(None));
+    script.resend(ResendResult::Attempted(None));
     let failure = Failure::DeadlineExceeded { clock_failed: true };
     assert_eq!(
         script.notices,

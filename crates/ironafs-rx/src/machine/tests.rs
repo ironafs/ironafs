@@ -11,6 +11,9 @@ use ironafs_time::{Deadline, Doubt, WallTime};
 use super::*;
 use crate::{EndpointGeneration, Peer, ServiceId};
 
+mod draw;
+use draw::draw_pair;
+
 const HANDLE: ConnId = ConnId(1);
 const CALL: CallId = CallId(1);
 const NOW: Stamp = Stamp {
@@ -30,10 +33,7 @@ fn each_open_reservation_can_fail_without_spending_an_identity() {
         let mut limits = [IDENTITIES; 3];
         limits[refused] = 0;
         machine.open_limits = Some(limits);
-        let mut draw = |out: &mut [u8; 8]| {
-            *out = [0, 0, 0, 1, 0, 0, 0, 1];
-            true
-        };
+        let mut draw = draw_pair(1, 1);
         assert_eq!(machine.open(open, &mut draw), Err(OpenError::Allocation));
         assert_eq!(machine.counts().bound, 0, "reservation {refused}");
         assert!(machine.pairs.is_empty());
@@ -61,11 +61,7 @@ fn open_for_args(machine: Machine<'_>) -> (Machine<'_>, Start<'static>) {
         service: ServiceId(1),
         permit: 1,
     };
-    let draw = &mut |out: &mut [u8; 8]| {
-        *out = [0, 0, 0, 1, 0, 0, 0, 1];
-        true
-    };
-    assert_eq!(machine.open(open, draw), Ok(()));
+    assert_eq!(machine.open(open, &mut draw_pair(1, 1)), Ok(()));
     let deadline = Deadline::boot_after(&NOW, &NOW, Duration::from_secs(10)).unwrap();
     (
         machine,
@@ -474,14 +470,11 @@ fn accepted_reply_releases_retained_request_for_prefix_or_gap() {
     );
 }
 
-#[test]
-fn resend_attempt_counter_saturates() {
-    let (mut machine, args) = open_and_args();
+fn prepare_resend(machine: &mut Machine<'_>, args: Start<'_>) -> (Send, Stamp) {
     machine
         .start(Some(NOW), args, true, &mut |_| panic!("unexpected notice"))
         .unwrap();
-    let _ = hand_off(&mut machine);
-    machine.counts.request_retransmits = u64::MAX;
+    let _ = hand_off(machine);
     let now = Stamp {
         boot: BootInstant::from_nanos(1_000_000_000),
         awake: AwakeInstant::from_nanos(1_000_000_000),
@@ -493,6 +486,15 @@ fn resend_attempt_counter_saturates() {
     let send = machine
         .next_send(&mut [0; PACKET_MAX], &mut |_| panic!("unexpected notice"))
         .unwrap();
+    assert!(send.retransmission);
+    (send, now)
+}
+
+#[test]
+fn resend_attempt_counter_saturates() {
+    let (mut machine, args) = open_and_args();
+    machine.counts.request_retransmits = u64::MAX;
+    let (send, now) = prepare_resend(&mut machine, args);
     assert!(machine.sent(
         send.id,
         SendResult::RequestResend(ResendResult::Attempted(Some(now.awake))),
@@ -524,20 +526,13 @@ fn live_table_funds_old_and_replacement_capacity_before_opening() {
     let safety = account.reserved();
     let slot = size_of::<(u32, Connection<'_>)>();
     assert_eq!(machine.live.capacity(), 0);
-    let mut draw = |bytes: &mut [u8; 8]| {
-        *bytes = [0, 0, 0, 1, 0, 0, 0, 1];
-        true
-    };
-    machine.open(open, &mut draw).unwrap();
+    machine.open(open, &mut draw_pair(1, 1)).unwrap();
     assert_eq!(account.reserved(), safety + slot);
     let second = Open {
         handle: ConnId(2),
         ..open
     };
-    let mut draw_second = |bytes: &mut [u8; 8]| {
-        *bytes = [0, 0, 0, 1, 0, 0, 0, 2];
-        true
-    };
+    let mut draw_second = draw_pair(1, 2);
     let pressure = account
         .reserve(account.ceiling() - account.reserved() - (2 * slot - 1))
         .unwrap();
@@ -573,23 +568,7 @@ fn live_table_funds_old_and_replacement_capacity_before_opening() {
 fn terminal_resend_cutoff_preserves_call_and_queued_ack() {
     let account = Account::new(ironafs_budget::PROCESS_BYTES);
     let (mut machine, args) = open_for_args(Machine::new().with_safety(&account).unwrap());
-    machine
-        .start(Some(NOW), args, true, &mut |_| panic!("unexpected notice"))
-        .unwrap();
-    let _ = hand_off(&mut machine);
-    let now = Stamp {
-        boot: BootInstant::from_nanos(1_000_000_000),
-        awake: AwakeInstant::from_nanos(1_000_000_000),
-        ..NOW
-    };
-    machine
-        .step(Some(now), Input::Tick, &mut |_| panic!("unexpected notice"))
-        .unwrap();
-    let mut output = [0; PACKET_MAX];
-    let resend = machine
-        .next_send(&mut output, &mut |_| panic!("unexpected notice"))
-        .unwrap();
-    assert!(resend.retransmission);
+    let (resend, _) = prepare_resend(&mut machine, args);
     let conn = machine.live.get_mut(&4).unwrap();
     conn.queue_ack(
         OutgoingAck::PingResponse { serial: 2 },

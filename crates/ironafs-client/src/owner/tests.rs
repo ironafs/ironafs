@@ -11,7 +11,7 @@ use std::{
 use ironafs_config::{CellName, Protocol};
 use ironafs_rx::{
     EndpointGeneration, NullClass,
-    packet::{HEADER_SIZE, Header, PACKET_MAX, SendHeader, encode_reply},
+    packet::{HEADER_SIZE, Header, OutgoingAck, PACKET_MAX, SendHeader, encode_ack, encode_reply},
 };
 use ironafs_test_support::{Flag, SeededClock, SeededRng};
 use ironafs_time::{AwakeInstant, BootInstant, ClockKind, WallTime};
@@ -67,6 +67,26 @@ pub(super) fn reply_to(request: &[u8], body: &[u8]) -> Vec<u8> {
         &mut packet,
     )
     .unwrap();
+    packet[..len].to_vec()
+}
+
+#[track_caller]
+pub(super) fn delay_ack_to(request: &[u8], first_packet: u32) -> Vec<u8> {
+    let header = Header::decode(request.first_chunk().unwrap()).unwrap();
+    let mut packet = [0; PACKET_MAX];
+    let len = encode_ack(
+        SendHeader {
+            epoch: header.epoch,
+            connection: header.connection,
+            call: header.call,
+            serial: 1,
+            service: header.service,
+        },
+        OutgoingAck::Delay { first_packet },
+        &mut packet,
+    )
+    .unwrap();
+    packet[21] &= !1;
     packet[..len].to_vec()
 }
 

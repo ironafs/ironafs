@@ -6,8 +6,8 @@
 use core::time::Duration;
 
 use ironafs_rx::machine::{
-    AckResult, Bracket, CallId, Input, Local, Machine, Notice, Open, Outcome, RequestResult, Send,
-    SendKind, SendResult, Start,
+    AckResult, Bracket, CallId, Input, Local, Machine, Notice, Open, Outcome, RequestResult,
+    ResendResult, Send, SendKind, SendResult, Start,
 };
 use ironafs_rx::packet::PACKET_MAX;
 use ironafs_rx::{AddrFamily, ConnId, EndpointGeneration, Peer, ServiceId};
@@ -99,6 +99,10 @@ impl<'a> Script<'a> {
     fn send_as(&mut self, kind: SendKind, result: SendResult) -> Vec<u8> {
         let (action, bytes) = self.send().unwrap();
         assert_eq!(action.kind, kind);
+        assert_eq!(
+            action.retransmission,
+            matches!(result, SendResult::RequestResend(_))
+        );
         self.sent(action, result);
         bytes
     }
@@ -106,6 +110,11 @@ impl<'a> Script<'a> {
     #[track_caller]
     fn request(&mut self, result: RequestResult) -> Vec<u8> {
         self.send_as(SendKind::Request, SendResult::Request(result))
+    }
+
+    #[track_caller]
+    fn resend(&mut self, result: ResendResult) -> Vec<u8> {
+        self.send_as(SendKind::Request, SendResult::RequestResend(result))
     }
 
     #[track_caller]

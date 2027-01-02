@@ -76,17 +76,7 @@ impl Datagram for TraceLink<'_> {
         endpoints: [Peer; 2],
         time: &mut dyn FnMut() -> Result<(), SendCutoff>,
     ) -> CheckedSend<Io<()>> {
-        assert_eq!(endpoints, ENDPOINTS);
-        if !endpoints.contains(&peer) {
-            return CheckedSend::Refused(SendRefusal::Destination);
-        }
-        if let Err(reason) = time() {
-            return CheckedSend::Refused(SendRefusal::Cutoff(reason));
-        }
-        CheckedSend::Attempted {
-            result: self.send(local, peer, bytes),
-            cutoff: time().err(),
-        }
+        checked_send(peer, endpoints, time, || self.send(local, peer, bytes))
     }
 
     fn wait_mount(&mut self, _: i64) -> Result<WaitMount, std::io::ErrorKind> {
@@ -101,6 +91,25 @@ impl Datagram for TraceLink<'_> {
             udp: MountEvents::default(),
             stop_byte: false,
         })
+    }
+}
+
+pub(crate) fn checked_send(
+    peer: Peer,
+    endpoints: [Peer; 2],
+    time: &mut dyn FnMut() -> Result<(), SendCutoff>,
+    attempt: impl FnOnce() -> Io<()>,
+) -> CheckedSend<Io<()>> {
+    assert_eq!(endpoints, ENDPOINTS);
+    if !endpoints.contains(&peer) {
+        return CheckedSend::Refused(SendRefusal::Destination);
+    }
+    if let Err(reason) = time() {
+        return CheckedSend::Refused(SendRefusal::Cutoff(reason));
+    }
+    CheckedSend::Attempted {
+        result: attempt(),
+        cutoff: time().err(),
     }
 }
 

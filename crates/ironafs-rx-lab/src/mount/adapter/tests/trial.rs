@@ -71,14 +71,25 @@ pub(super) fn with_trial_model<T>(
     observe: Option<&dyn Fn(Submission)>,
     run: impl FnOnce(Runner<'_, '_, IdleLink<'_>>, DirectStorage<'_>) -> T,
 ) -> T {
+    let clock = link.clock;
+    link.models = Some(ModelLink::new(trial.models(FILE)));
+    with_trial_link(trial, link, clock, stop, observe, run).0
+}
+
+fn with_trial_link<D: Datagram, T>(
+    trial: Trial,
+    link: D,
+    clock: &dyn Clock,
+    stop: Arc<Flag>,
+    observe: Option<&dyn Fn(Submission)>,
+    run: impl FnOnce(Runner<'_, '_, D>, DirectStorage<'_>) -> T,
+) -> (T, u64) {
     let [Peer(SocketAddr::V4(location)), Peer(SocketAddr::V4(file))] = ENDPOINTS else {
         panic!("the scripted peers require IPv4");
     };
     let account = Account::new(PROCESS_BYTES);
-    let clock = link.clock;
     let random = SeededRng::new(9);
     let cell = CellName::new(b"model.invalid").unwrap();
-    link.models = Some(ModelLink::new(trial.models(FILE)));
     let result = with_owner(link, &cell, clock, &random, |owner| {
         let owner = owner
             .with_allowed_endpoints(&ENDPOINTS)
@@ -94,7 +105,8 @@ pub(super) fn with_trial_model<T>(
             fixed + 2 * RX_LIVE_SLOT,
             "{trial:?} startup funds two slots and keeps zero pairs"
         );
-        Ok(run(runner, storage))
+        let result = run(runner, storage);
+        Ok((result, owner.outgoing_counts().request_retransmits))
     })
     .unwrap();
     assert_eq!(account.reserved(), 0);
@@ -581,18 +593,12 @@ fn mount_recovers_a_lost_page_request() {
 
 fn recover_mount_request(id: u64, opcode: u32) {
     use crate::model::trace::{Loss, TraceLink, assert_copy, checksum};
-    use std::{cell::RefCell, net::SocketAddr};
+    use std::cell::RefCell;
 
-    let [Peer(SocketAddr::V4(location)), Peer(SocketAddr::V4(file))] = ENDPOINTS else {
-        panic!("the scripted peers require IPv4");
-    };
     for trial in TRIALS {
         let mut ordinary = Vec::new();
         for lose in [false, true] {
             let clock = SeededClock::from_seed(4);
-            let random = SeededRng::new(9);
-            let cell = CellName::new(b"model.invalid").unwrap();
-            let account = Account::new(PROCESS_BYTES);
             let sent = RefCell::new(Vec::new());
             let mut link = TraceLink::new(trial.models(FILE), &clock, &sent);
             let frames = [
@@ -613,30 +619,21 @@ fn recover_mount_request(id: u64, opcode: u32) {
                 script.on_receive =
                     Some((id, Box::new(move || armed.store(true, Ordering::Relaxed))));
             }
-            with_owner(link, &cell, &clock, &random, |owner| {
-                let owner = owner
-                    .with_allowed_endpoints(&ENDPOINTS)
-                    .with_send_limit(limit(&clock, [location, file]))
-                    .with_idle_service(Arc::new(Flag::default()))
-                    .unwrap();
-                let (mut owner, storage) = prepare(owner, &account).unwrap();
-                let runner = trial.start(&mut owner, model_config(UID), &random);
-                let ended = run_idle_prepared(&script, runner, |_| {}, storage).unwrap();
-                assert_eq!(ended.stopped.cause, StopCause::DeviceEnd);
-                let writes = lock(&script.writes);
-                let answer = writes.iter().find(|bytes| word64(bytes, 8) == id).unwrap();
-                assert_eq!(
-                    i32::from_le_bytes(answer[4..8].try_into().unwrap()),
-                    0,
-                    "{trial:?} request {id}, drop={lose}"
-                );
-                assert_eq!(owner.outgoing_counts().request_retransmits, u64::from(lose));
-                Ok(())
-            })
-            .unwrap();
-            assert_eq!(account.reserved(), 0);
+            let stop = Arc::new(Flag::default());
+            let (ended, retransmits) =
+                with_trial_link(trial, link, &clock, stop, None, |runner, storage| {
+                    run_idle_prepared(&script, runner, |_| {}, storage).unwrap()
+                });
+            assert_eq!(ended.stopped.cause, StopCause::DeviceEnd);
+            assert_eq!(retransmits, u64::from(lose));
             assert_copy(&sent.borrow(), opcode, usize::from(lose));
             let writes = lock(&script.writes);
+            let answer = writes.iter().find(|bytes| word64(bytes, 8) == id).unwrap();
+            assert_eq!(
+                i32::from_le_bytes(answer[4..8].try_into().unwrap()),
+                0,
+                "{trial:?} request {id}, drop={lose}"
+            );
             assert_attrs(&writes, 2, true, 2, 1, 0o100_644);
             assert_attrs(&writes, 3, false, 2, 1, 0o100_644);
             assert_reply(&writes, 5, 0, &[1]);
