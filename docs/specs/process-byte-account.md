@@ -175,15 +175,20 @@ It models the capped replacements in 3.5 and startup storage in 4.2.
 Allocate the currently growing kind-failure queue at its existing cap at
 startup and the replay, ticket and proof buffers to their caps at request
 admission within `PROOF_BYTES`. The read and listing envelopes count both
-copies when Rx payload or listing scratch grows. Use capped doubling for
-the core listing and ID vectors and the FUSE borrowed dirent index. Core
-vectors finish growing before the index starts. Their combined allowance
-covers the index's growth and the optional kind hints. FUSE grows
-directory-record scratch by powers of two before copying it into the frame.
-Known safety bytes total 2,244,953 B. The full chain and node tables during
-chain replacement need 36.750 MiB on their own. Growth of the two indexes
-is sequential. The largest full modeled peak combines chain replacement
-with retained tables, Rx and one crossing lookup.
+copies when Rx payload or listing scratch grows. For eligible
+single-packet read request retransmissions `[OWN]`, the request
+allocation stays charged with its real capacity until receipt meets the
+stop rule or the call ends, and is freed before reply buffers grow; the
+added fixed state is charged with the machine's fixed layout. Use capped
+doubling for the core listing and ID vectors and the FUSE borrowed
+dirent index. Core vectors finish growing before the index starts. Their
+combined allowance covers the index's growth and the optional kind
+hints. FUSE grows directory-record scratch by powers of two before
+copying it into the frame. Known safety bytes total 2,244,953 B. The
+full chain and node tables during chain replacement need 36.750 MiB on
+their own. Growth of the two indexes is sequential. The largest full
+modeled peak combines chain replacement with retained tables, Rx and one
+crossing lookup.
 
 | Ceiling | Modeled peak for sized items | What completes | What is refused |
 |---|---:|---|---|

@@ -328,8 +328,10 @@ if it is broken.
 - **Cut:** the instant a simulated crash takes effect.
 - **Call owner:** the `rx` loop, which alone moves a call between its
   states (5.4, point 4).
-- **Sent:** the transport accepted the first packet of a call's request,
-  inside the call's decision guard (5.4, point 4).
+- **Sent:** the first packet of a call's request had a possible
+  hand-off (accepted or uncertain; rx.md, 5.12, point 4), inside the
+  call's decision guard (5.4, point 4); only definite acceptance confers
+  callback eligibility.
 - **Contract request:** a request from the operating system, through a
   layer, that the core must complete once.
 - **Completion owner:** the part of the ingress side that completes a
@@ -1181,7 +1183,7 @@ encoding is the simulator's specification's.
    The Rx machine's retransmission, round-trip and keepalive timers run
    on the awake clock inside the endpoint (C37, point 1), whatever the
    clock of the call's deadline; a call whose deadline is on the boot
-   clock still retransmits at awake-clock cadence, and ends at its boot
+   clock, when it may retransmit, does so at awake-clock cadence, and ends at its boot
    deadline through point 4, across a suspend too. A request's deadline
    is on the boot clock (C37, point 1; vfs-contract.md, 5.8, point 2).
    This interface takes a deadline on either clock.
@@ -1231,6 +1233,7 @@ encoding is the simulator's specification's.
    |---|---|---|---|---|---|---|
    | Open | Yes | Yes | FS | FS | N7 now | — |
    | Outgoing DATA hand-off | Yes | Yes | FS | FS | Yes | Yes |
+   | Outgoing DATA 1 retransmission | Yes | Yes | FS | FS | Yes | Yes |
    | ACK for request-ack (reason 1) | Yes | Yes | FS | FS | Yes | Yes |
    | Pace or delay ACK (reason 8) | Yes | Yes | FS | FS | Yes | Yes |
    | PING response ACK (reason 7) | Yes | Yes | FS | FS | Yes | Yes |
@@ -1255,10 +1258,28 @@ encoding is the simulator's specification's.
      sample before any later action. Check the
      planning ticket before hand-off and the fileserver fence on
      success ([callbacks.md](callbacks.md#511-framing-and-registration),
-     5.1.1, point 2). For DATA apply the send bracket and margin below.
-     A missing or doubtful post sample, or one at or past the deadline,
-     fixes the handed send's verdict at `NoReply(Deadline)`. A clock
-     failure after an on-time hand-off gives `NoReply(ClockFailed)`.
+     5.1.1, point 2). For first DATA hand-off apply the send bracket
+     and margin below. **Before a resend** `[OWN]`, take
+     one fresh pre sample. Send only if at that sample the call is live
+     with no cancel, stop, fence or deferred retirement, T and the
+     deadline are not reached and the hand-off margin is left, and every
+     check of a first hand-off still passes against the original
+     tickets: link and permit, planning and earlier tickets, borrowed
+     route and retained proof, destination and mark. Socket-gap
+     freshness is not needed. If a check fails, do not send, and turn
+     the timer off for the rest of the call. That alone settles nothing:
+     T, the deadline, a stop, a cutoff and the fences on the reply end
+     the call by the rules they have without a resend. A resend is one
+     owner attempt with no same-hold repeat. It binds no ticket, never
+     sets or changes `first_sent`, callback eligibility or its stamp,
+     and extends no ticket, route or T. Its post sample is an ordinary
+     owner sample: a failed one, or one that reaches the mark, acts as at
+     any owner sample; otherwise it only rearms the timer, and the next
+     turn's expiry decides T, the deadline and a route's end.
+     After a **first** hand-off, a missing or doubtful post sample, or
+     one at or past the deadline, fixes the call's verdict at
+     `NoReply(Deadline)`. A clock failure after an on-time first hand-off
+     gives `NoReply(ClockFailed)`.
      Pass a rise in doubt seen at a good post sample to the Acceptor
      before any later action.
    - For a sponsored incoming reply on the first-read path, take a fresh sample. On failure give
@@ -1296,7 +1317,9 @@ encoding is the simulator's specification's.
    **Rpc owner.** The `rx` loop owns every call's
    state and alone changes it, one transition at a time [OWN: one owner
    is what makes every send and every settlement totally ordered against
-   the caller's abandon, as C28, points 3 and 4, need]:
+   the caller's abandon, as C28, points 3 and 4, need]. The wider RPC
+   owner does not retransmit request DATA 1 until its own resend rule
+   is written `[OWN]`:
 
    | State | Entered when | Settled by the owner as |
    |---|---|---|
@@ -1523,7 +1546,9 @@ encoding is the simulator's specification's.
    (default false; only the direct Linux IPv4 link opts in, and an
    opted-in transport remembered as clock-only stays out); a socket
    wait is a candidate only with an opted-in transport, a live handed
-   call, pacing clear, and every present due (saved and current) at
+   call, pacing clear, and every present due (saved and current,
+   including any pending awake request DATA 1 RTO from `Machine::due()`,
+   cleared on readiness) at
    least 10 ms away from the tick sample; otherwise (including the
    default, model and non-Linux transports) go directly to the existing
    clock wait unchanged (at most 1 ms, same arrival stamp, constructor
