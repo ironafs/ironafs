@@ -2100,7 +2100,7 @@ fn resend_keeps_shared_ticket_checks_in_idle_service_without_socket_freshness() 
 fn resend_cutoff_sample(
     good: Stamp,
     sample: usize,
-    watch: std::sync::Arc<Flag>,
+    watch: &std::sync::Arc<Flag>,
 ) -> (
     crate::owner::calls::tests::wait_read::SampleStep,
     Option<SendCutoff>,
@@ -2137,7 +2137,7 @@ fn resend_cutoff_sample(
             SampleStep::Override(Ok(Stamp { boot: END, ..good })),
             Some(SendCutoff::End),
         ),
-        5 => (SampleStep::FireCancel(watch), None),
+        5 => (SampleStep::FireCancel(watch.clone()), None),
         _ => (
             SampleStep::Override(Ok(Stamp {
                 episodes: good.episodes + 1,
@@ -2148,11 +2148,19 @@ fn resend_cutoff_sample(
     }
 }
 
+fn resend_idle_stop(sample: usize) -> crate::OwnerStop {
+    if sample == 5 {
+        crate::OwnerStop::Signal
+    } else {
+        crate::OwnerStop::CountExhausted
+    }
+}
+
 #[test]
 fn resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary() {
     use crate::owner::calls::tests::wait_read::{SampleStep, ScriptClock};
 
-    const BEFORE_SOCKET: usize = 2;
+    const SOCKET_POST: usize = 3;
     for idle in [false, true] {
         for (boundary, name) in [
             "owner pre",
@@ -2164,7 +2172,11 @@ fn resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary() {
         .into_iter()
         .enumerate()
         {
-            for sample in 0..=if idle { 6 } else { 4 } {
+            let single = (0..=if idle { 6 } else { 4 }).map(|sample| (None, sample));
+            let consecutive = (5..=6)
+                .filter(|_| idle && boundary == SOCKET_POST)
+                .flat_map(|stop| (0..5).map(move |sample| (Some(stop), sample)));
+            for (prior_stop, sample) in single.chain(consecutive) {
                 let site = Site::new();
                 let clock = ScriptClock::new(&site.clock);
                 let watch = std::sync::Arc::new(Flag::default());
@@ -2194,12 +2206,15 @@ fn resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary() {
                 for _ in 0..boundary {
                     clock.push_sample(SampleStep::Override(Ok(good)));
                 }
-                let (step, cutoff) = resend_cutoff_sample(good, sample, watch);
-                if sample == 6 {
+                if sample == 6 || prior_stop == Some(6) {
                     owner.count = u64::MAX;
                 }
+                if let Some(stop) = prior_stop {
+                    clock.push_sample(resend_cutoff_sample(good, stop, &watch).0);
+                }
+                let (step, cutoff) = resend_cutoff_sample(good, sample, &watch);
                 clock.push_sample(step);
-                let sent = boundary > BEFORE_SOCKET;
+                let sent = boundary >= SOCKET_POST;
                 let mut run = || owner.send(action, &bytes[..action.len], &[]);
                 if let Some(reason) = cutoff {
                     stopped(run, reason);
@@ -2208,6 +2223,12 @@ fn resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary() {
                     assert_eq!(active.accepted, accepted);
                     assert!(active.ticket.as_ref().unwrap().same_send(&ticket));
                     assert_eq!(account.reserved(), held);
+                    if let Some(stop) = prior_stop {
+                        assert_eq!(
+                            owner.idle.as_ref().unwrap().cause,
+                            Some(resend_idle_stop(stop))
+                        );
+                    }
                     let ready = (boundary == 0 || sent).then_some(ResendState::Ready);
                     assert_eq!(
                         owner.machine.resend_state(connection),
@@ -2216,17 +2237,12 @@ fn resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary() {
                     );
                     assert_eq!(
                         clock.samples(),
-                        boundary + 1,
-                        "{name}, sample {sample}, idle={idle}"
+                        boundary + 1 + usize::from(prior_stop.is_some()),
+                        "{name}, sample {sample}, idle={idle}, prior_stop={prior_stop:?}"
                     );
                 } else {
                     run();
-                    let cause = if sample == 5 {
-                        crate::OwnerStop::Signal
-                    } else {
-                        crate::OwnerStop::CountExhausted
-                    };
-                    assert_eq!(owner.stopped(), Some(cause));
+                    assert_eq!(owner.stopped(), Some(resend_idle_stop(sample)));
                     assert_eq!(owner.machine.resend_state(connection), None);
                     assert!(account.reserved() < held);
                 }

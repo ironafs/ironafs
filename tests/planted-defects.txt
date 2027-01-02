@@ -5752,7 +5752,7 @@ file: crates/ironafs-client/src/owner/transport.rs
 anchor: post = sample.ok();
 change: post = sample.ok(); if post.is_none() { cutoff = Some(crate::SendCutoff::Clock); }
 package: ironafs-client
-test: owner::transport::tests::unbounded_resend_post_sample_failure_settles_the_live_call
+test: owner::transport::tests::unbounded_resend_resolves_clock_failure_or_accounts_for_post_sample
 
 guard: an interrupted resend waits for the next backoff slot
 file: crates/ironafs-client/src/owner/transport.rs
@@ -5802,3 +5802,24 @@ anchor: let input = if active.resend {
 change: let input = if active.resend && !active.retried {
 package: ironafs-client
 test: owner::calls::tests::wait_read::crossed_typed_replacement_decides_retention_with_its_own_room
+
+guard: a latched idle stop cannot bypass the checked owner post stamp
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: if let Some(limit) = &mut self.send_limit {
+change: if self.stopped().is_none() && let Some(limit) = &mut self.send_limit {
+package: ironafs-client
+test: owner::transport::tests::send_limit::resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary
+
+guard: an unlimited resend post stamp passes doubt to the acceptor
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: && let Some(now) = post.or(pre)
+change: && let Some(now) = post.or(pre).filter(|_| !action.retransmission)
+package: ironafs-client
+test: owner::transport::tests::unbounded_resend_resolves_clock_failure_or_accounts_for_post_sample
+
+guard: an unlimited idle owner accounts the resend post stamp
+file: crates/ironafs-client/src/owner/transport.rs
+anchor: self.account_time(now.boot, now.doubt, now.episodes);
+change: if self.send_limit.is_some() { self.account_time(now.boot, now.doubt, now.episodes); }
+package: ironafs-client
+test: owner::transport::tests::unbounded_resend_resolves_clock_failure_or_accounts_for_post_sample
