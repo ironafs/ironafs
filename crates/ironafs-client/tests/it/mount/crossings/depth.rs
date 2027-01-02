@@ -5,7 +5,6 @@
 
 use super::*;
 
-const BLOCK: usize = 262_144;
 const BINDING_TEXT: &[u8] = b"%vol.only1.";
 
 use crate::{

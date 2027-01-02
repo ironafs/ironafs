@@ -196,10 +196,23 @@ fn owner_with_end(site: &Site, mark: BootInstant, end: BootInstant) -> Owner<'_,
     )
 }
 
-fn begin(owner: &mut Owner<'_, Script<'_>>, kind: Server, endpoint: SocketAddrV4) -> ConnId {
-    let id = owner
+fn owner_with_20s_mark(site: &Site) -> Owner<'_, Script<'_>> {
+    owner_with_end(
+        site,
+        BootInstant::from_nanos(20_000_000_000),
+        BootInstant::from_nanos(25_000_000_000),
+    )
+}
+
+#[track_caller]
+fn open_peer(owner: &mut Owner<'_, Script<'_>>, kind: Server, endpoint: SocketAddrV4) -> ConnId {
+    owner
         .open(kind, Peer(endpoint.into()), ServiceId(1), &NullClass)
-        .unwrap();
+        .unwrap()
+}
+
+fn begin(owner: &mut Owner<'_, Script<'_>>, kind: Server, endpoint: SocketAddrV4) -> ConnId {
+    let id = open_peer(owner, kind, endpoint);
     owner
         .begin(owner.io.site.read(id, kind, Duration::from_secs(20)))
         .unwrap();
@@ -678,9 +691,7 @@ fn idle_ack_drain_bounds_socket_attempts_and_octets() {
 }
 
 fn open_idle_ack_call(site: &Site, owner: &mut Owner<'_, Script<'_>>) -> ConnId {
-    let id = owner
-        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
-        .unwrap();
+    let id = open_peer(owner, Server::File, FILE);
     let mut call = site.read(id, Server::File, Duration::from_secs(20));
     call.reply_cap = 128;
     owner.begin(call).unwrap();
@@ -882,6 +893,29 @@ fn lab_attempted_answer_is_accounted_before_cutoff() {
     }
 }
 
+pub(in crate::owner) fn file_packet(local: Local, packet: Vec<u8>) -> (Received, Vec<u8>) {
+    (
+        Received {
+            len: packet.len(),
+            cut: false,
+            local,
+            peer: Peer(FILE.into()),
+        },
+        packet,
+    )
+}
+
+#[track_caller]
+fn complete_file_read(owner: &mut Owner<'_, Script<'_>>) -> ConnId {
+    let fs = begin(owner, Server::File, FILE);
+    owner.turn();
+    let reply = crate::owner::tests::reply_to(&owner.io.attempted[0], b"done");
+    owner.io.input.push_back(file_packet(owner.local, reply));
+    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
+    assert!(owner.take().unwrap().is_ok());
+    fs
+}
+
 fn queued_call(local: Local) -> (Received, Vec<u8>) {
     let mut bytes = [0; 32];
     let len = encode_request(
@@ -896,15 +930,7 @@ fn queued_call(local: Local) -> (Received, Vec<u8>) {
         &mut bytes,
     )
     .unwrap();
-    (
-        Received {
-            len,
-            cut: false,
-            local,
-            peer: Peer(FILE.into()),
-        },
-        bytes.to_vec(),
-    )
+    file_packet(local, bytes[..len].to_vec())
 }
 
 #[test]
@@ -912,9 +938,7 @@ fn lab_idle_queue_is_counted_and_drained_before_a_call_can_sponsor_it() {
     let site = Site::new();
     let mut owner = owner(&site, MARK);
     owner.acceptor = Callbacks::Sponsored(Acceptor::new(ServiceId(1), PLAN).unwrap(), PLAN);
-    let id = owner
-        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
-        .unwrap();
+    let id = open_peer(&mut owner, Server::File, FILE);
     let read = || site.read(id, Server::File, Duration::from_secs(20));
     owner
         .io
@@ -962,7 +986,7 @@ fn lab_idle_data_cannot_answer_the_next_call_on_either_server() {
         };
         owner.io.input.push_back((read, reply.clone()));
         owner.turn();
-        assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"read");
+        assert_eq!(owner.take().unwrap().unwrap().reply.bytes, b"read");
 
         let header = Header::decode(reply.first_chunk().unwrap()).unwrap();
         let next = header.call + 1;
@@ -985,7 +1009,7 @@ fn lab_idle_data_cannot_answer_the_next_call_on_either_server() {
         reply[28..].copy_from_slice(b"good");
         owner.io.input.push_back((read, reply));
         owner.turn();
-        assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"good");
+        assert_eq!(owner.take().unwrap().unwrap().reply.bytes, b"good");
     }
 }
 
@@ -993,9 +1017,7 @@ fn lab_idle_data_cannot_answer_the_next_call_on_either_server() {
 fn lab_fetch_refuses_a_full_idle_queue_before_starting_a_call() {
     let site = Site::new();
     let mut owner = owner(&site, MARK);
-    let id = owner
-        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
-        .unwrap();
+    let id = open_peer(&mut owner, Server::File, FILE);
     owner
         .io
         .input
@@ -1017,9 +1039,7 @@ fn lab_begin_and_fetch_finish_overdue_closing_before_reading_idle_input() {
     for fetch in [false, true] {
         let site = Site::new();
         let mut owner = owner(&site, MARK);
-        let id = owner
-            .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
-            .unwrap();
+        let id = open_peer(&mut owner, Server::File, FILE);
         let policy = owner.policy;
         owner.close(Close::Policy(None));
         owner.close(Close::Policy(policy));
@@ -1058,9 +1078,7 @@ fn lab_mount_deadline_and_outgoing_poll_use_the_earlier_bound() {
             BootInstant::from_nanos(expected)
         );
     }
-    let id = owner
-        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
-        .unwrap();
+    let id = open_peer(&mut owner, Server::File, FILE);
     stopped(
         || {
             let _ = owner.fetch(site.read(id, Server::File, Duration::from_secs(20)));
@@ -1081,9 +1099,7 @@ fn lab_poll_wait_ends_at_the_boot_mark_across_suspend() {
     };
     let mut owner = owner(&site, mark);
     owner.clock = &clock;
-    let id = owner
-        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
-        .unwrap();
+    let id = open_peer(&mut owner, Server::File, FILE);
     let awake = clock.awake().unwrap();
     stopped(
         || {
@@ -1326,9 +1342,7 @@ fn lab_idle_input_is_accounted_even_if_its_sample_trips_cutoff() {
     let site = Site::new();
     let clock = OnSample::at(&site, 2);
     let mut owner = owner(&site, MARK);
-    let id = owner
-        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
-        .unwrap();
+    let id = open_peer(&mut owner, Server::File, FILE);
     owner.io.input.push_back(queued_call(owner.local));
     owner.clock = &clock;
     stopped(
@@ -1425,9 +1439,7 @@ fn refused_repeat_preserves_possible_data_handoff_and_ticket() {
     let mut owner = owner(&site, MARK)
         .with_idle_service(std::sync::Arc::new(Flag::default()))
         .unwrap();
-    let fs = owner
-        .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
-        .unwrap();
+    let fs = open_peer(&mut owner, Server::File, FILE);
     owner
         .begin(site.read(fs, Server::File, Duration::from_millis(950)))
         .unwrap();
@@ -1482,14 +1494,7 @@ fn check_idle_answer_boundary(guard: u64, socket: u64, sends: bool) {
     let mut owner = owner
         .with_idle_service(std::sync::Arc::new(Flag::default()))
         .unwrap();
-    begin(&mut owner, Server::File, FILE);
-    owner.turn();
-    let (mut received, _) = queued_call(owner.local);
-    let reply = crate::owner::tests::reply_to(&owner.io.attempted[0], b"done");
-    received.len = reply.len();
-    owner.io.input.push_back((received, reply));
-    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
-    assert!(owner.take().unwrap().is_ok());
+    complete_file_read(&mut owner);
     let previous_attempts = owner.io.attempted.len();
     owner.io.input.push_back(queued_call(owner.local));
     assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
@@ -1634,14 +1639,7 @@ fn idle_reply_quotas_start_at_the_socket_attempt() {
         let mut owner = owner
             .with_idle_service(std::sync::Arc::new(Flag::default()))
             .unwrap();
-        let fs = begin(&mut owner, Server::File, FILE);
-        owner.turn();
-        let (mut received, _) = queued_call(owner.local);
-        let reply = crate::owner::tests::reply_to(&owner.io.attempted[0], b"done");
-        received.len = reply.len();
-        owner.io.input.push_back((received, reply));
-        assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
-        assert!(owner.take().unwrap().is_ok());
+        let fs = complete_file_read(&mut owner);
         assert!(owner.machine.is_open(fs));
 
         let (received, bytes) = queued_call(owner.local);
@@ -1700,9 +1698,7 @@ fn destination_refusal_after_late_attempt_keeps_the_ticket_and_cause() {
             let mut owner = owner(&site, MARK)
                 .with_idle_service(std::sync::Arc::new(Flag::default()))
                 .unwrap();
-            let fs = owner
-                .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
-                .unwrap();
+            let fs = open_peer(&mut owner, Server::File, FILE);
             owner
                 .begin_call(
                     site.read(fs, Server::File, Duration::from_millis(950)),
@@ -1765,14 +1761,7 @@ fn check_refused_idle_answer(cause: NotSentCause, handed: bool) {
     let mut owner = owner
         .with_idle_service(std::sync::Arc::new(Flag::default()))
         .unwrap();
-    let fs = begin(&mut owner, Server::File, FILE);
-    owner.turn();
-    let (mut received, _) = queued_call(owner.local);
-    let reply = crate::owner::tests::reply_to(&owner.io.attempted[0], b"done");
-    received.len = reply.len();
-    owner.io.input.push_back((received, reply));
-    assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
-    assert!(owner.take().unwrap().is_ok());
+    let fs = complete_file_read(&mut owner);
 
     let location = owner
         .open(
@@ -1907,17 +1896,25 @@ fn uncertain_and_accepted_same_hold_repeats_keep_the_original_send_guard() {
     }
 }
 
-fn begin_eligible(owner: &mut Owner<'_, Script<'_>>) -> ConnId {
-    let conn = begin(owner, Server::File, FILE);
-    crate::owner::tests::select_resend(owner, b"read", Duration::from_secs(10));
+fn start_file_resend(
+    owner: &mut Owner<'_, Script<'_>>,
+    duration_secs: u64,
+    timeout_secs: u64,
+) -> ConnId {
+    let conn = open_peer(owner, Server::File, FILE);
+    begin_eligible(owner, owner.io.site, conn, duration_secs, timeout_secs);
     conn
+}
+
+fn start_standard_resend(owner: &mut Owner<'_, Script<'_>>) -> ConnId {
+    start_file_resend(owner, 20, 10)
 }
 
 #[test]
 fn resend_keeps_uncertain_first_send_ineligible_for_callbacks() {
     let site = Site::new();
     let mut owner = owner(&site, MARK);
-    let conn = begin_eligible(&mut owner);
+    let conn = start_standard_resend(&mut owner);
     for _ in 0..2 {
         owner.io.outcomes.push_back(Attempt {
             result: Io::Error(ErrorKind::Other),
@@ -1959,7 +1956,7 @@ fn resend_block_and_error_each_spend_one_attempt_from_post_sample() {
     ] {
         let site = Site::new();
         let mut owner = owner(&site, MARK);
-        begin_eligible(&mut owner);
+        start_standard_resend(&mut owner);
         owner.turn();
         owner.io.outcomes.push_back(Attempt {
             result,
@@ -1996,17 +1993,13 @@ fn interrupted_resend_does_not_repeat_after_cancel_or_peer_timeout() {
     for idle in [false, true] {
         for cancel in [false, true] {
             let site = Site::new();
-            let mut owner = owner_with_end(
-                &site,
-                BootInstant::from_nanos(20_000_000_000),
-                BootInstant::from_nanos(25_000_000_000),
-            );
+            let mut owner = owner_with_20s_mark(&site);
             if idle {
                 owner = owner
                     .with_idle_service(std::sync::Arc::new(Flag::default()))
                     .unwrap();
             }
-            begin_eligible(&mut owner);
+            start_standard_resend(&mut owner);
             let watch = std::sync::Arc::new(Flag::default());
             owner.active.as_mut().unwrap().cancel = watch.clone();
             owner.turn();
@@ -2042,7 +2035,7 @@ fn interrupted_resend_does_not_repeat_after_cancel_or_peer_timeout() {
 fn socket_refusal_before_any_attempt_disarms_the_resend() {
     let site = Site::new();
     let mut owner = owner(&site, MARK);
-    let conn = begin_eligible(&mut owner);
+    let conn = start_standard_resend(&mut owner);
     owner.turn();
     owner.io.refuse_at = Some(1);
     site.advance(Duration::from_secs(1));
@@ -2070,7 +2063,7 @@ fn resend_keeps_shared_ticket_checks_in_idle_service_without_socket_freshness() 
     for case in 0..3 {
         let site = Site::new();
         let mut owner = checked_owner(&site, true);
-        begin_eligible(&mut owner);
+        start_standard_resend(&mut owner);
         owner.turn();
         let ticket = owner.active.as_ref().unwrap().ticket.clone().unwrap();
         site.advance(Duration::from_secs(1));
@@ -2190,21 +2183,16 @@ fn resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary() {
                 }
                 let mut owner = owner.with_safety(&account).unwrap();
                 owner.clock = &clock;
-                let connection = begin_eligible(&mut owner);
+                let connection = start_standard_resend(&mut owner);
                 owner.turn();
                 let held = account.reserved();
                 let ticket = owner.active.as_ref().unwrap().ticket.clone().unwrap();
                 let accepted = owner.active.as_ref().unwrap().accepted;
-                site.advance(Duration::from_secs(1));
-                let good = site.clock.sample().unwrap();
-                owner.check_clock_sample(Ok(good));
-                owner.step_machine(Input::Tick, Some(good));
                 let mut bytes = [0; PACKET_MAX];
-                let action = owner
-                    .machine
-                    .next_send(&mut bytes, &mut |_| panic!("unexpected notice"))
-                    .unwrap();
-                assert!(action.retransmission);
+                let (action, good) = prepare_resend(&mut owner, &site, &mut bytes, |owner, now| {
+                    owner.check_clock_sample(Ok(now));
+                    owner.step_machine(Input::Tick, Some(now));
+                });
                 clock.reset_counts();
                 for _ in 0..boundary {
                     clock.push_sample(SampleStep::Override(Ok(good)));
@@ -2264,21 +2252,11 @@ fn resend_cutoff_resolves_only_the_attempt_at_each_clock_boundary() {
 fn prepared_resend_refuses_t_cancel_retirement_and_wrong_destination() {
     for case in 0..4 {
         let site = Site::new();
-        let mut owner = owner_with_end(
-            &site,
-            BootInstant::from_nanos(20_000_000_000),
-            BootInstant::from_nanos(25_000_000_000),
-        );
-        let conn = begin_eligible(&mut owner);
+        let mut owner = owner_with_20s_mark(&site);
+        let conn = start_standard_resend(&mut owner);
         owner.turn();
-        site.advance(Duration::from_secs(1));
-        owner.tick(site.clock.sample().unwrap());
         let mut bytes = [0; PACKET_MAX];
-        let copy = owner
-            .machine
-            .next_send(&mut bytes, &mut |_| panic!("unexpected verdict"))
-            .unwrap();
-        assert!(copy.retransmission);
+        let (copy, _) = prepare_resend(&mut owner, &site, &mut bytes, Owner::tick);
         match case {
             0 => site.advance(Duration::from_secs(9)),
             1 => {
@@ -2310,12 +2288,8 @@ fn prepared_resend_refuses_t_cancel_retirement_and_wrong_destination() {
 #[test]
 fn good_resend_post_sample_leaves_t_for_the_next_turn() {
     let site = Site::new();
-    let mut owner = owner_with_end(
-        &site,
-        BootInstant::from_nanos(20_000_000_000),
-        BootInstant::from_nanos(25_000_000_000),
-    );
-    begin_eligible(&mut owner);
+    let mut owner = owner_with_20s_mark(&site);
+    start_standard_resend(&mut owner);
     owner.turn();
     owner.io.outcomes.push_back(Attempt {
         result: Io::Accepted(()),
@@ -2339,8 +2313,7 @@ fn late_resend_turn_emits_one_copy_and_sets_next_due_from_post() {
     let mark = BootInstant::from_nanos(30_000_000_000);
     let end = BootInstant::from_nanos(35_000_000_000);
     let mut owner = owner_with_end(&site, mark, end);
-    let conn = begin(&mut owner, Server::File, FILE);
-    crate::owner::tests::select_resend(&mut owner, b"read", Duration::from_secs(60));
+    let conn = start_file_resend(&mut owner, 20, 60);
     owner.turn();
     site.advance(Duration::from_secs(10));
     owner.io.outcomes.push_back(Attempt {
@@ -2362,21 +2335,13 @@ fn late_resend_turn_emits_one_copy_and_sets_next_due_from_post() {
 fn idle_receive_boundary_stops_before_consuming_a_ready_resends_reply() {
     let site = Site::new();
     let mut owner = checked_owner(&site, true);
-    begin_eligible(&mut owner);
+    start_standard_resend(&mut owner);
     owner.turn();
     site.advance(Duration::from_secs(1));
     let batch = site.clock.sample().unwrap();
     owner.tick(batch);
     let reply = crate::owner::tests::reply_to(&owner.io.attempted[0], b"ok");
-    owner.io.input.push_back((
-        Received {
-            len: reply.len(),
-            cut: false,
-            local: owner.local,
-            peer: Peer(FILE.into()),
-        },
-        reply,
-    ));
+    owner.io.input.push_back(file_packet(owner.local, reply));
     assert_eq!(owner.receive_after(batch), Ok(None));
     assert_eq!(owner.io.input.len(), 1);
     owner.turn();
@@ -2396,14 +2361,9 @@ fn serial_resends_fit_the_shared_request_and_lab_mark_bounds() {
         let mark = BootInstant::from_nanos(mark_secs * 1_000_000_000);
         let end = mark.checked_add(Duration::from_secs(5)).unwrap();
         let mut owner = owner_with_end(&site, mark, end);
-        let conn = owner
-            .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
-            .unwrap();
+        let conn = open_peer(&mut owner, Server::File, FILE);
         for elapsed in 0..window {
-            owner
-                .begin(site.read(conn, Server::File, Duration::from_secs(window - elapsed)))
-                .unwrap();
-            crate::owner::tests::select_resend(&mut owner, b"read", Duration::from_secs(60));
+            begin_eligible(&mut owner, &site, conn, window - elapsed, 60);
             owner.turn();
             let request = owner.io.attempted.last().unwrap().clone();
             assert_eq!(request[21], 0x05);
@@ -2453,13 +2413,7 @@ fn blocked_first_sends_and_resends_share_the_request_attempt_bound() {
             BootInstant::from_nanos(125_000_000_000),
             BootInstant::from_nanos(130_000_000_000),
         );
-        let conn = owner
-            .open(Server::File, Peer(FILE.into()), ServiceId(1), &NullClass)
-            .unwrap();
-        owner
-            .begin(site.read(conn, Server::File, Duration::from_secs(window)))
-            .unwrap();
-        crate::owner::tests::select_resend(&mut owner, b"read", Duration::from_secs(60));
+        start_file_resend(&mut owner, window, 60);
         for result in [
             Io::WouldBlock,
             Io::WouldBlock,
@@ -2475,15 +2429,7 @@ fn blocked_first_sends_and_resends_share_the_request_attempt_bound() {
         for second in 0..=window {
             if matches!(second, 50 | 100) {
                 let ack = delay_ack_to(&owner.io.attempted[3], 1);
-                owner.io.input.push_back((
-                    Received {
-                        len: ack.len(),
-                        cut: false,
-                        local: owner.local,
-                        peer: Peer(FILE.into()),
-                    },
-                    ack,
-                ));
+                owner.io.input.push_back(file_packet(owner.local, ack));
             }
             owner.turn();
             if second == 3 {

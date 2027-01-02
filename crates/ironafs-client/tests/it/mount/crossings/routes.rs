@@ -773,7 +773,7 @@ fn every_later_chunk_and_target_location_call_observes_the_end() {
             rig.script.would_block();
             rig.fs(&status);
             for _ in 1..chunk {
-                rig.fs(&data_body(&vec![0; 262_144], &status));
+                rig.fs(&data_body(&vec![0; BLOCK], &status));
             }
             expire_on(&rig, 65_537, chunk);
             refused(
@@ -1010,8 +1010,7 @@ fn failed_write_after_a_successful_claim_discards_the_request() {
 
 #[test]
 fn full_range_at_fresh_pressure_keeps_room_through_settlement() {
-    const CHUNK: usize = 262_144;
-    const LENGTH: usize = 4 * CHUNK;
+    const LENGTH: usize = 4 * BLOCK;
 
     let rig = Rig::new();
     let account = std::rc::Rc::new(Account::new(ROOM));
@@ -1032,7 +1031,7 @@ fn full_range_at_fresh_pressure_keeps_room_through_settlement() {
         .during_next_send(move || assert_eq!(observed.reserved(), ROOM));
     rig.script.would_block();
     rig.fs(&status);
-    let piece = vec![b'x'; CHUNK];
+    let piece = vec![b'x'; BLOCK];
     for _ in 0..4 {
         rig.fs(&data_body(&piece, &status));
     }

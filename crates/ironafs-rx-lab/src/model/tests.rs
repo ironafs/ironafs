@@ -626,6 +626,13 @@ impl ModelCall {
         packet.to_vec()
     }
 
+    fn resend(&mut self, first: &[u8]) -> Vec<u8> {
+        let copy = self.hand_off(true);
+        assert_eq!(copy[21], 0x07);
+        assert_eq!(&copy[..16], &first[..16]);
+        copy
+    }
+
     fn resolve_request(&mut self, send: ironafs_rx::machine::Send, at: Stamp) {
         let result = if send.retransmission {
             SendResult::RequestResend(ResendResult::Attempted(Some(at.awake)))
@@ -694,9 +701,7 @@ fn seeded_model_recovers_request_or_reply_loss_and_passes_bc8() {
             }
             if loss.is_some() {
                 run.advance(Duration::from_secs(1));
-                let copy = run.hand_off(true);
-                assert_eq!(copy[21], 0x07);
-                assert_eq!(&copy[..16], &first[..16]);
+                let copy = run.resend(&first);
                 assert_ne!(&copy[16..20], &first[16..20]);
                 assert_eq!(&copy[HEADER_SIZE..], &first[HEADER_SIZE..]);
             } else {
@@ -755,9 +760,7 @@ fn terminal_model_keeps_one_logical_call_when_every_reply_is_lost_or_acked_then_
             } else {
                 for delay in [1, 2, 4, 8] {
                     run.advance(Duration::from_secs(delay));
-                    let copy = run.hand_off(true);
-                    assert_eq!(copy[21], 0x07);
-                    assert_eq!(&copy[..16], &first[..16]);
+                    run.resend(&first);
                     assert!(matches!(run.link.receive(&mut discarded), Io::Accepted(_)));
                 }
             }

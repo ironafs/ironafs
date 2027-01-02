@@ -9,6 +9,7 @@ use std::{
 };
 
 use ironafs_config::{CellName, Protocol};
+use ironafs_proto::{FileId, Uniquifier, Vnode, VolumeId};
 use ironafs_rx::{
     EndpointGeneration, NullClass,
     packet::{HEADER_SIZE, Header, OutgoingAck, PACKET_MAX, SendHeader, encode_ack, encode_reply},
@@ -20,6 +21,12 @@ use super::{listing::prepared::script, *};
 use crate::{Call, CallError, Io, Received, time::deadline_after};
 
 pub(super) const LOCAL: Local = (AddrFamily::V4, EndpointGeneration(7));
+
+pub(super) const FID: FileId = FileId {
+    volume: VolumeId(19),
+    vnode: Vnode(4),
+    uniquifier: Uniquifier(12),
+};
 
 pub(super) struct Stop;
 
@@ -52,36 +59,29 @@ impl Datagram for Socket {
 }
 
 #[track_caller]
-pub(super) fn reply_to(request: &[u8], body: &[u8]) -> Vec<u8> {
+fn response_header(request: &[u8], serial: u32) -> SendHeader {
     let header = Header::decode(request.first_chunk::<HEADER_SIZE>().unwrap()).unwrap();
+    SendHeader {
+        epoch: header.epoch,
+        connection: header.connection,
+        call: header.call,
+        serial,
+        service: header.service,
+    }
+}
+
+#[track_caller]
+pub(super) fn reply_to(request: &[u8], body: &[u8]) -> Vec<u8> {
     let mut packet = [0; PACKET_MAX];
-    let len = encode_reply(
-        SendHeader {
-            epoch: header.epoch,
-            connection: header.connection,
-            call: header.call,
-            serial: 9,
-            service: header.service,
-        },
-        body,
-        &mut packet,
-    )
-    .unwrap();
+    let len = encode_reply(response_header(request, 9), body, &mut packet).unwrap();
     packet[..len].to_vec()
 }
 
 #[track_caller]
 pub(super) fn delay_ack_to(request: &[u8], first_packet: u32) -> Vec<u8> {
-    let header = Header::decode(request.first_chunk().unwrap()).unwrap();
     let mut packet = [0; PACKET_MAX];
     let len = encode_ack(
-        SendHeader {
-            epoch: header.epoch,
-            connection: header.connection,
-            call: header.call,
-            serial: 1,
-            service: header.service,
-        },
+        response_header(request, 1),
         OutgoingAck::Delay { first_packet },
         &mut packet,
     )

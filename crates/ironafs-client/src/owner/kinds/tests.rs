@@ -94,7 +94,6 @@ fn f89_overflow_building_one_second_from_the_fit_refuses_kinds() {
 
 use std::sync::Arc;
 
-use ironafs_proto::{Uniquifier, Vnode, VolumeId};
 use ironafs_rx::{
     ConnId,
     machine::Input,
@@ -107,14 +106,8 @@ use crate::{
     Close, Received,
     owner::{
         Admission,
-        tests::{Socket, open, reply_to},
+        tests::{FID, Socket, open, reply_to},
     },
-};
-
-const FID: FileId = FileId {
-    volume: VolumeId(19),
-    vnode: Vnode(4),
-    uniquifier: Uniquifier(12),
 };
 
 // Split the batch at hand-off so the owner can observe a network change.

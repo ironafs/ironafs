@@ -14,7 +14,6 @@ use std::{
 };
 
 use ironafs_budget::{Account, PROCESS_BYTES};
-use ironafs_proto::{FileId, Uniquifier, Vnode, VolumeId};
 use ironafs_rx::{
     ConnId, NotSentCause, Peer,
     machine::{Local, remaining},
@@ -27,8 +26,8 @@ use ironafs_time::{
 use crate::{
     CheckedSend, Datagram, Io, Owner, Received, SendCutoff, SendLimit, Server, Ticket, WaitRead,
     owner::{
-        tests::{LOCAL, Site, Socket, Stop, delay_ack_to, reply_to, select_resend},
-        transport::tests::send_limit::{FILE, LOCATION, checked_send, stopped},
+        tests::{FID, LOCAL, Site, Socket, Stop, delay_ack_to, reply_to, select_resend},
+        transport::tests::send_limit::{FILE, LOCATION, checked_send, file_packet, stopped},
     },
 };
 
@@ -266,15 +265,10 @@ fn queue_page_reply(owner: &mut Owner<'_, WaitSocket<'_>>, payload: &[u8]) {
 }
 
 fn queue_file_packet(owner: &mut Owner<'_, WaitSocket<'_>>, packet: Vec<u8>) {
-    owner.io.reads.push_back(Io::Accepted((
-        Received {
-            len: packet.len(),
-            cut: false,
-            local: LOCAL,
-            peer: Peer(FILE.into()),
-        },
-        packet,
-    )));
+    owner
+        .io
+        .reads
+        .push_back(Io::Accepted(file_packet(LOCAL, packet)));
 }
 
 fn finish_page_read(owner: &mut Owner<'_, WaitSocket<'_>>) -> Ticket {
@@ -292,11 +286,6 @@ fn page_kinds_waits_only_for_handed_work_with_ten_ms_remaining() {
         let cancel: ironafs_time::WatchRef = cancel;
         let ticket = finish_page_read(&mut owner);
         let connection = ticket.connection();
-        let fid = FileId {
-            volume: VolumeId(19),
-            vnode: Vnode(4),
-            uniquifier: Uniquifier(12),
-        };
         let request = site.read(connection, Server::File, Duration::from_millis(1_500));
         let writes = owner.io.socket.0.len();
         owner.io.wait_clock = Some(&site.clock);
@@ -304,7 +293,7 @@ fn page_kinds_waits_only_for_handed_work_with_ten_ms_remaining() {
         owner.io.block_next_send = blocked;
 
         assert_eq!(
-            owner.page_kinds(&[fid], &[ticket], request.deadline, &cancel),
+            owner.page_kinds(&[FID], &[ticket], request.deadline, &cancel),
             (vec![None], None)
         );
         assert_eq!(clock.boot().unwrap(), BootInstant::from_nanos(500_000_000));
@@ -449,14 +438,7 @@ fn step2_non_candidates_use_unchanged_clock_wait_without_step3_sample() {
     let clock = ScriptClock::new(&site.clock);
     let mut owner = site.owner_with(WaitSocket::new(true));
     owner.clock = &clock;
-    let conn = owner
-        .open(
-            Server::File,
-            Peer(FILE.into()),
-            ironafs_rx::ServiceId(1),
-            &ironafs_rx::NullClass,
-        )
-        .unwrap();
+    let conn = open_wait_file(&mut owner);
     let call = site.read(conn, Server::File, Duration::from_secs(5));
     let cancel = call.cancel.clone();
     owner.begin(call).unwrap();
@@ -652,7 +634,6 @@ fn step5_junk_datagram_consumed_refusal_clears_pacing_while_drain_does_not() {
     let site = Site::new();
     let clock = ScriptClock::new(&site.clock);
     let (mut owner, cancel) = live_handed(&site, &clock, true, Duration::from_secs(5), None);
-    let peer = Peer(FILE.into());
 
     // First socket wait arms pacing.
     owner.io.wait_results.push_back(Ok(WaitRead::Ready));
@@ -662,15 +643,7 @@ fn step5_junk_datagram_consumed_refusal_clears_pacing_while_drain_does_not() {
 
     // Drain (receive(Some(..))) does NOT clear pacing.
     let mut drained = 0;
-    owner.io.reads.push_back(Io::Accepted((
-        Received {
-            len: 3,
-            cut: false,
-            local: LOCAL,
-            peer,
-        },
-        b"bad".to_vec(),
-    )));
+    queue_file_packet(&mut owner, b"bad".to_vec());
     assert_eq!(owner.receive(Some(&mut drained)), Ok(Io::Accepted(())));
     assert_eq!(drained, 1);
     assert!(owner.read_wait.pace_next, "drain must not clear pacing");
@@ -688,7 +661,7 @@ fn step5_junk_datagram_consumed_refusal_clears_pacing_while_drain_does_not() {
                 len: payload.len(),
                 cut,
                 local: LOCAL,
-                peer,
+                peer: Peer(FILE.into()),
             },
             payload,
         )));
@@ -704,15 +677,7 @@ fn step5_junk_datagram_consumed_refusal_clears_pacing_while_drain_does_not() {
     }
 
     // Even after a consumed refused datagram clears pacing, cancel still wins.
-    owner.io.reads.push_back(Io::Accepted((
-        Received {
-            len: 4,
-            cut: false,
-            local: LOCAL,
-            peer,
-        },
-        b"junk".to_vec(),
-    )));
+    queue_file_packet(&mut owner, b"junk".to_vec());
     assert_eq!(owner.receive(None), Ok(Io::Accepted(())));
     assert!(!owner.read_wait.pace_next);
     let before = owner.io.wait_calls;
@@ -804,15 +769,7 @@ fn step5_no_active_turn_consumption_does_not_clear_pacing() {
 
     // A public turn with no active call consumes a datagram through
     // receive(None), which must NOT clear pacing.
-    owner.io.reads.push_back(Io::Accepted((
-        Received {
-            len: 4,
-            cut: false,
-            local: LOCAL,
-            peer: Peer(FILE.into()),
-        },
-        b"junk".to_vec(),
-    )));
+    queue_file_packet(&mut owner, b"junk".to_vec());
     let _ = owner.turn();
     assert!(
         owner.read_wait.pace_next,
@@ -820,14 +777,7 @@ fn step5_no_active_turn_consumption_does_not_clear_pacing() {
     );
 
     // Next handed call's first eligible pause must use the clock path.
-    let conn2 = owner
-        .open(
-            Server::File,
-            Peer(FILE.into()),
-            ironafs_rx::ServiceId(1),
-            &ironafs_rx::NullClass,
-        )
-        .unwrap();
+    let conn2 = open_wait_file(&mut owner);
     let mut call2 = site.read(conn2, Server::File, Duration::from_secs(60));
     let cancel2 = Arc::new(Flag::default());
     call2.cancel = cancel2.clone();
@@ -1212,15 +1162,7 @@ fn bc8_seeded_receipt_before_rto_avoids_resends() {
         owner.turn();
         let mut reply = reply_to(&owner.io.socket.0[0], b"b");
         reply[15] = 2;
-        owner.io.reads.push_back(Io::Accepted((
-            Received {
-                len: reply.len(),
-                cut: false,
-                local: LOCAL,
-                peer: Peer(FILE.into()),
-            },
-            reply,
-        )));
+        queue_file_packet(&mut owner, reply);
         owner.turn();
         assert_eq!(
             owner.outgoing_counts().request_retransmits,
@@ -1242,6 +1184,12 @@ fn sponsored_default_receive_keeps_its_sample_sequence() {
     assert_eq!(&*owner.take().unwrap().unwrap().reply.bytes, b"ok");
 }
 
+fn cross_resend_due_during_read(clock: &ScriptClock<'_>) {
+    for ms in [998, 0, 2] {
+        clock.push_sample(SampleStep::Advance(Duration::from_millis(ms)));
+    }
+}
+
 #[test]
 fn sponsored_receive_yields_when_rto_elapses_during_the_socket_call() {
     let site = Site::new();
@@ -1249,9 +1197,7 @@ fn sponsored_receive_yields_when_rto_elapses_during_the_socket_call() {
     let (mut owner, _) = resend_call(&site, &clock);
     owner.io.reads.push_back(Io::Error(ErrorKind::Interrupted));
     queue_page_reply(&mut owner, b"ok");
-    clock.push_sample(SampleStep::Advance(Duration::from_millis(998)));
-    clock.push_sample(SampleStep::Advance(Duration::ZERO));
-    clock.push_sample(SampleStep::Advance(Duration::from_millis(2)));
+    cross_resend_due_during_read(&clock);
     assert!(!owner.turn());
     assert_eq!(clock.samples(), 3);
     assert_eq!(owner.io.reads.len(), 1);
@@ -1279,12 +1225,7 @@ fn funded_owner<'a>(
 fn typed_call_keeps_only_its_request_until_the_first_reply() {
     use ironafs_proto::{Procedure, fs::FetchStatus};
 
-    let fid = FileId {
-        volume: VolumeId(19),
-        vnode: Vnode(4),
-        uniquifier: Uniquifier(12),
-    };
-    let request = FetchStatus::new(fid).unwrap().encode().unwrap();
+    let request = FetchStatus::new(FID).unwrap().encode().unwrap();
     let mut ordinary = Vec::new();
     for typed in [false, true] {
         let site = Site::new();
@@ -1519,19 +1460,9 @@ fn sponsored_data_crossing_rto_drains_its_ack_before_the_abort() {
     abort[20] = 4;
     abort[21] = 0;
     for bytes in [data, abort] {
-        owner.io.reads.push_back(Io::Accepted((
-            Received {
-                len: bytes.len(),
-                cut: false,
-                local: LOCAL,
-                peer: Peer(FILE.into()),
-            },
-            bytes,
-        )));
+        queue_file_packet(&mut owner, bytes);
     }
-    clock.push_sample(SampleStep::Advance(Duration::from_millis(998)));
-    clock.push_sample(SampleStep::Advance(Duration::ZERO));
-    clock.push_sample(SampleStep::Advance(Duration::from_millis(2)));
+    cross_resend_due_during_read(&clock);
     assert!(!owner.turn());
     assert_eq!(owner.io.reads.len(), 1, "return before consuming the ABORT");
     assert_eq!(clock.samples(), 3);

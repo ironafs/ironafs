@@ -24,6 +24,14 @@ const NOW: Stamp = Stamp {
     episodes: 0,
 };
 
+fn stamp_at(nanos: u64) -> Stamp {
+    Stamp {
+        boot: BootInstant::from_nanos(nanos),
+        awake: AwakeInstant::from_nanos(nanos),
+        ..NOW
+    }
+}
+
 #[test]
 fn each_open_reservation_can_fail_without_spending_an_identity() {
     let (opened, _) = open_and_args();
@@ -251,11 +259,7 @@ fn full_ack_queue_ends_the_call_instead_of_growing() {
         let nanos = u64::from(sequence - 1) * 1_000_000;
         machine
             .step(
-                Some(Stamp {
-                    awake: AwakeInstant::from_nanos(nanos),
-                    boot: BootInstant::from_nanos(nanos),
-                    ..NOW
-                }),
+                Some(stamp_at(nanos)),
                 Input::Read {
                     local: open.local,
                     peer: open.peer,
@@ -324,13 +328,7 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
         handle: ConnId(2),
         ..machine.live.get(&4).unwrap().open
     };
-    assert_eq!(
-        machine.open(other, &mut |out| {
-            *out = [0, 0, 0, 2, 0, 0, 0, 2];
-            true
-        }),
-        Ok(())
-    );
+    assert_eq!(machine.open(other, &mut draw_pair(2, 2)), Ok(()));
     let later = Deadline::boot_after(&NOW, &NOW, Duration::from_secs(20)).unwrap();
     let blocked = Start {
         handle: other.handle,
@@ -357,11 +355,7 @@ fn guard_expiry_ends_the_due_call_without_waking_the_blocked_request() {
         .start(Some(NOW), args, false, &mut |_| panic!("unexpected notice"))
         .unwrap();
 
-    let pre = Stamp {
-        boot: BootInstant::from_nanos(10_000_000_000),
-        awake: AwakeInstant::from_nanos(10_000_000_000),
-        ..NOW
-    };
+    let pre = stamp_at(10_000_000_000);
     let mut notices = Vec::new();
     machine
         .expire_calls(pre, &mut |notice| notices.push(notice))
@@ -475,11 +469,7 @@ fn prepare_resend(machine: &mut Machine<'_>, args: Start<'_>) -> (Send, Stamp) {
         .start(Some(NOW), args, true, &mut |_| panic!("unexpected notice"))
         .unwrap();
     let _ = hand_off(machine);
-    let now = Stamp {
-        boot: BootInstant::from_nanos(1_000_000_000),
-        awake: AwakeInstant::from_nanos(1_000_000_000),
-        ..NOW
-    };
+    let now = stamp_at(1_000_000_000);
     machine
         .step(Some(now), Input::Tick, &mut |_| panic!("unexpected notice"))
         .unwrap();

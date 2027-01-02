@@ -18,11 +18,41 @@ use crate::{
     Close, Server,
     owner::{
         listing::prepared::script,
-        tests::{Site, Socket, StopOnRepeat, open},
+        tests::{Site, Socket, StopOnRepeat, open, select_resend},
     },
 };
 
 pub(in crate::owner) mod send_limit;
+
+fn begin_eligible(
+    owner: &mut Owner<'_, impl Datagram>,
+    site: &Site,
+    connection: ConnId,
+    duration_secs: u64,
+    timeout_secs: u64,
+) {
+    owner
+        .begin(site.read(connection, Server::File, Duration::from_secs(duration_secs)))
+        .unwrap();
+    select_resend(owner, b"read", Duration::from_secs(timeout_secs));
+}
+
+fn prepare_resend<'a, D: Datagram>(
+    owner: &mut Owner<'a, D>,
+    site: &Site,
+    bytes: &mut [u8; PACKET_MAX],
+    tick: impl FnOnce(&mut Owner<'a, D>, Stamp),
+) -> (Send, Stamp) {
+    site.advance(Duration::from_secs(1));
+    let now = site.clock.sample().unwrap();
+    tick(owner, now);
+    let send = owner
+        .machine
+        .next_send(bytes, &mut |_| panic!("unexpected call end"))
+        .unwrap();
+    assert!(send.retransmission);
+    (send, now)
+}
 
 #[test]
 fn unbounded_resend_resolves_clock_failure_or_accounts_for_post_sample() {
@@ -50,21 +80,13 @@ fn unbounded_resend_resolves_clock_failure_or_accounts_for_post_sample() {
         }
         owner.clock = &clock;
         let connection = open(&mut owner, Server::File);
-        owner
-            .begin(site.read(connection, Server::File, Duration::from_secs(20)))
-            .unwrap();
-        crate::owner::tests::select_resend(&mut owner, b"read", Duration::from_secs(10));
+        begin_eligible(&mut owner, &site, connection, 20, 10);
         owner.turn();
-        site.advance(Duration::from_secs(1));
-        let now = site.clock.sample().unwrap();
-        owner.check_clock_sample(Ok(now));
-        owner.step(Input::Tick, Some(now));
         let mut bytes = [0; PACKET_MAX];
-        let action = owner
-            .machine
-            .next_send(&mut bytes, &mut |_| panic!("unexpected call end"))
-            .unwrap();
-        assert!(action.retransmission);
+        let (action, now) = prepare_resend(&mut owner, &site, &mut bytes, |owner, now| {
+            owner.check_clock_sample(Ok(now));
+            owner.step(Input::Tick, Some(now));
+        });
         let count = owner.count;
         let payload = &bytes[..action.len];
         let post = match sample {

@@ -185,10 +185,7 @@ fn location_fence_before_address_after_admit_and_on_refused_address() {
             if startup {
                 owner.trial.as_mut().unwrap().store = None;
             }
-            let _pressure = bypass.then(|| {
-                let reply = frames.replies[0].len() * 2;
-                account.reserve(ROOM - account.reserved() - reply).unwrap()
-            });
+            let _pressure = bypass.then(|| account.reserve(ROOM - account.reserved()).unwrap());
             let (check, answer) = status(owner, time, frames, 3, foreign);
             let now = time.sample().unwrap();
             for ticket in &check.tickets[..2] {

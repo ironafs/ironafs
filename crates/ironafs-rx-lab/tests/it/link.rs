@@ -638,7 +638,7 @@ fn loopback_fetch_with_link_delivers_reply_and_reports_platform_wait_support() {
     stop.store(true, Ordering::Relaxed);
     responder.join().unwrap();
     let reply = result.unwrap();
-    assert_eq!(&*reply.reply.bytes, b"pong");
+    assert_eq!(reply.reply.bytes, b"pong");
 
     if cfg!(target_os = "linux") {
         assert!(waited.load(Ordering::SeqCst) >= 1);
